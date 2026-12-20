@@ -59,6 +59,8 @@ struct LoadedFile {
     save_path: Option<PathBuf>,
     /// Uid of the recovered layer, so that its autosave file keeps the same name.
     recovered_uid: Option<String>,
+    /// The file that was read.
+    path: PathBuf,
     result: Result<DataSet, String>,
 }
 
@@ -191,7 +193,7 @@ pub struct App {
     /// Status bar message and whether it is an error.
     status_message: Option<(String, bool)>,
     /// Names of the files being read on background threads.
-    loading_files: Vec<String>,
+    pub(crate) loading_files: Vec<String>,
     loaded_sender: Sender<LoadedFile>,
     loaded_receiver: Receiver<LoadedFile>,
     command_palette: Option<PaletteState>,
@@ -201,7 +203,7 @@ pub struct App {
     autosave_dir: Option<PathBuf>,
     pub(crate) last_autosave: f64,
     /// Autosave files left by a previous session, offered for recovery at start.
-    autosaves_to_recover: Vec<PathBuf>,
+    pub(crate) autosaves_to_recover: Vec<PathBuf>,
     /// Held while the app runs (see `new`); dropping it releases the lock.
     _instance_lock: Option<std::fs::File>,
     quit_dialog_open: bool,
@@ -232,6 +234,12 @@ pub struct App {
     pub perf: (f32, usize),
     /// Window title last sent to the system.
     window_title: String,
+    /// The start-up splash, while it is shown.
+    pub(crate) splash: Option<crate::splash::Splash>,
+    /// "Show at startup", saved with the settings.
+    pub(crate) splash_at_start: bool,
+    /// Newest first, saved with the settings.
+    pub(crate) recent_files: Vec<crate::splash::RecentFile>,
 }
 
 fn file_name(path: &Path) -> String {
@@ -333,6 +341,9 @@ impl App {
             net,
             perf: (0.0, 0),
             window_title: String::new(),
+            splash: None,
+            splash_at_start: true,
+            recent_files: Vec::new(),
         };
         if let Some(script_source) = app.args.script.take() {
             match crate::script::Script::parse(&script_source) {
@@ -346,6 +357,8 @@ impl App {
         if app.args.screenshot.is_none() {
             if let Some(storage) = cc.storage {
                 app.panels.restore(storage);
+                app.splash_at_start = storage.get_string("splash").as_deref() != Some("off");
+                app.recent_files = crate::splash::recent_files_from_string(&storage.get_string("recent_files").unwrap_or_default());
                 app.imagery.restore(storage);
                 if storage.get_string("theme").as_deref() == Some("carto") {
                     crate::style::set_theme(crate::style::Theme::Carto);
@@ -361,6 +374,10 @@ impl App {
         }
         if !app.keymap.errors.is_empty() {
             app.error(tr!("keymap.txt: {errors}", errors = app.keymap.errors.join("; ")));
+        }
+        let automated = app.args.screenshot.is_some() || app.script.is_some();
+        if !automated || app.args.splash {
+            app.splash = Some(crate::splash::Splash::new(app.args.files.len(), app.splash_at_start || app.args.splash));
         }
         for path in std::mem::take(&mut app.args.files) {
             app.open(&cc.egui_ctx, path, None);
@@ -404,6 +421,14 @@ impl App {
         }
     }
 
+    /// Opens the autosaves left by the previous session as layers.
+    pub fn restore_autosaves(&mut self, ctx: &egui::Context) {
+        for path in std::mem::take(&mut self.autosaves_to_recover) {
+            let uid = path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+            self.open(ctx, path, uid);
+        }
+    }
+
     pub fn open(&mut self, ctx: &egui::Context, path: PathBuf, uid: Option<String>) {
         let file_name = file_name(&path);
         self.loading_files.push(file_name.clone());
@@ -416,8 +441,8 @@ impl App {
             let result = osm::read_file(&path, read_area).map_err(|e| format!("{e:#}"));
             // only a plain .osm is saved back to the file it came from; others go through "Save As"
             let is_plain_osm = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("osm"));
-            let save_path = if uid.is_some() { None } else { is_plain_osm.then_some(path) };
-            let _ = loaded_sender.send(LoadedFile { file_name, save_path, recovered_uid: uid, result });
+            let save_path = if uid.is_some() { None } else { is_plain_osm.then(|| path.clone()) };
+            let _ = loaded_sender.send(LoadedFile { file_name, save_path, recovered_uid: uid, path, result });
             ctx.request_repaint();
         });
     }
@@ -433,6 +458,9 @@ impl App {
             match loaded.result {
                 Ok(dataset) => {
                     let recovered = loaded.recovered_uid.is_some();
+                    if !recovered {
+                        crate::splash::remember(&mut self.recent_files, &loaded.path, crate::splash::unix_now());
+                    }
                     self.add_layer(layer_name, dataset, loaded.save_path, loaded.recovered_uid);
                     if recovered {
                         // recovered data is not saved anywhere yet
@@ -464,6 +492,7 @@ impl App {
                 layer.saved = layer.dataset.version;
                 layer.name = file_name(&path);
                 layer.path = Some(path.clone());
+                crate::splash::remember(&mut self.recent_files, &path, crate::splash::unix_now());
                 self.info(tr!("Saved: {path}", path = path.display()));
                 true
             }
@@ -1361,7 +1390,8 @@ impl App {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         use crate::dialog::{self as dialog, DialogHeader, ButtonKind};
-        if !self.autosaves_to_recover.is_empty() {
+        // while the splash is up, its "Recover last session" offers them; this dialog asks once it is gone
+        if !self.autosaves_to_recover.is_empty() && self.splash.is_none() {
             let mut restore_chosen = None;
             let autosave_count = self.autosaves_to_recover.len();
             dialog::modal(ctx, "recover", 380.0, DialogHeader::new(tr!("Recover data?")).no_close(), |ui| {
@@ -1386,12 +1416,7 @@ impl App {
                 });
             });
             match restore_chosen {
-                Some(true) => {
-                    for path in std::mem::take(&mut self.autosaves_to_recover) {
-                        let uid = path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
-                        self.open(ctx, path, uid);
-                    }
-                }
+                Some(true) => self.restore_autosaves(ctx),
                 Some(false) => {
                     for path in std::mem::take(&mut self.autosaves_to_recover) {
                         let _ = std::fs::remove_file(path);
@@ -1621,7 +1646,7 @@ impl eframe::App for App {
             || self.tool_dialog.is_some()
             || self.quit_dialog_open
             || self.close_layer_dialog.is_some()
-            || !self.autosaves_to_recover.is_empty();
+            || (!self.autosaves_to_recover.is_empty() && self.splash.is_none());
         if !modal_open && !ctx.egui_wants_keyboard_input() && self.command_palette.is_none() && self.preset_search.is_none() {
             if let Some(action) = self.keymap.pressed(&ctx) {
                 self.pending.push(action);
@@ -1667,6 +1692,7 @@ impl eframe::App for App {
         self.shortcuts_ui(&ctx);
         self.dialogs(&ctx);
         self.net_dialogs(&ctx);
+        crate::splash::splash_ui(self, &ctx);
         for action in std::mem::take(&mut self.pending) {
             self.run(&ctx, action);
         }
@@ -1706,6 +1732,8 @@ impl eframe::App for App {
         self.imagery.store(storage);
         storage.set_string("theme", if crate::style::theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());
         storage.set_string("language", self.language_at_next_start.code().into());
+        storage.set_string("splash", if self.splash_at_start { "on" } else { "off" }.into());
+        storage.set_string("recent_files", crate::splash::recent_files_to_string(&self.recent_files));
     }
 }
 

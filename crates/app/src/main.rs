@@ -14,6 +14,8 @@ mod panels;
 mod preview;
 mod render;
 mod script;
+mod splash;
+mod splash_native;
 mod style;
 mod theme;
 mod tools_ui;
@@ -42,6 +44,8 @@ pub struct Args {
     /// Imagery source id to show, and whether the data layers are hidden (comparisons with tiles).
     pub imagery: Option<String>,
     pub no_data: bool,
+    /// Show the start-up splash in an automated run (checks); it stays off there otherwise.
+    pub splash: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -63,6 +67,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--imagery" => args.imagery = Some(words.next().ok_or("--imagery osm")?),
             "--no-data" => args.no_data = true,
+            "--splash" => args.splash = true,
             "--size" => {
                 let size = words.next().ok_or("--size 1600x1000")?;
                 let (width, height) = size.split_once('x').ok_or("--size 1600x1000")?;
@@ -113,9 +118,21 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    let automated = args.screenshot.is_some() || args.script.is_some();
+    // the native start-up card speaks the saved language: read it before the settings are loaded by eframe
+    if !automated && !std::env::args().any(|word| word == "--lang") {
+        let saved_settings = eframe::storage_dir("rosm").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
+        let saved_language = saved_settings.and_then(|text| ron::from_str::<std::collections::HashMap<String, String>>(&text).ok()).and_then(|settings| settings.get("language").cloned());
+        if let Some(language) = saved_language.as_deref().and_then(i18n::Language::from_code) {
+            i18n::set_language(language);
+        }
+    }
+    let show_splash = !automated || args.splash;
     let size = args.size.unwrap_or([1500.0, 950.0]);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([800.0, 500.0]).with_title("rosm"),
+        viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([800.0, 500.0])
+            .with_title("rosm")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo/rosm-256.png")).expect("embedded logo")),
         persist_window: args.screenshot.is_none(),
         // depth + stencil clip the partial-fill bands of areas (render.rs)
         depth_buffer: 24,
@@ -124,8 +141,13 @@ fn main() -> eframe::Result {
         persistence_path: args.screenshot.as_ref().map(|_| std::env::temp_dir().join("rosm-check-state.ron")),
         // On Windows, winit shows a hidden window when it creates it maximized, then eframe hides it again until
         // the first frame: a blink at every start. Create it unmaximized and maximize it at the first frame.
-        window_builder: Some(Box::new(|mut builder| {
-            START_MAXIMIZED.store(builder.maximized.take() == Some(true), std::sync::atomic::Ordering::Relaxed);
+        window_builder: Some(Box::new(move |mut builder| {
+            let maximized = builder.maximized.take() == Some(true);
+            START_MAXIMIZED.store(maximized, std::sync::atomic::Ordering::Relaxed);
+            // the first thing on screen: eframe builds the window here, then spends ~0.6 s setting up the GPU
+            if show_splash {
+                splash_native::show(splash_native::MainWindow { position: builder.position, inner_size: builder.inner_size, maximized });
+            }
             builder
         })),
         ..Default::default()

@@ -26,3 +26,9 @@ egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 ahash = "0.8"
 earcut = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# already built for eframe: reads its settings file (language) before it starts
+ron = "0.12"
+
+# already built for winit: the native start-up window (splash_native.rs)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }

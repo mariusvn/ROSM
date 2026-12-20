@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<title>rosm, 16 px</title>
+<g fill="none" stroke-width="2">
+<path d="M2 15V6a4 4 0 0 1 4-4h9" stroke="#ff4d5e"/>
+<path d="M5 15V7a2 2 0 0 1 2-2h8" stroke="#ff8a4c"/>
+<path d="M8 15V9a1 1 0 0 1 1-1h6" stroke="#ffc04d"/>
+</g>
+<rect x="11" y="11" width="3" height="3" fill="#fff1d6"/>
+</svg>
