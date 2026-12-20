@@ -840,7 +840,7 @@ pub struct TagsState {
     pub forced_preset: Option<usize>,
     /// Text field to focus next frame (a truncated cell that was clicked, or a bar button).
     focus_request: Option<egui::Id>,
-    /// Row the edit and delete buttons act on: the last one edited.
+    /// Row clicked or edited last: the edit and delete buttons and Ctrl+C act on it.
     selected_row: Option<usize>,
     /// The empty "new tag" row is shown (always when there is no tag).
     adding_tag: bool,
@@ -849,6 +849,17 @@ pub struct TagsState {
 }
 
 impl TagsState {
+    /// key=value of the selected row, for Ctrl+C (None when no row is selected or its values differ).
+    pub fn selected_tag(&self) -> Option<String> {
+        let row = self.rows.get(self.selected_row?)?;
+        (!row.mixed).then(|| format!("{}={}", row.original_key, row.value))
+    }
+
+    /// The map was clicked: Ctrl+C copies objects again.
+    pub fn unselect_row(&mut self) {
+        self.selected_row = None;
+    }
+
     /// Opens the "new tag" row with the keyboard in its key field.
     pub fn focus_new_tag(&mut self) {
         self.adding_tag = true;
@@ -914,7 +925,7 @@ fn tag_cell(ui: &mut Ui, id: egui::Id, text: &mut String, width: f32, hint: &str
         let may_be_truncated = text.chars().count() > 30;
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
         paint_text_fit(ui, egui::pos2(rect.left(), rect.center().y), text, body_font(), color, width);
-        if response.clicked() {
+        if response.double_clicked() {
             *focus_request = Some(id);
             ui.ctx().request_repaint();
         }
@@ -1050,23 +1061,14 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     let (known_keys, known_values) = tags_state.vocabulary.as_ref().map(|vocabulary| (&vocabulary.1[..], Some(&vocabulary.2))).unwrap_or((&[], None));
     // Tab moves the focus to the next field, so completion is on the down arrow
     let complete_pressed = ui.input(|input| input.key_pressed(Key::ArrowDown));
-    let copy_pressed = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Copy)));
     let mut suggestions: Vec<String> = Vec::new();
     let focus_request = &mut tags_state.focus_request;
-    let mut copied_tag: Option<String> = None;
     for (row_index, row) in tags_state.rows.iter_mut().enumerate() {
         let value_hint = if row.mixed { tr!("<different>") } else { "" };
         let (key_cell, value_cell) = tag_row(ui, Some(row_index), &mut row.key, &mut row.value, ("", value_hint), tags_state.selected_row == Some(row_index), focus_request);
-        if key_cell.has_focus() || value_cell.has_focus() {
+        // like JOSM: a click selects the row (Ctrl+C then copies its tag), a double click edits the cell
+        if key_cell.has_focus() || value_cell.has_focus() || key_cell.clicked() || value_cell.clicked() {
             tags_state.selected_row = Some(row_index);
-            // Ctrl+C on a row with no text selected copies the tag, which Ctrl+V then pastes onto another selection
-            let focused_cell = if key_cell.has_focus() { cell_id(Some(row_index), "k") } else { cell_id(Some(row_index), "v") };
-            let text_selected = egui::TextEdit::load_state(ui.ctx(), focused_cell).and_then(|state| state.cursor.char_range()).is_some_and(|range| !range.is_empty());
-            if copy_pressed && !text_selected && !row.mixed {
-                let tag = format!("{}={}", row.key.trim(), row.value.trim());
-                ui.ctx().copy_text(tag.clone());
-                copied_tag = Some(tag);
-            }
         }
         if key_cell.has_focus() {
             suggestions = completions(known_keys, &row.key);
@@ -1137,9 +1139,6 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
             let text = if role.is_empty() { tr!("Member of {relation}", relation = relation_label) } else { tr!("Member of {relation}, role \"{role}\"", relation = relation_label, role = role) };
             membership_line(ui, &text);
         }
-    }
-    if let Some(tag) = copied_tag {
-        app.info(tr!("Copied {tag}", tag = tag));
     }
     apply_changes(app, changes);
 }

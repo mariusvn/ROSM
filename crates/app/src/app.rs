@@ -641,6 +641,13 @@ impl App {
     }
 
     fn copy(&mut self, ctx: &egui::Context) {
+        // a selected row of the tag table: its tag, which Ctrl+V then pastes onto another selection (JOSM)
+        if let Some(tag) = self.tags.selected_tag() {
+            ctx.copy_text(tag.clone());
+            // one clipboard, like JOSM: Ctrl+V now pastes this tag
+            self.clipboard = None;
+            return self.info(tr!("Copied {tag}", tag = tag));
+        }
         let Some(layer) = self.layer() else { return };
         let dataset = &layer.dataset;
         let mut nodes: Vec<u32> = Vec::new();
