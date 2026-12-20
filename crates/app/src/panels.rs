@@ -840,8 +840,9 @@ pub struct TagsState {
     pub forced_preset: Option<usize>,
     /// Text field to focus next frame (a truncated cell that was clicked, or a bar button).
     focus_request: Option<egui::Id>,
-    /// Row clicked or edited last: the edit and delete buttons and Ctrl+C act on it.
-    selected_row: Option<usize>,
+    /// Selected rows (Ctrl+click adds, Shift+click a range), the one clicked or edited last at the end: Ctrl+C
+    /// and the delete button act on all of them, the edit button on the last.
+    selected_rows: Vec<usize>,
     /// The empty "new tag" row is shown (always when there is no tag).
     adding_tag: bool,
     /// Key/value vocabulary of the layer for Tab completion: (data version, keys, key → values), most used first.
@@ -849,15 +850,38 @@ pub struct TagsState {
 }
 
 impl TagsState {
-    /// key=value of the selected row, for Ctrl+C (None when no row is selected or its values differ).
-    pub fn selected_tag(&self) -> Option<String> {
-        let row = self.rows.get(self.selected_row?)?;
-        (!row.mixed).then(|| format!("{}={}", row.original_key, row.value))
+    /// key=value lines of the selected rows in table order, for Ctrl+C (None when no row is selected; rows whose
+    /// values differ between the objects are left out).
+    pub fn selected_tags(&self) -> Option<String> {
+        if self.selected_rows.is_empty() {
+            return None;
+        }
+        let lines: Vec<String> = (0..self.rows.len()).filter(|row| self.selected_rows.contains(row)).map(|row| &self.rows[row]).filter(|row| !row.mixed).map(|row| format!("{}={}", row.original_key, row.value)).collect();
+        Some(lines.join("\n"))
     }
 
     /// The map was clicked: Ctrl+C copies objects again.
-    pub fn unselect_row(&mut self) {
-        self.selected_row = None;
+    pub fn unselect_rows(&mut self) {
+        self.selected_rows.clear();
+    }
+
+    fn last_selected_row(&self) -> Option<usize> {
+        self.selected_rows.last().copied()
+    }
+
+    /// A row was clicked: Ctrl toggles it, Shift selects the range from the row clicked last, else only it.
+    fn click_row(&mut self, row: usize, modifiers: egui::Modifiers) {
+        if modifiers.command {
+            if let Some(position) = self.selected_rows.iter().position(|&selected| selected == row) {
+                self.selected_rows.remove(position);
+            } else {
+                self.selected_rows.push(row);
+            }
+        } else if let (true, Some(anchor)) = (modifiers.shift, self.last_selected_row()) {
+            self.selected_rows = if anchor <= row { (anchor..=row).collect() } else { (row..=anchor).rev().collect() };
+        } else {
+            self.selected_rows = vec![row];
+        }
     }
 
     /// Opens the "new tag" row with the keyboard in its key field.
@@ -992,7 +1016,7 @@ fn sync_tags(app: &mut App) -> Option<(usize, Vec<Primitive>)> {
     if tags_state.built_for.as_ref() != Some(&build_key) {
         if tags_state.built_for.as_ref().is_none_or(|built| built.1 != selection) {
             tags_state.forced_preset = None;
-            tags_state.selected_row = None;
+            tags_state.selected_rows.clear();
             tags_state.adding_tag = false;
         }
         let mut keys: Vec<String> = selection.iter().flat_map(|&prim| dataset.tag_pairs(prim).into_iter().map(|pair| pair.0)).collect();
@@ -1005,7 +1029,8 @@ fn sync_tags(app: &mut App) -> Option<(usize, Vec<Primitive>)> {
                 TagRow { original_key: key.clone(), key, value: if mixed { String::new() } else { value.unwrap_or_default() }, mixed }
             })
             .collect();
-        tags_state.selected_row = tags_state.selected_row.filter(|&row| row < tags_state.rows.len());
+        let row_count = tags_state.rows.len();
+        tags_state.selected_rows.retain(|&row| row < row_count);
         tags_state.form_buffers.clear();
         tags_state.built_for = Some(build_key);
     }
@@ -1063,12 +1088,15 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     let complete_pressed = ui.input(|input| input.key_pressed(Key::ArrowDown));
     let mut suggestions: Vec<String> = Vec::new();
     let focus_request = &mut tags_state.focus_request;
+    let mut row_clicked = None;
     for (row_index, row) in tags_state.rows.iter_mut().enumerate() {
         let value_hint = if row.mixed { tr!("<different>") } else { "" };
-        let (key_cell, value_cell) = tag_row(ui, Some(row_index), &mut row.key, &mut row.value, ("", value_hint), tags_state.selected_row == Some(row_index), focus_request);
+        let (key_cell, value_cell) = tag_row(ui, Some(row_index), &mut row.key, &mut row.value, ("", value_hint), tags_state.selected_rows.contains(&row_index), focus_request);
         // like JOSM: a click selects the row (Ctrl+C then copies its tag), a double click edits the cell
-        if key_cell.has_focus() || value_cell.has_focus() || key_cell.clicked() || value_cell.clicked() {
-            tags_state.selected_row = Some(row_index);
+        if key_cell.clicked() || value_cell.clicked() {
+            row_clicked = Some(row_index);
+        } else if key_cell.has_focus() || value_cell.has_focus() {
+            tags_state.selected_rows = vec![row_index];
         }
         if key_cell.has_focus() {
             suggestions = completions(known_keys, &row.key);
@@ -1118,6 +1146,9 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
             tags_state.adding_tag = false;
         }
     }
+    if let Some(row) = row_clicked {
+        tags_state.click_row(row, ui.input(|input| input.modifiers));
+    }
     if !suggestions.is_empty() {
         weak_message(ui, &tr!("Down arrow: {suggestions}", suggestions = suggestions.join(", ")));
     }
@@ -1145,8 +1176,8 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
 
 fn tags_bar(app: &mut App, ui: &mut Ui) {
     let has_selection = app.layer().is_some_and(|layer| !layer.selection.is_empty());
-    let selected_row = app.tags.selected_row.filter(|&row| has_selection && row < app.tags.rows.len());
-    let mut row_to_remove = None;
+    let selected_row = app.tags.last_selected_row().filter(|&row| has_selection && row < app.tags.rows.len());
+    let mut remove_rows = false;
     button_bar(ui, |ui| {
         if icons::button(ui, 24.0, icon!("add"), tr!("Add tag"), has_selection, false).clicked() {
             app.tags.adding_tag = true;
@@ -1156,13 +1187,13 @@ fn tags_bar(app: &mut App, ui: &mut Ui) {
             app.tags.focus_request = selected_row.map(|row| cell_id(Some(row), "v"));
         }
         if icons::button(ui, 24.0, icon!("delete"), tr!("Delete tag"), selected_row.is_some(), false).clicked() {
-            row_to_remove = selected_row;
+            remove_rows = true;
         }
     });
-    if let Some(row) = row_to_remove {
-        let key = app.tags.rows[row].original_key.clone();
-        app.tags.selected_row = None;
-        apply_changes(app, vec![TagChange::Remove(key)]);
+    if remove_rows {
+        let rows = std::mem::take(&mut app.tags.selected_rows);
+        let removals = rows.iter().filter_map(|&row| app.tags.rows.get(row)).map(|row| TagChange::Remove(row.original_key.clone())).collect();
+        apply_changes(app, removals);
     }
 }
 
@@ -1347,4 +1378,25 @@ fn preset_form(
             ui.end_row();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TagsState;
+    use egui::Modifiers;
+
+    #[test]
+    fn row_clicks_select_like_a_list() {
+        let mut tags_state = TagsState::default();
+        tags_state.click_row(1, Modifiers::NONE);
+        tags_state.click_row(3, Modifiers::COMMAND);
+        assert_eq!(tags_state.selected_rows, [1, 3]);
+        tags_state.click_row(1, Modifiers::COMMAND);
+        assert_eq!(tags_state.selected_rows, [3]);
+        // a range from the row clicked last; the row just clicked comes last
+        tags_state.click_row(0, Modifiers::SHIFT);
+        assert_eq!(tags_state.selected_rows, [3, 2, 1, 0]);
+        tags_state.click_row(2, Modifiers::NONE);
+        assert_eq!(tags_state.selected_rows, [2]);
+    }
 }

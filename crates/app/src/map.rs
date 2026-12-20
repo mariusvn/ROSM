@@ -775,7 +775,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     app.view.rect = rect;
     app.view.pixels_per_point = ui.ctx().pixels_per_point();
     if response.clicked() || response.drag_started_by(PointerButton::Primary) {
-        app.tags.unselect_row();
+        app.tags.unselect_rows();
     }
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, style::background());

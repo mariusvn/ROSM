@@ -642,11 +642,12 @@ impl App {
 
     fn copy(&mut self, ctx: &egui::Context) {
         // a selected row of the tag table: its tag, which Ctrl+V then pastes onto another selection (JOSM)
-        if let Some(tag) = self.tags.selected_tag() {
-            ctx.copy_text(tag.clone());
-            // one clipboard, like JOSM: Ctrl+V now pastes this tag
+        if let Some(tag_lines) = self.tags.selected_tags() {
+            let tag_count = tag_lines.lines().count();
+            ctx.copy_text(tag_lines.clone());
+            // one clipboard, like JOSM: Ctrl+V now pastes these tags
             self.clipboard = None;
-            return self.info(tr!("Copied {tag}", tag = tag));
+            return self.info(if tag_count == 1 { tr!("Copied {tag}", tag = tag_lines) } else { tr!("{count} tags copied", count = tag_count) });
         }
         let Some(layer) = self.layer() else { return };
         let dataset = &layer.dataset;
