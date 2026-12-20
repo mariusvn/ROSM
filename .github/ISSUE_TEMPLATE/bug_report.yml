@@ -1,0 +1,72 @@
+name: Bug report
+description: Something in rosm does not work as it should.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. If data was uploaded to OpenStreetMap by mistake, first check and revert the
+        changeset on openstreetmap.org, then tell us about it here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including any error message in the status bar or a dialog.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest list of steps that shows the bug. Attach the .osm file if you can.
+      placeholder: |
+        1. Open data/sample.osm
+        2. Select a building
+        3. Press Q
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What should have happened instead (and what JOSM does, if you know).
+    validations:
+      required: true
+  - type: dropdown
+    id: data
+    attributes:
+      label: Was data uploaded?
+      options:
+        - "No"
+        - "Yes, to openstreetmap.org"
+        - "Yes, to another server"
+    validations:
+      required: true
+  - type: input
+    id: changeset
+    attributes:
+      label: Changeset
+      description: The changeset number or link, if data was uploaded.
+  - type: input
+    id: version
+    attributes:
+      label: rosm version
+      description: The release (for example 0.1.0) or the commit you built.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, logs, the language used (English or French), the imagery shown…

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: OpenStreetMap help forum
+    url: https://community.openstreetmap.org/
+    about: Questions about mapping and tagging, rather than about rosm itself.

@@ -105,6 +105,13 @@ guide these agents.
 
 As with any OSM editor, check your changes before uploading them.
 
+## Contributing
+
+Bug reports, suggestions and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
-No licence has been chosen for rosm's code yet.
+rosm's own source code is under the [MIT licence](LICENSE). The third-party content listed above keeps its own
+licence. The release binaries embed the JOSM presets and style rules, which are under the GPL (version 2 or
+later): a binary as a whole is therefore distributed under the terms of the GPL, while rosm's code taken on its
+own stays MIT.
