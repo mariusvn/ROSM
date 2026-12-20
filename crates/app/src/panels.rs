@@ -845,6 +845,8 @@ pub struct TagsState {
     selected_rows: Vec<usize>,
     /// The empty "new tag" row is shown (always when there is no tag).
     adding_tag: bool,
+    /// Tag typed last in the table: offered in an empty "new tag" key field, to tag one object after another.
+    last_entered_tag: Option<(String, String)>,
     /// Completion being chosen: field, text it was offered for, highlighted suggestion.
     completion: Option<(egui::Id, String, usize)>,
     /// Key/value vocabulary of the layer for completion: (data version, keys, key → values), most used first.
@@ -1205,8 +1207,22 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     if tags_state.adding_tag || tags_state.rows.is_empty() {
         let (key_cell, value_cell) = tag_row(ui, None, &mut tags_state.new_key, &mut tags_state.new_value, (tr!("key"), tr!("value")), false, &mut tags_state.focus_request);
         if key_cell.has_focus() {
-            suggestions = completions(known_keys, &tags_state.new_key);
+            let last_tag = tags_state.last_entered_tag.as_ref().map(|(key, value)| format!("{key}={value}"));
+            suggestions = match (&last_tag, tags_state.new_key.is_empty()) {
+                (Some(last_tag), true) => vec![last_tag.clone()],
+                _ => completions(known_keys, &tags_state.new_key),
+            };
             highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, key_cell.id, &mut tags_state.new_key, &suggestions);
+            // the last tag accepted: added at once, key and value
+            if let (Some(last_tag), Some((key, value))) = (&last_tag, &tags_state.last_entered_tag)
+                && tags_state.new_key == *last_tag
+            {
+                changes.push(TagChange::Set(key.clone(), value.clone()));
+                tags_state.new_key.clear();
+                tags_state.new_value.clear();
+                tags_state.adding_tag = false;
+                suggestions.clear();
+            }
         }
         if value_cell.has_focus() {
             let values_for_key = known_values.and_then(|values| values.get(tags_state.new_key.trim())).map(|values| &values[..]).unwrap_or(&[]);
@@ -1224,6 +1240,11 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     }
     if let Some(row) = row_clicked {
         tags_state.click_row(row, ui.input(|input| input.modifiers));
+    }
+    // leaving a value field unchanged also sends a Set: only a change counts as entered
+    let entered = |key: &str, value: &str| selection.iter().any(|&prim| dataset.tag(prim, key) != Some(value));
+    if let Some(TagChange::Set(key, value)) = changes.iter().rev().find(|change| matches!(change, TagChange::Set(key, value) if entered(key, value))) {
+        tags_state.last_entered_tag = Some((key.clone(), value.clone()));
     }
     if !suggestions.is_empty() {
         suggestion_line(ui, &suggestions, highlighted_suggestion);

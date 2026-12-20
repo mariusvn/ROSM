@@ -1,7 +1,7 @@
 # Graph Report - rosm  (2026-12-21)
 
 ## Corpus Check
-- 78 files · ~204,004 words
+- 78 files · ~204,194 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: (none) 5, .osm 2, .hbs 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `27662c85`
+- Built from commit: `cab05d09`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -466,7 +466,7 @@ Nodes (3): MainWindow, show(), wide()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `App` connect `App` to `Ui`, `3D GPU Renderer`, `Action Enum`, `Building 3D Panel`, `Imagery Tiles`, `Network UI`, `.layer`, `2D Tile Renderer`, `DataSet`, `splash.rs`, `map.rs`, `Primitive`, `Keymap`, `View Transform`, `Script Input`, `Map Drag Modes`, `tools_ui.rs`, `dialog.rs`, `draw_target`, `panels.rs`, `remote.rs`, `TagsState`, `Remote`, `relations.rs`, `validation.rs`?**
-  _High betweenness centrality (0.204) - this node is a cross-community bridge._
+  _High betweenness centrality (0.210) - this node is a cross-community bridge._
 - **Are the 46 inferred relationships involving `DataSet` (e.g. with `add_geometry()` and `add_node()`) actually correct?**
   _`DataSet` has 46 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `Layers`, `Tags`, `Selection` to the rest of the system?**
@@ -474,7 +474,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `Ui` be split into smaller, more focused modules?**
   _Cohesion score 0.09425287356321839 - nodes in this community are weakly interconnected._
 - **Why does `DataSet` connect `DataSet` to `formats.rs`, `Building 3D Panel`, `api/src/lib.rs`, `validate.rs`, `osm/src/lib.rs`, `Edit`, `Network UI`, `2D Tile Renderer`, `3D Scene Builder`, `sync.rs`, `map.rs`, `read_osm`, `Primitive`, `App`, `review.rs`, `.net_dialogs`, `style.rs`, `draw_target`, `panels.rs`, `Tags`, `NetMessage`, `.merge`, `relations.rs`, `upload`, `search.rs`, `fetch`?**
-  _High betweenness centrality (0.161) - this node is a cross-community bridge._
+  _High betweenness centrality (0.150) - this node is a cross-community bridge._
 - **Are the 44 inferred relationships involving `Primitive` (e.g. with `align_line()` and `circle()`) actually correct?**
   _`Primitive` has 44 INFERRED edges - model-reasoned connections that need verification._
 - **Should `3D GPU Renderer` be split into smaller, more focused modules?**

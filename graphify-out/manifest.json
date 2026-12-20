@@ -114,9 +114,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/panels.rs": {
-    "mtime": 1797809098.893513,
-    "seen": 1797809120.8655515,
-    "ast_hash": "fa1192e2c90d138bd22ac5baf6c14b6a",
+    "mtime": 1797809517.4514318,
+    "seen": 1797809549.8384964,
+    "ast_hash": "d576b62cc6f733f0324d0f96ead3e845",
     "semantic_hash": ""
   },
   "crates/app/src/preview.rs": {
