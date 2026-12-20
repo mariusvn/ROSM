@@ -387,11 +387,11 @@ pub fn upload(server: &Server, token: &str, prepared: &Prepared, tags: &[(String
         // the request may have reached the server before the connection broke
         Err(e) => return Err(unknown(format!("{e:#}"))),
     };
+    // close in every case: an open empty changeset would linger for an hour
+    let close_result = http.put(server.url(&format!("changeset/{id}/close"))).header("Authorization", &authorization).send_empty().map_err(anyhow::Error::from).and_then(status_and_body);
     if matches!(status, 502..=504) {
         return Err(unknown(i18n::tr!("the server answered {status}", status = status)));
     }
-    // close in every case: an open empty changeset would linger for an hour
-    let close_result = http.put(server.url(&format!("changeset/{id}/close"))).header("Authorization", &authorization).send_empty().map_err(anyhow::Error::from).and_then(status_and_body);
     if status == 409 {
         if let Some(conflict) = parse_conflict(&text) {
             return Err(conflict.into());
@@ -491,6 +491,20 @@ mod tests {
         let conflict = error.downcast_ref::<Conflict>().expect("conflict");
         assert_eq!((conflict.kind, conflict.id), (Kind::Node, 1234));
         assert!(send(Some(("409 Conflict", "Version mismatch: Provided 2, server had: 3 of Node 1234"))).downcast_ref::<Unknown>().is_none());
+    }
+
+    #[test]
+    fn login_rejects_a_wrong_state() {
+        use std::io::{Read, Write};
+        let open = |_: &str| {
+            std::thread::spawn(|| {
+                let mut connection = std::net::TcpStream::connect(("127.0.0.1", REDIRECT_PORT)).unwrap();
+                write!(connection, "GET /oauth/callback?state=wrong&code=x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+                let _ = connection.read_to_end(&mut Vec::new());
+            });
+        };
+        let error = login(&Server::local("http://127.0.0.1:9"), open, &AtomicBool::new(false)).unwrap_err();
+        assert!(format!("{error:#}").contains("state"), "{error:#}");
     }
 
     #[test]

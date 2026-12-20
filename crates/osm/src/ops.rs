@@ -456,20 +456,24 @@ pub fn combine(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
             let (way_first, way_last) = (nodes[0], *nodes.last().unwrap());
             let (chain_first, chain_last) = (chain[0], *chain.last().unwrap());
             if way_first == chain_last {
-                Some((i, nodes[1..].to_vec(), true))
+                Some((i, nodes[1..].to_vec(), true, false))
             } else if way_last == chain_last {
-                Some((i, nodes[..nodes.len() - 1].iter().rev().copied().collect(), true))
+                Some((i, nodes[..nodes.len() - 1].iter().rev().copied().collect(), true, true))
             } else if way_last == chain_first {
-                Some((i, nodes[..nodes.len() - 1].to_vec(), false))
+                Some((i, nodes[..nodes.len() - 1].to_vec(), false, false))
             } else if way_first == chain_first {
-                Some((i, nodes[1..].iter().rev().copied().collect(), false))
+                Some((i, nodes[1..].iter().rev().copied().collect(), false, true))
             } else {
                 None
             }
         });
-        let Some((i, part, at_end)) = found else {
+        let Some((i, part, at_end, reversed)) = found else {
             return Err(i18n::tr!("These ways do not connect end to end").into());
         };
+        // the combined way keeps the first way's direction: a reversed oneway or sidewalk:left would now be wrong
+        if reversed && has_direction_tags(dataset, remaining[i]) {
+            return Err(i18n::tr!("Ways point in opposite directions: reverse one first").into());
+        }
         if at_end {
             chain.extend(part);
         } else {
@@ -490,6 +494,13 @@ pub fn combine(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
         edit.delete(prim);
     }
     Ok(())
+}
+
+fn has_direction_tags(dataset: &DataSet, way_index: u32) -> bool {
+    dataset.ways[way_index as usize].tags.0.iter().any(|&(key, _)| {
+        let key = dataset.strings.str(key);
+        key == "oneway" || ["left", "right", "forward", "backward"].iter().any(|word| key.contains(word))
+    })
 }
 
 /// M: merges the selected nodes into the oldest one, placed at the last selected node.
@@ -727,6 +738,22 @@ mod tests {
         let live_ways: Vec<u32> = (0..dataset.ways.len() as u32).filter(|&i| dataset.is_live(Primitive::Way(i))).collect();
         assert_eq!(live_ways.len(), 1);
         assert_eq!(dataset.ways[live_ways[0] as usize].nodes.len(), 4);
+    }
+
+    #[test]
+    fn combine_refuses_to_reverse_a_oneway() {
+        let mut dataset = DataSet::new();
+        let way_a = add_open_way(&mut dataset, &[[0.0, 0.0], [1.0, 0.0]]);
+        let shared = dataset.ways[way_a as usize].nodes[1];
+        let mut edit = dataset.edit();
+        let start_node = edit.add_node([2.0, 0.0], Tags::default());
+        let oneway = Tags(vec![(edit.intern("oneway"), edit.intern("yes"))]);
+        let way_b = edit.add_way(vec![start_node, shared], oneway);
+        edit.commit("add");
+        let version = dataset.version;
+        assert!(run(&mut dataset, |edit| combine(edit, &[Primitive::Way(way_a), Primitive::Way(way_b)])).is_err());
+        assert_eq!(dataset.version, version);
+        assert!(dataset.is_live(Primitive::Way(way_a)) && dataset.is_live(Primitive::Way(way_b)));
     }
 
     #[test]

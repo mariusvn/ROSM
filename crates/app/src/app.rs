@@ -24,8 +24,6 @@ pub struct Layer {
     pub saved: u64,
     pub autosaved: u64,
     pub visible: bool,
-    /// Changeset whose upload result is unknown: no new upload until the user has checked it.
-    pub upload_blocked: Option<u64>,
 }
 
 impl Layer {
@@ -399,7 +397,7 @@ impl App {
         if dataset.missing_refs > 0 {
             self.error(tr!("{layer}: {count} nodes missing from the file were skipped: this layer cannot be uploaded", layer = name, count = dataset.missing_refs));
         }
-        self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true, upload_blocked: None });
+        self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true });
         self.active = Some(self.layers.len() - 1);
         if is_first_layer {
             self.zoom_data();

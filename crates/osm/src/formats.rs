@@ -146,12 +146,14 @@ pub fn read_pbf(path: &Path, area: Option<[f64; 4]>) -> Result<DataSet> {
 
     let mut dataset = DataSet::new();
     let mut some_version_missing = false;
+    let mut some_latitude_clamped = false;
     let mut make_meta = |id: i64, version: Option<i32>| {
         let version = version.filter(|&v| v > 0).map(|v| v as u32);
         some_version_missing |= version.is_none();
         Meta { id, version: version.unwrap_or(0), deleted: false, modified: false }
     };
     for (id, lat, lon, version, tags) in nodes.into_iter().chain(outside_nodes) {
+        some_latitude_clamped |= lat.abs() > MAX_MERCATOR_LATITUDE;
         let tags = dataset.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         dataset.push_node(Node { meta: make_meta(id, version), pos: latlon_to_mercator(lat, lon), tags });
     }
@@ -184,8 +186,8 @@ pub fn read_pbf(path: &Path, area: Option<[f64; 4]>) -> Result<DataSet> {
         let (min_corner, max_corner) = (latlon_to_mercator(area[1], area[0]), latlon_to_mercator(area[3], area[2]));
         dataset.bounds.push([min_corner[0], min_corner[1], max_corner[0], max_corner[1]]);
     }
-    // without versions an upload would be refused or overwrite other people's work
-    dataset.upload_allowed = !some_version_missing;
+    // without versions an upload would be refused or overwrite other people's work; clamped nodes would be moved
+    dataset.upload_allowed = !some_version_missing && !some_latitude_clamped;
     crate::xml::resolve_refs(&mut dataset, node_refs_per_way);
     Ok(dataset)
 }

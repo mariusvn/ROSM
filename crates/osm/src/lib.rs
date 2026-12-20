@@ -172,8 +172,11 @@ type IndexEntry = GeomWithData<Rectangle<[f64; 2]>, Primitive>;
 /// Earth radius of the Web Mercator sphere, in metres.
 pub const EARTH_RADIUS_METRES: f64 = 6378137.0;
 
+/// Web Mercator stops here: nodes beyond it are drawn, and would be saved, at this latitude.
+pub const MAX_MERCATOR_LATITUDE: f64 = 85.05112878;
+
 pub fn latlon_to_mercator(lat: f64, lon: f64) -> [f64; 2] {
-    let lat = lat.clamp(-85.05112878, 85.05112878);
+    let lat = lat.clamp(-MAX_MERCATOR_LATITUDE, MAX_MERCATOR_LATITUDE);
     [lon.to_radians() * EARTH_RADIUS_METRES, ((lat.to_radians() / 2.0) + std::f64::consts::FRAC_PI_4).tan().ln() * EARTH_RADIUS_METRES]
 }
 
@@ -212,8 +215,11 @@ pub struct DataSet {
     pub version: u64,
     /// Refs to objects missing from the loaded file (their data is not there).
     pub missing_refs: usize,
-    /// False when the file asked for upload="never" (or false).
+    /// False when the file asked for upload="never" (or false), or when uploading it would damage data.
     pub upload_allowed: bool,
+    /// Changeset of an upload whose outcome is unknown (timeout): uploading again could apply it twice.
+    /// Saved in the file so that it survives a restart.
+    pub pending_changeset: Option<u64>,
     /// Bumped when the data set is rebuilt wholesale (load, big merge): caches start over.
     pub generation: u64,
     /// Bumped by each merge of downloaded data (validation results go stale).

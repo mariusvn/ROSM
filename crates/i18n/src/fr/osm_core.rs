@@ -27,6 +27,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{object}: empty tag key", "{object} : clé de tag vide"),
     ("{object}: tag \"{key}\" longer than 255 characters", "{object} : tag « {key} » de plus de 255 caractères"),
     ("{object}: fewer than 2 nodes", "{object} : moins de 2 nœuds"),
+    ("node {id}: beyond the 85° latitude the map can show, it would be moved", "nœud {id} : au-delà des 85° de latitude que la carte affiche, il serait déplacé"),
     ("{object}: more than 2000 nodes (API limit)", "{object} : plus de 2000 nœuds (limite de l'API)"),
     ("{object}: a node repeated twice in a row", "{object} : un nœud répété deux fois de suite"),
     ("{object}: uses deleted node {id}", "{object} : utilise le nœud supprimé {id}"),

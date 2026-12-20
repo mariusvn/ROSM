@@ -28,6 +28,10 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
     let mut open_primitive = OpenPrimitive::None;
     // Way node refs are resolved at the end: nodes may come after the ways that use them.
     let mut node_refs_per_way: Vec<Vec<i64>> = Vec::new();
+    // objects from the server without a version (Overpass without meta): an upload would overwrite others' work
+    let mut some_version_missing = false;
+    // nodes beyond the Mercator limit are moved to it: uploading them would move them on the server
+    let mut some_latitude_clamped = false;
     loop {
         let event = reader
             .read_event()
@@ -45,10 +49,10 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
             _ => continue,
         };
         match element.name().as_ref() {
-            "osm" => for_each_attribute(element, |key, value| {
-                if key == "upload" && (value == "never" || value == "false") {
-                    dataset.upload_allowed = false;
-                }
+            "osm" => for_each_attribute(element, |key, value| match key {
+                "upload" if value == "never" || value == "false" => dataset.upload_allowed = false,
+                "pending_changeset" => dataset.pending_changeset = value.parse().ok(),
+                _ => {}
             })?,
             "bounds" => {
                 let (mut min_lat, mut min_lon, mut max_lat, mut max_lon) = (0.0, 0.0, 0.0, 0.0);
@@ -69,9 +73,13 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
                 let mut meta = Meta { id: 0, version: 0, deleted: false, modified: false };
                 let (mut lat, mut lon) = (f64::NAN, f64::NAN);
                 let mut visible = true;
+                let mut has_version = false;
                 for_each_attribute(element, |key, value| match key {
                     "id" => meta.id = value.parse().unwrap_or(0),
-                    "version" => meta.version = value.parse().unwrap_or(0),
+                    "version" => {
+                        has_version = true;
+                        meta.version = value.parse().unwrap_or(0)
+                    }
                     "lat" => lat = value.parse().unwrap_or(f64::NAN),
                     "lon" => lon = value.parse().unwrap_or(f64::NAN),
                     "visible" => visible = value != "false",
@@ -91,6 +99,8 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
                 if !visible {
                     continue; // history leftovers: not editable data
                 }
+                some_version_missing |= meta.id > 0 && !has_version;
+                some_latitude_clamped |= lat.abs() > MAX_MERCATOR_LATITUDE;
                 open_primitive = match element_name {
                     "node" => {
                         if lat.is_nan() || lon.is_nan() {
@@ -158,6 +168,7 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
             _ => {}
         }
     }
+    dataset.upload_allowed &= !some_version_missing && !some_latitude_clamped;
     resolve_refs(&mut dataset, node_refs_per_way);
     Ok(dataset)
 }
@@ -183,11 +194,59 @@ fn escape_xml(text: &str) -> std::borrow::Cow<'_, str> {
     quick_xml::escape::escape(text)
 }
 
+// Element bodies shared by the .osm and the osmChange writers; each writer writes its own opening attributes.
+
+fn write_tags(xml: &mut String, dataset: &DataSet, tags: &Tags) {
+    for &(k, v) in &tags.0 {
+        let _ = writeln!(xml, "    <tag k='{}' v='{}' />", escape_xml(dataset.strings.str(k)), escape_xml(dataset.strings.str(v)));
+    }
+}
+
+pub(crate) fn write_lat_lon(xml: &mut String, node: &Node) {
+    let (lat, lon) = mercator_to_latlon(node.pos);
+    let _ = write!(xml, " lat='{lat:.7}' lon='{lon:.7}'");
+}
+
+/// From the coordinates to the end of the element.
+pub(crate) fn write_node_body(xml: &mut String, dataset: &DataSet, node: &Node) {
+    write_lat_lon(xml, node);
+    if node.tags.is_empty() {
+        xml.push_str(" />\n");
+    } else {
+        xml.push_str(">\n");
+        write_tags(xml, dataset, &node.tags);
+        xml.push_str("  </node>\n");
+    }
+}
+
+pub(crate) fn write_way_body(xml: &mut String, dataset: &DataSet, way: &Way) {
+    xml.push_str(">\n");
+    for &node in &way.nodes {
+        let _ = writeln!(xml, "    <nd ref='{}' />", dataset.nodes[node as usize].meta.id);
+    }
+    write_tags(xml, dataset, &way.tags);
+    xml.push_str("  </way>\n");
+}
+
+pub(crate) fn write_relation_body(xml: &mut String, dataset: &DataSet, rel: &Relation) {
+    xml.push_str(">\n");
+    for member in &rel.members {
+        let role = escape_xml(dataset.strings.str(member.role));
+        let _ = writeln!(xml, "    <member type='{}' ref='{}' role='{}' />", member.kind.name(), member.id, role);
+    }
+    write_tags(xml, dataset, &rel.tags);
+    xml.push_str("  </relation>\n");
+}
+
 /// Writes the data set the way JOSM does, so JOSM can open it and upload it.
 pub fn write_osm(dataset: &DataSet) -> String {
     let mut xml = String::with_capacity(dataset.nodes.len() * 120);
     xml.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
-    let _ = writeln!(xml, "<osm version='0.6' generator='rosm'{}>", if dataset.upload_allowed { "" } else { " upload='never'" });
+    let _ = write!(xml, "<osm version='0.6' generator='rosm'{}", if dataset.upload_allowed { "" } else { " upload='never'" });
+    if let Some(changeset) = dataset.pending_changeset {
+        let _ = write!(xml, " pending_changeset='{changeset}'");
+    }
+    xml.push_str(">\n");
     for bounds in &dataset.bounds {
         let ((min_lat, min_lon), (max_lat, max_lon)) = (mercator_to_latlon([bounds[0], bounds[1]]), mercator_to_latlon([bounds[2], bounds[3]]));
         let _ = writeln!(xml, "  <bounds minlat='{min_lat:.7}' minlon='{min_lon:.7}' maxlat='{max_lat:.7}' maxlon='{max_lon:.7}' origin='rosm' />");
@@ -206,41 +265,17 @@ pub fn write_osm(dataset: &DataSet) -> String {
     };
     // created then deleted (never existed), or deletion already uploaded
     let is_skipped = |meta: &Meta| meta.deleted && (meta.id < 0 || !meta.modified);
-    let write_tags = |xml: &mut String, tags: &Tags| {
-        for &(k, v) in &tags.0 {
-            let _ = writeln!(xml, "    <tag k='{}' v='{}' />", escape_xml(dataset.strings.str(k)), escape_xml(dataset.strings.str(v)));
-        }
-    };
     for node in dataset.nodes.iter().filter(|node| !is_skipped(&node.meta)) {
         write_open_tag(&mut xml, "node", &node.meta);
-        let (lat, lon) = mercator_to_latlon(node.pos);
-        let _ = write!(xml, " lat='{lat:.7}' lon='{lon:.7}'");
-        if node.tags.is_empty() {
-            xml.push_str(" />\n");
-        } else {
-            xml.push_str(">\n");
-            write_tags(&mut xml, &node.tags);
-            xml.push_str("  </node>\n");
-        }
+        write_node_body(&mut xml, dataset, node);
     }
     for way in dataset.ways.iter().filter(|way| !is_skipped(&way.meta)) {
         write_open_tag(&mut xml, "way", &way.meta);
-        xml.push_str(">\n");
-        for &node in &way.nodes {
-            let _ = writeln!(xml, "    <nd ref='{}' />", dataset.nodes[node as usize].meta.id);
-        }
-        write_tags(&mut xml, &way.tags);
-        xml.push_str("  </way>\n");
+        write_way_body(&mut xml, dataset, way);
     }
     for rel in dataset.relations.iter().filter(|rel| !is_skipped(&rel.meta)) {
         write_open_tag(&mut xml, "relation", &rel.meta);
-        xml.push_str(">\n");
-        for member in &rel.members {
-            let role = escape_xml(dataset.strings.str(member.role));
-            let _ = writeln!(xml, "    <member type='{}' ref='{}' role='{}' />", member.kind.name(), member.id, role);
-        }
-        write_tags(&mut xml, &rel.tags);
-        xml.push_str("  </relation>\n");
+        write_relation_body(&mut xml, dataset, rel);
     }
     xml.push_str("</osm>\n");
     xml
@@ -258,6 +293,23 @@ mod tests {
         assert!(write_osm(&cut).contains("upload='never'"));
         let whole = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='1' lon='2'/><way id='5' version='1'><nd ref='1'/><nd ref='2'/></way></osm>").unwrap();
         assert!(whole.upload_allowed);
+    }
+
+    #[test]
+    fn unsafe_uploads_are_blocked() {
+        assert!(!read_osm("<osm><node id='1' version='1' lat='-89.99' lon='1'/></osm>").unwrap().upload_allowed);
+        assert!(!read_osm("<osm><node id='1' lat='1' lon='1'/></osm>").unwrap().upload_allowed);
+        // new objects have no version
+        assert!(read_osm("<osm><node id='-1' lat='1' lon='1'/></osm>").unwrap().upload_allowed);
+    }
+
+    #[test]
+    fn pending_changeset_survives_a_save() {
+        let mut dataset = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
+        dataset.pending_changeset = Some(42);
+        let again = read_osm(&write_osm(&dataset)).unwrap();
+        assert_eq!(again.pending_changeset, Some(42));
+        assert!(again.upload_allowed);
     }
 
     #[test]

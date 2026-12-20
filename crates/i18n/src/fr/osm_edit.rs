@@ -63,4 +63,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("nodes {ids}", "nœuds {ids}"),
     ("ways {first} and {second}", "ways {first} et {second}"),
     ("way {way}, less than {distance} m from way {other}", "way {way}, à moins de {distance} m de la way {other}"),
+    ("Ways point in opposite directions: reverse one first", "Les voies sont de sens opposés : inversez-en une d'abord"),
 ];

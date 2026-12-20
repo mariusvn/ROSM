@@ -14,10 +14,18 @@ pub enum NetMessage {
     LoggedIn { token: String, user: String },
     User(String),
     Failed(String),
+    UploadFailed(String),
     Downloaded { target_layer_uid: Option<String>, data: DataSet },
     Uploaded { layer_uid: String, uploaded: api::Uploaded },
     Conflict { layer_uid: String, conflict: api::Conflict, server_data: Option<DataSet> },
     Unknown { layer_uid: String, unknown: api::Unknown },
+}
+
+impl NetMessage {
+    /// Only the upload's own reply unlocks the UI: a download failing meanwhile must not allow a second upload.
+    fn ends_upload(&self) -> bool {
+        matches!(self, NetMessage::UploadFailed(_) | NetMessage::Uploaded { .. } | NetMessage::Conflict { .. } | NetMessage::Unknown { .. })
+    }
 }
 
 pub struct UploadForm {
@@ -28,6 +36,10 @@ pub struct UploadForm {
     unknown_changeset_checked: bool,
     /// Validation of what is sent, run when the form opens.
     issues: Vec<osm::validate::Issue>,
+    /// Computed when the form opens: the form is modal, so the layer cannot change while it is shown.
+    counts: osm::Counts,
+    problems: Vec<String>,
+    change_lines: Vec<String>,
     upload_despite_errors: bool,
     /// The comment got the keyboard when the form opened (only then: the other fields must stay reachable).
     comment_focused: bool,
@@ -147,7 +159,13 @@ impl App {
     /// Reads finished network jobs.
     pub fn net_receive(&mut self) {
         while let Ok(message) = self.net.message_receiver.try_recv() {
-            self.net.busy = None;
+            if message.ends_upload() {
+                self.net.uploading = false;
+            }
+            // the upload dialog shows `busy`: other jobs finishing must not blank it
+            if !self.net.uploading {
+                self.net.busy = None;
+            }
             match message {
                 NetMessage::LoggedIn { token, user } => {
                     if !self.net.server.is_local() {
@@ -160,10 +178,7 @@ impl App {
                     self.net.user = Some(user);
                 }
                 NetMessage::User(user_name) => self.net.user = Some(user_name),
-                NetMessage::Failed(error_text) => {
-                    self.net.uploading = false;
-                    self.error(error_text);
-                }
+                NetMessage::Failed(error_text) | NetMessage::UploadFailed(error_text) => self.error(error_text),
                 NetMessage::Downloaded { target_layer_uid, data } => {
                     let object_count = data.nodes.len() + data.ways.len() + data.relations.len();
                     match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)) {
@@ -180,9 +195,8 @@ impl App {
                     }
                 }
                 NetMessage::Uploaded { layer_uid, uploaded } => {
-                    self.net.uploading = false;
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
-                        layer.upload_blocked = None;
+                        layer.dataset.pending_changeset = None;
                         match layer.dataset.apply_diff(&uploaded.diff) {
                             Ok(()) => {
                                 // autosave this frame: a crash must not leave pre-upload data to send again
@@ -198,9 +212,10 @@ impl App {
                     }
                 }
                 NetMessage::Unknown { layer_uid, unknown } => {
-                    self.net.uploading = false;
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
-                        layer.upload_blocked = Some(unknown.changeset);
+                        layer.dataset.pending_changeset = Some(unknown.changeset);
+                        // makes the layer unsaved: the block reaches the file (save, autosave) and survives a restart
+                        layer.dataset.version += 1;
                     }
                     self.error(tr!(
                         "Upload outcome unknown: {error}. Check {url} before uploading again (otherwise objects may be duplicated).",
@@ -209,7 +224,6 @@ impl App {
                     ));
                 }
                 NetMessage::Conflict { layer_uid, conflict, server_data } => {
-                    self.net.uploading = false;
                     self.net.conflict = Some(ConflictState { layer_uid, conflict, server_data });
                 }
             }
@@ -260,6 +274,9 @@ impl App {
             hashtags: String::new(),
             unknown_changeset_checked: false,
             issues,
+            counts: layer.dataset.changes(),
+            problems: layer.dataset.upload_problems(),
+            change_lines: layer.dataset.change_list(),
             upload_despite_errors: false,
             comment_focused: false,
             show_object_list: false,
@@ -292,7 +309,7 @@ impl App {
             Err(e) => match (e.downcast_ref::<api::Conflict>(), e.downcast_ref::<api::Unknown>()) {
                 (Some(conflict), _) => NetMessage::Conflict { layer_uid, conflict: conflict.clone(), server_data: api::fetch(&server, Some(&token), conflict.kind, conflict.id).ok() },
                 (_, Some(unknown)) => NetMessage::Unknown { layer_uid, unknown: unknown.clone() },
-                _ => NetMessage::Failed(tr!("Upload: {error}", error = format!("{e:#}"))),
+                _ => NetMessage::UploadFailed(tr!("Upload: {error}", error = format!("{e:#}"))),
             },
         });
     }
@@ -302,10 +319,7 @@ impl App {
         use crate::dialog::{self as dialog, DialogHeader, ButtonKind};
         use crate::icons::icon;
         if let Some(mut form) = self.net.upload_form.take() {
-            let counts = self.layer().map(|layer| layer.dataset.changes()).unwrap_or_default();
-            let problems = self.layer().map(|layer| layer.dataset.upload_problems()).unwrap_or_default();
-            let change_lines = self.layer().map(|layer| layer.dataset.change_list()).unwrap_or_default();
-            let unknown_changeset = self.layer().and_then(|layer| layer.upload_blocked);
+            let unknown_changeset = self.layer().and_then(|layer| layer.dataset.pending_changeset);
             let mut save_osc = false;
             let mut show_results = false;
             let mut keep_open = true;
@@ -316,9 +330,9 @@ impl App {
                     change_counts(
                         ui,
                         &[
-                            (counts.create, tr!("to create"), Color32::from_rgb(0x6f, 0xbf, 0x73)),
-                            (counts.modify, tr!("to modify"), Color32::from_rgb(0x6a, 0xa3, 0xe6)),
-                            (counts.delete, tr!("to delete"), Color32::from_rgb(0xe5, 0x73, 0x6b)),
+                            (form.counts.create, tr!("to create"), Color32::from_rgb(0x6f, 0xbf, 0x73)),
+                            (form.counts.modify, tr!("to modify"), Color32::from_rgb(0x6a, 0xa3, 0xe6)),
+                            (form.counts.delete, tr!("to delete"), Color32::from_rgb(0xe5, 0x73, 0x6b)),
                         ],
                     );
                     ui.horizontal(|ui| {
@@ -333,20 +347,20 @@ impl App {
                         if toggle.clicked() {
                             form.show_object_list = !form.show_object_list;
                         }
-                        dialog::hint(ui, tr!("{count} lines", count = change_lines.len()));
+                        dialog::hint(ui, tr!("{count} lines", count = form.change_lines.len()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| save_osc = ui.link(tr!("Save .osc…")).clicked());
                     });
                     if form.show_object_list {
                         egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            for line in change_lines.iter().take(1000) {
+                            for line in form.change_lines.iter().take(1000) {
                                 ui.monospace(line);
                             }
                         });
                     }
-                    if !problems.is_empty() {
+                    if !form.problems.is_empty() {
                         dialog::alert(ui, true, tr!("Cannot upload"), |ui| {
-                            for problem in problems.iter().take(8) {
+                            for problem in form.problems.iter().take(8) {
                                 ui.label(problem);
                             }
                         });
@@ -404,7 +418,7 @@ impl App {
                 dialog::footer(ui, |ui| {
                     let errors = crate::validation::count(&form.issues).0;
                     let can_send = form.comment.trim().chars().count() >= 3
-                        && problems.is_empty()
+                        && form.problems.is_empty()
                         && (unknown_changeset.is_none() || form.unknown_changeset_checked)
                         && (errors == 0 || form.upload_despite_errors);
                     if dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -597,4 +611,16 @@ enum Resolve {
     Mine,
     Theirs,
     Later,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NetMessage;
+
+    #[test]
+    fn only_the_upload_reply_ends_the_upload() {
+        assert!(!NetMessage::Failed("download".into()).ends_upload());
+        assert!(!NetMessage::User("me".into()).ends_upload());
+        assert!(NetMessage::UploadFailed("upload".into()).ends_upload());
+    }
 }

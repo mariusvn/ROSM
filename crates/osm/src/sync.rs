@@ -52,9 +52,6 @@ fn upload_action(meta: &Meta) -> Option<UploadAction> {
     }
 }
 
-fn escape_xml(text: &str) -> std::borrow::Cow<'_, str> {
-    quick_xml::escape::escape(text)
-}
 
 /// The primitive kind as shown in messages ("node", "way", "relation").
 fn kind_label(kind: Kind) -> &'static str {
@@ -192,6 +189,10 @@ impl DataSet {
         let will_be_sent = |meta: &Meta| upload_action(meta).is_some() && !meta.deleted;
         for node in self.nodes.iter().filter(|node| will_be_sent(&node.meta)) {
             check_tags(&mut problems, &tr!("node {id}", id = node.meta.id), &node.tags);
+            // the raw latitude is gone: a node sitting on the Mercator limit was most likely moved there
+            if mercator_to_latlon(node.pos).0.abs() >= MAX_MERCATOR_LATITUDE - 1e-7 {
+                problems.push(tr!("node {id}: beyond the 85° latitude the map can show, it would be moved", id = node.meta.id));
+            }
         }
         for way in self.ways.iter().filter(|way| will_be_sent(&way.meta)) {
             let object = tr!("way {id}", id = way.meta.id);
@@ -269,11 +270,6 @@ impl DataSet {
     /// deletions in reverse order (relations, ways, nodes) so nothing is deleted while still used.
     pub fn write_osc(&self, changeset: u64) -> String {
         let mut xml = String::from("<?xml version='1.0' encoding='UTF-8'?>\n<osmChange version='0.6' generator='rosm'>\n");
-        let write_tags = |xml: &mut String, tags: &Tags| {
-            for &(k, v) in &tags.0 {
-                let _ = writeln!(xml, "    <tag k='{}' v='{}' />", escape_xml(self.strings.str(k)), escape_xml(self.strings.str(v)));
-            }
-        };
         let write_open_tag = |xml: &mut String, kind: &str, meta: &Meta| {
             let _ = write!(xml, "  <{kind} id='{}' changeset='{changeset}'", meta.id);
             if meta.id > 0 {
@@ -282,34 +278,15 @@ impl DataSet {
         };
         let write_node = |xml: &mut String, node: &Node| {
             write_open_tag(xml, "node", &node.meta);
-            let (lat, lon) = mercator_to_latlon(node.pos);
-            let _ = write!(xml, " lat='{lat:.7}' lon='{lon:.7}'");
-            if node.tags.is_empty() {
-                xml.push_str(" />\n");
-            } else {
-                xml.push_str(">\n");
-                write_tags(xml, &node.tags);
-                xml.push_str("  </node>\n");
-            }
+            xml::write_node_body(xml, self, node);
         };
         let write_way = |xml: &mut String, way: &Way| {
             write_open_tag(xml, "way", &way.meta);
-            xml.push_str(">\n");
-            for &node in &way.nodes {
-                let _ = writeln!(xml, "    <nd ref='{}' />", self.nodes[node as usize].meta.id);
-            }
-            write_tags(xml, &way.tags);
-            xml.push_str("  </way>\n");
+            xml::write_way_body(xml, self, way);
         };
         let write_rel = |xml: &mut String, rel: &Relation| {
             write_open_tag(xml, "relation", &rel.meta);
-            xml.push_str(">\n");
-            for member in &rel.members {
-                let role = escape_xml(self.strings.str(member.role));
-                let _ = writeln!(xml, "    <member type='{}' ref='{}' role='{}' />", member.kind.name(), member.id, role);
-            }
-            write_tags(xml, &rel.tags);
-            xml.push_str("  </relation>\n");
+            xml::write_relation_body(xml, self, rel);
         };
         let has_action = |meta: &Meta, wanted: &UploadAction| upload_action(meta).as_ref() == Some(wanted);
         // newest relations have the most negative ids: create the older ones first, they may be members
@@ -337,8 +314,8 @@ impl DataSet {
         }
         for node in self.nodes.iter().filter(|node| has_action(&node.meta, &UploadAction::Delete)) {
             write_open_tag(&mut xml, "node", &node.meta);
-            let (lat, lon) = mercator_to_latlon(node.pos);
-            let _ = writeln!(xml, " lat='{lat:.7}' lon='{lon:.7}' />");
+            xml::write_lat_lon(&mut xml, node);
+            xml.push_str(" />\n");
         }
         xml.push_str(" </delete>\n</osmChange>\n");
         xml
