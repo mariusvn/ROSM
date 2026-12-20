@@ -795,16 +795,17 @@ impl App {
         ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
         ui.spacing_mut().item_spacing.x = 0.0;
         egui::MenuBar::new().ui(ui, |ui| {
+            let mut menu_titles: Vec<egui::Response> = Vec::new();
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
-            ui.menu_button(tr!("File"), |ui| {
+            menu_titles.push(ui.menu_button(tr!("File"), |ui| {
                 for action in [NewLayer, Open, Save, SaveAs, CloseLayer] {
                     self.menu_item(ui, action);
                 }
                 ui.separator();
                 self.menu_item(ui, Quit);
-            });
-            ui.menu_button(tr!("Edit"), |ui| {
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("Edit"), |ui| {
                 for action in [Undo, Redo] {
                     self.menu_item(ui, action);
                 }
@@ -814,8 +815,8 @@ impl App {
                 }
                 ui.separator();
                 self.menu_item(ui, Palette);
-            });
-            ui.menu_button(tr!("View"), |ui| {
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("View"), |ui| {
                 for action in [ZoomIn, ZoomOut, ZoomData, ZoomSelection] {
                     self.menu_item(ui, action);
                 }
@@ -840,17 +841,17 @@ impl App {
                 });
                 ui.separator();
                 self.menu_item(ui, Perf);
-            });
-            ui.menu_button(tr!("Mode"), |ui| {
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("Mode"), |ui| {
                 for action in [ModeSelect, ModeDraw, ModeZoom] {
                     self.menu_item(ui, action);
                 }
-            });
+            }).response);
             // same groups and order as JOSM's menus
             let coming_soon = |ui: &mut Ui, label: &str| {
                 ui.add_enabled(false, Button::new(label)).on_disabled_hover_text(tr!("Coming soon"));
             };
-            ui.menu_button(tr!("Tools"), |ui| {
+            menu_titles.push(ui.menu_button(tr!("Tools"), |ui| {
                 for action in [Split, Combine] {
                     self.menu_item(ui, action);
                 }
@@ -877,8 +878,8 @@ impl App {
                 }
                 ui.separator();
                 self.menu_item(ui, Validate);
-            });
-            ui.menu_button(tr!("More tools"), |ui| {
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("More tools"), |ui| {
                 for action in [AddIntersections, SplitObject] {
                     self.menu_item(ui, action);
                 }
@@ -903,8 +904,8 @@ impl App {
                 for action in [Terrace, ReverseTerrace] {
                     self.menu_item(ui, action);
                 }
-            });
-            ui.menu_button(tr!("Data"), |ui| {
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("Data"), |ui| {
                 match self.net.user.clone() {
                     Some(user) => {
                         ui.weak(tr!("Logged in: {user} ({server})", user = user, server = self.net.server.name));
@@ -916,21 +917,31 @@ impl App {
                 for action in [Download, DownloadNew, Upload] {
                     self.menu_item(ui, action);
                 }
-            });
-            ui.menu_button(tr!("Selection"), |ui| {
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("Selection"), |ui| {
                 for action in [SelectAll, SelectNone] {
                     self.menu_item(ui, action);
                 }
-            });
-            ui.menu_button(tr!("Presets"), |ui| {
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("Presets"), |ui| {
                 self.menu_item(ui, PresetSearch);
                 ui.separator();
                 let menu = self.presets.menu.clone();
                 self.preset_menu(ui, &menu);
-            });
-            ui.menu_button(tr!("Imagery"), |ui| self.imagery_menu(ui));
-            ui.menu_button(tr!("Windows"), |ui| self.panels.toggles(ui));
-            ui.menu_button(tr!("Help"), |ui| self.menu_item(ui, Shortcuts));
+            }).response);
+            menu_titles.push(ui.menu_button(tr!("Imagery"), |ui| self.imagery_menu(ui)).response);
+            menu_titles.push(ui.menu_button(tr!("Windows"), |ui| self.panels.toggles(ui)).response);
+            menu_titles.push(ui.menu_button(tr!("Help"), |ui| self.menu_item(ui, Shortcuts)).response);
+            // as in Windows menu bars: while one menu is open, hovering another title opens that one instead
+            let menu_ids: Vec<egui::Id> = menu_titles.iter().map(egui::Popup::default_response_id).collect();
+            if menu_ids.iter().any(|&id| egui::Popup::is_id_open(ui.ctx(), id)) {
+                for (title, &id) in menu_titles.iter().zip(&menu_ids) {
+                    if title.hovered() && !egui::Popup::is_id_open(ui.ctx(), id) {
+                        egui::Popup::open_id(ui.ctx(), id);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
         });
     }
 
