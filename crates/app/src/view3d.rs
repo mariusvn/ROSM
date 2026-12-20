@@ -48,7 +48,8 @@ impl Camera {
 #[derive(PartialEq)]
 struct SceneKey {
     layer: String,
-    generation: u64,
+    /// Bumped by every edit, so a moved node shows at once.
+    data_version: u64,
     selection: Vec<Primitive>,
     /// Visible area, rounded to 20 m so small pans do not rebuild.
     area: [i64; 4],
@@ -83,7 +84,7 @@ impl View3d {
         let round_to_20m = |coordinate: f64| (coordinate / 20.0).round() as i64;
         let key = SceneKey {
             layer: app_layer.uid.clone(),
-            generation: app_layer.dataset.generation,
+            data_version: app_layer.dataset.version,
             selection: app_layer.selection.clone(),
             area: area.map(round_to_20m),
             preview: preview.map(|(prims, tags)| (prims.to_vec(), tags.to_vec())),
