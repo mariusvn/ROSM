@@ -45,66 +45,68 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args::default();
-    let mut it = std::env::args().skip(1);
-    while let Some(x) = it.next() {
-        match x.as_str() {
-            "--screenshot" => a.screenshot = Some(it.next().ok_or("--screenshot <png>")?.into()),
-            "--script" => a.script = Some(it.next().ok_or("--script \"click 10 10; key A\"")?),
-            "--select" => a.select = Some(it.next().ok_or("--select w1,n2")?),
-            "--exec" => a.exec = it.next().ok_or("--exec Action,Action")?.split(',').map(str::to_string).collect(),
-            "--theme" => crate::style::set_theme(if it.next().as_deref() == Some("carto") { crate::style::Theme::Carto } else { crate::style::Theme::Josm }),
+    let mut args = Args::default();
+    let mut words = std::env::args().skip(1);
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--screenshot" => args.screenshot = Some(words.next().ok_or("--screenshot <png>")?.into()),
+            "--script" => args.script = Some(words.next().ok_or("--script \"click 10 10; key A\"")?),
+            "--select" => args.select = Some(words.next().ok_or("--select w1,n2")?),
+            "--exec" => args.exec = words.next().ok_or("--exec Action,Action")?.split(',').map(str::to_string).collect(),
+            "--theme" => crate::style::set_theme(if words.next().as_deref() == Some("carto") { crate::style::Theme::Carto } else { crate::style::Theme::Josm }),
+            // set before the window opens, so it wins over the language saved in the settings
+            "--lang" => i18n::set_language(words.next().as_deref().and_then(i18n::Language::from_code).ok_or("--lang en|fr")?),
             "--view" => {
-                let v: Vec<f64> = it.next().ok_or("--view lat,lon,zoom")?.split(',').filter_map(|x| x.parse().ok()).collect();
-                let [lat, lon, z] = v[..] else { return Err("--view lat,lon,zoom".into()) };
-                a.view = Some((lat, lon, z as i32));
+                let values: Vec<f64> = words.next().ok_or("--view lat,lon,zoom")?.split(',').filter_map(|value| value.parse().ok()).collect();
+                let [lat, lon, zoom] = values[..] else { return Err("--view lat,lon,zoom".into()) };
+                args.view = Some((lat, lon, zoom as i32));
             }
-            "--imagery" => a.imagery = Some(it.next().ok_or("--imagery osm")?),
-            "--no-data" => a.no_data = true,
+            "--imagery" => args.imagery = Some(words.next().ok_or("--imagery osm")?),
+            "--no-data" => args.no_data = true,
             "--size" => {
-                let s = it.next().ok_or("--size 1600x1000")?;
-                let (w, h) = s.split_once('x').ok_or("--size 1600x1000")?;
-                a.size = Some([w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?]);
+                let size = words.next().ok_or("--size 1600x1000")?;
+                let (width, height) = size.split_once('x').ok_or("--size 1600x1000")?;
+                args.size = Some([width.parse().map_err(|_| "bad width")?, height.parse().map_err(|_| "bad height")?]);
             }
             "--bench" => {
-                let f = it.next().ok_or("--bench <file.osm>")?;
-                let area = it.next().map(|a| a.split(',').filter_map(|x| x.parse().ok()).collect::<Vec<f64>>());
-                bench(&f, area.and_then(|a| a.try_into().ok()));
+                let path = words.next().ok_or("--bench <file.osm>")?;
+                let read_area = words.next().map(|bbox| bbox.split(',').filter_map(|value| value.parse().ok()).collect::<Vec<f64>>());
+                bench(&path, read_area.and_then(|bbox| bbox.try_into().ok()));
                 std::process::exit(0);
             }
-            _ if x.starts_with("--") => return Err(format!("option inconnue {x}")),
-            _ => a.files.push(x.into()),
+            _ if word.starts_with("--") => return Err(format!("unknown option {word}")),
+            _ => args.files.push(word.into()),
         }
     }
-    Ok(a)
+    Ok(args)
 }
 
 /// Load + index + tessellation timings without a window.
-fn bench(path: &str, area: Option<[f64; 4]>) {
-    let t = std::time::Instant::now();
-    let mut ds = osm::read_file(std::path::Path::new(path), area).unwrap_or_else(|e| panic!("{e:#}"));
-    let (read, parse) = (std::time::Duration::ZERO, t.elapsed());
-    let t2 = std::time::Instant::now();
-    let (tiles, segs) = render::bench_tessellate(&mut ds);
-    let tess = t2.elapsed();
+fn bench(path: &str, read_area: Option<[f64; 4]>) {
+    let start = std::time::Instant::now();
+    let mut dataset = osm::read_file(std::path::Path::new(path), read_area).unwrap_or_else(|e| panic!("{e:#}"));
+    let (read_time, parse_time) = (std::time::Duration::ZERO, start.elapsed());
+    let tessellation_start = std::time::Instant::now();
+    let (tiles, segments) = render::bench_tessellate(&mut dataset);
+    let tessellation_time = tessellation_start.elapsed();
     println!(
-        "{path}: {} nodes, {} ways, {} relations, envoi {}\n  read {:?}, parse+index {:?}, tessellate {:?} ({tiles} tiles, {segs} segments)",
-        ds.nodes.len(),
-        ds.ways.len(),
-        ds.rels.len(),
-        if ds.upload_allowed { "possible" } else { "bloqué" },
-        read,
-        parse,
-        tess
+        "{path}: {} nodes, {} ways, {} relations, upload {}\n  read {:?}, parse+index {:?}, tessellate {:?} ({tiles} tiles, {segments} segments)",
+        dataset.nodes.len(),
+        dataset.ways.len(),
+        dataset.relations.len(),
+        if dataset.upload_allowed { "allowed" } else { "blocked" },
+        read_time,
+        parse_time,
+        tessellation_time
     );
 }
 
 fn main() -> eframe::Result {
     env_logger::init();
     let args = match parse_args() {
-        Ok(a) => a,
+        Ok(args) => args,
         Err(e) => {
-            eprintln!("rosm: {e}\nusage: rosm [fichiers.osm] [--screenshot out.png] [--select w1,n2] [--exec Action] [--size WxH] [--bench f.osm]");
+            eprintln!("rosm: {e}\nusage: rosm [files.osm] [--lang en|fr] [--screenshot out.png] [--select w1,n2] [--exec Action] [--size WxH] [--bench file.osm]");
             std::process::exit(2);
         }
     };
@@ -119,8 +121,8 @@ fn main() -> eframe::Result {
         persistence_path: args.screenshot.as_ref().map(|_| std::env::temp_dir().join("rosm-check-state.ron")),
         ..Default::default()
     };
-    if let Some(p) = &options.persistence_path {
-        let _ = std::fs::remove_file(p);
+    if let Some(path) = &options.persistence_path {
+        let _ = std::fs::remove_file(path);
     }
     eframe::run_native("rosm", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, args)))))
 }

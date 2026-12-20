@@ -7,7 +7,7 @@
 
 use crate::s3db::{LEVEL, Roof};
 
-pub type P = [f64; 2];
+pub type Point2 = [f64; 2];
 
 /// Default slope of pitched roofs (degrees).
 pub const PITCH: f64 = 25.0;
@@ -29,11 +29,12 @@ impl Default for RoofTags {
 }
 
 /// Normal of a smooth surface (dome, vault, cone): shaded facets without edges.
+/// c: centre, r: radius, h: height, v: unit vector across the vault, b: half width of the vault.
 #[derive(Clone, Copy, Debug)]
 pub enum Smooth {
-    Dome { c: P, r: f64, h: f64 },
-    Round { c: P, v: P, b: f64, h: f64 },
-    Cone { c: P, r: f64, h: f64 },
+    Dome { c: Point2, r: f64, h: f64 },
+    Round { c: Point2, v: Point2, b: f64, h: f64 },
+    Cone { c: Point2, r: f64, h: f64 },
 }
 
 impl Smooth {
@@ -41,14 +42,14 @@ impl Smooth {
         match *self {
             Smooth::Dome { c, r, h } => {
                 let (dx, dy) = (x - c[0], y - c[1]);
-                let m = dx.hypot(dy);
-                if m < 1e-3 { [0.0, 0.0, 1.0] } else { up(dx / m, dy / m, ellipse(m, r, h)) }
+                let distance = dx.hypot(dy);
+                if distance < 1e-3 { [0.0, 0.0, 1.0] } else { up(dx / distance, dy / distance, ellipse_slope(distance, r, h)) }
             }
-            Smooth::Round { c, v, b, h } => up(v[0], v[1], ellipse((x - c[0]) * v[0] + (y - c[1]) * v[1], b, h)),
+            Smooth::Round { c, v, b, h } => up(v[0], v[1], ellipse_slope((x - c[0]) * v[0] + (y - c[1]) * v[1], b, h)),
             Smooth::Cone { c, r, h } => {
                 let (dx, dy) = (x - c[0], y - c[1]);
-                let m = dx.hypot(dy);
-                if m < 1e-3 { [0.0, 0.0, 1.0] } else { up(dx / m, dy / m, -h / r) }
+                let distance = dx.hypot(dy);
+                if distance < 1e-3 { [0.0, 0.0, 1.0] } else { up(dx / distance, dy / distance, -h / r) }
             }
         }
     }
@@ -71,77 +72,80 @@ pub struct Plan {
 
 impl Plan {
     pub fn at(&self, x: f64, y: f64) -> f64 {
-        self.planes.iter().map(|p| p[0] * x + p[1] * y + p[2]).fold(f64::MAX, f64::min)
+        self.planes.iter().map(|plane| plane[0] * x + plane[1] * y + plane[2]).fold(f64::MAX, f64::min)
     }
 
     pub fn lowest(&self, x: f64, y: f64) -> usize {
-        let mut best = (0, f64::MAX);
-        for (i, p) in self.planes.iter().enumerate() {
-            let v = p[0] * x + p[1] * y + p[2];
-            if v < best.1 {
-                best = (i, v);
+        let (mut lowest_index, mut lowest_z) = (0, f64::MAX);
+        for (index, plane) in self.planes.iter().enumerate() {
+            let z = plane[0] * x + plane[1] * y + plane[2];
+            if z < lowest_z {
+                (lowest_index, lowest_z) = (index, z);
             }
         }
-        best.0
+        lowest_index
     }
 
-    /// Plane of gradient g with height h at (x, y).
-    fn plane(&mut self, gx: f64, gy: f64, x: f64, y: f64, h: f64) {
-        self.planes.push([gx, gy, h - gx * x - gy * y]);
+    /// Plane of gradient (gx, gy) with height `height` at (x, y).
+    fn plane(&mut self, gx: f64, gy: f64, x: f64, y: f64, height: f64) {
+        self.planes.push([gx, gy, height - gx * x - gy * y]);
     }
 
-    fn gable(&mut self, h: f64, b: f64, c: P, v: P) {
-        let k = h / b;
-        self.plane(-k * v[0], -k * v[1], c[0], c[1], h);
-        self.plane(k * v[0], k * v[1], c[0], c[1], h);
+    /// Two planes meeting at a ridge of height `height` through `centre`, falling along ±`across` over `half_width`.
+    fn gable(&mut self, height: f64, half_width: f64, centre: Point2, across: Point2) {
+        let slope = height / half_width;
+        self.plane(-slope * across[0], -slope * across[1], centre[0], centre[1], height);
+        self.plane(slope * across[0], slope * across[1], centre[0], centre[1], height);
     }
 
-    /// One plane per wall of a convex footprint, rising inwards with slope k, from height lift, shift metres inside.
-    fn edges(&mut self, outer: &[P], k: impl Fn(usize) -> f64, lift: f64, shift: f64) {
+    /// One plane per wall of a convex footprint, rising inwards with slope `slope_of(wall index)`, from height
+    /// `lift`, `shift` metres inside.
+    fn wall_planes(&mut self, outer: &[Point2], slope_of: impl Fn(usize) -> f64, lift: f64, shift: f64) {
         for i in 0..outer.len() {
-            let (a, b) = (outer[i], outer[(i + 1) % outer.len()]);
-            let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
-            let len = ex.hypot(ey);
-            if len < 0.05 {
+            let (start, end) = (outer[i], outer[(i + 1) % outer.len()]);
+            let (ex, ey) = (end[0] - start[0], end[1] - start[1]);
+            let length = ex.hypot(ey);
+            if length < 0.05 {
                 continue;
             }
-            let (nx, ny, s) = (-ey / len, ex / len, k(i));
-            self.plane(s * nx, s * ny, a[0] + nx * shift, a[1] + ny * shift, lift);
+            let (inward_x, inward_y, slope) = (-ey / length, ex / length, slope_of(i));
+            self.plane(slope * inward_x, slope * inward_y, start[0] + inward_x * shift, start[1] + inward_y * shift, lift);
         }
     }
 }
 
 /// Roof plan over a counter-clockwise outer ring; `max_height` is the room between min_height and height.
-pub fn make(shape: Roof, tags: &RoofTags, outer: &[P], has_holes: bool, max_height: f64) -> Plan {
+pub fn make(shape: Roof, tags: &RoofTags, outer: &[Point2], has_holes: bool, max_height: f64) -> Plan {
     let mut plan = Plan { shape, height: 0.0, planes: Vec::new(), smooth: None, cx: 0.0, cy: 0.0, radius: 0.0, run: 0.0 };
     if shape == Roof::Flat {
         plan.planes.push([0.0, 0.0, 0.0]);
         return plan;
     }
-    let convex = !has_holes && convex(outer);
-    let f = frame(outer, tags, shape);
-    let (c, u, a, b) = ([f[0], f[1]], [f[2], f[3]], f[4], f[5]);
+    let is_convex = !has_holes && convex(outer);
+    let roof_frame = frame(outer, tags, shape);
+    // c: ridge centre, u: along the ridge, v: across it, a: half length, b: half width
+    let (c, u, a, b) = ([roof_frame[0], roof_frame[1]], [roof_frame[2], roof_frame[3]], roof_frame[4], roof_frame[5]);
     let v = [-u[1], u[0]];
-    let ctr = centroid(outer);
-    let r = outer.iter().map(|p| (p[0] - ctr[0]).hypot(p[1] - ctr[1])).fold(0.0, f64::max);
-    (plan.cx, plan.cy, plan.radius) = (ctr[0], ctr[1], r);
-    let edge_family = matches!(shape, Roof::Hipped | Roof::Pyramidal | Roof::Mansard);
-    let d = if tags.direction.is_nan() { v } else { [tags.direction.to_radians().sin(), tags.direction.to_radians().cos()] };
-    let (mut s_min, mut s_max) = (f64::MAX, f64::MIN);
-    for p in outer {
-        let s = p[0] * d[0] + p[1] * d[1];
-        s_min = s_min.min(s);
-        s_max = s_max.max(s);
+    let centre = centroid(outer);
+    let radius = outer.iter().map(|point| (point[0] - centre[0]).hypot(point[1] - centre[1])).fold(0.0, f64::max);
+    (plan.cx, plan.cy, plan.radius) = (centre[0], centre[1], radius);
+    let one_plane_per_wall = matches!(shape, Roof::Hipped | Roof::Pyramidal | Roof::Mansard);
+    let slope_direction = if tags.direction.is_nan() { v } else { [tags.direction.to_radians().sin(), tags.direction.to_radians().cos()] };
+    let (mut lowest_projection, mut highest_projection) = (f64::MAX, f64::MIN);
+    for point in outer {
+        let projection = point[0] * slope_direction[0] + point[1] * slope_direction[1];
+        lowest_projection = lowest_projection.min(projection);
+        highest_projection = highest_projection.max(projection);
     }
-    let m = if convex && edge_family { deepest(outer) } else { b };
+    let hip_run = if is_convex && one_plane_per_wall { deepest(outer) } else { b };
     let run = match shape {
-        Roof::Skillion => s_max - s_min,
-        Roof::Dome | Roof::Onion | Roof::Cone => r,
-        _ if edge_family && convex => m,
+        Roof::Skillion => highest_projection - lowest_projection,
+        Roof::Dome | Roof::Onion | Roof::Cone => radius,
+        _ if one_plane_per_wall && is_convex => hip_run,
         _ => b,
     };
-    let tan = |deg: f64| deg.to_radians().tan();
-    let def = match shape {
+    let tan = |degrees: f64| degrees.to_radians().tan();
+    let default_height = match shape {
         Roof::Skillion => tan(12.0) * run,
         Roof::Pyramidal => tan(30.0) * run,
         Roof::Gambrel => run * 0.8,
@@ -152,124 +156,125 @@ pub fn make(shape: Roof, tags: &RoofTags, outer: &[P], has_holes: bool, max_heig
         Roof::Cone => tan(55.0) * run,
         _ => tan(PITCH) * run,
     };
-    let h = height(tags, run, def, max_height);
+    let h = height(tags, run, default_height, max_height);
     plan.height = h;
     plan.run = run;
     plan.smooth = match shape {
-        Roof::Dome => Some(Smooth::Dome { c: ctr, r, h }),
+        Roof::Dome => Some(Smooth::Dome { c: centre, r: radius, h }),
         Roof::Round => Some(Smooth::Round { c, v, b, h }),
-        Roof::Cone => Some(Smooth::Cone { c: ctr, r, h }),
+        Roof::Cone => Some(Smooth::Cone { c: centre, r: radius, h }),
         _ => None,
     };
     match shape {
         Roof::Skillion => {
-            let k = h / (s_max - s_min).max(0.1);
-            plan.plane(-k * d[0], -k * d[1], d[0] * s_max, d[1] * s_max, 0.0);
+            let slope = h / (highest_projection - lowest_projection).max(0.1);
+            plan.plane(-slope * slope_direction[0], -slope * slope_direction[1], slope_direction[0] * highest_projection, slope_direction[1] * highest_projection, 0.0);
         }
         Roof::Gabled => plan.gable(h, b, c, v),
         Roof::Saltbox => {
             // ridge moved: one short steep slope, one long slope
-            let rr = [c[0] + v[0] * 0.35 * b, c[1] + v[1] * 0.35 * b];
-            let (k1, k2) = (h / (0.65 * b), h / (1.35 * b));
-            plan.plane(-k1 * v[0], -k1 * v[1], rr[0], rr[1], h);
-            plan.plane(k2 * v[0], k2 * v[1], rr[0], rr[1], h);
+            let ridge_point = [c[0] + v[0] * 0.35 * b, c[1] + v[1] * 0.35 * b];
+            let (steep_slope, gentle_slope) = (h / (0.65 * b), h / (1.35 * b));
+            plan.plane(-steep_slope * v[0], -steep_slope * v[1], ridge_point[0], ridge_point[1], h);
+            plan.plane(gentle_slope * v[0], gentle_slope * v[1], ridge_point[0], ridge_point[1], h);
         }
         Roof::HalfHipped => {
             plan.gable(h, b, c, v);
-            let k = h / b;
-            plan.plane(-k * u[0], -k * u[1], c[0] + u[0] * a, c[1] + u[1] * a, 0.5 * h);
-            plan.plane(k * u[0], k * u[1], c[0] - u[0] * a, c[1] - u[1] * a, 0.5 * h);
+            let slope = h / b;
+            plan.plane(-slope * u[0], -slope * u[1], c[0] + u[0] * a, c[1] + u[1] * a, 0.5 * h);
+            plan.plane(slope * u[0], slope * u[1], c[0] - u[0] * a, c[1] - u[1] * a, 0.5 * h);
         }
         Roof::SideHipped => {
             plan.gable(h, b, c, v);
-            let k = h / b;
-            plan.plane(-k * u[0], -k * u[1], c[0] + u[0] * (a - b), c[1] + u[1] * (a - b), h);
+            let slope = h / b;
+            plan.plane(-slope * u[0], -slope * u[1], c[0] + u[0] * (a - b), c[1] + u[1] * (a - b), h);
         }
-        Roof::Hipped if convex => plan.edges(outer, |_| h / m, 0.0, 0.0),
+        Roof::Hipped if is_convex => plan.wall_planes(outer, |_| h / hip_run, 0.0, 0.0),
         Roof::Hipped => {
             // quasi-rectangular hip (OSM2World does the same)
             plan.gable(h, b, c, v);
-            let k = h / b;
-            plan.plane(-k * u[0], -k * u[1], c[0] + u[0] * (a - b), c[1] + u[1] * (a - b), h);
-            plan.plane(k * u[0], k * u[1], c[0] - u[0] * (a - b), c[1] - u[1] * (a - b), h);
+            let slope = h / b;
+            plan.plane(-slope * u[0], -slope * u[1], c[0] + u[0] * (a - b), c[1] + u[1] * (a - b), h);
+            plan.plane(slope * u[0], slope * u[1], c[0] - u[0] * (a - b), c[1] - u[1] * (a - b), h);
         }
-        Roof::Pyramidal if convex => {
-            let o = outer.to_vec();
+        Roof::Pyramidal if is_convex => {
+            let outer_ring = outer.to_vec();
             // apex over the centroid
-            plan.edges(
+            plan.wall_planes(
                 outer,
                 |i| {
-                    let (p, q) = (o[i], o[(i + 1) % o.len()]);
-                    let len = (q[0] - p[0]).hypot(q[1] - p[1]);
-                    let (ex, ey) = ((q[0] - p[0]) / len, (q[1] - p[1]) / len);
-                    h / (ex * (ctr[1] - p[1]) - ey * (ctr[0] - p[0])).max(0.5)
+                    let (start, end) = (outer_ring[i], outer_ring[(i + 1) % outer_ring.len()]);
+                    let length = (end[0] - start[0]).hypot(end[1] - start[1]);
+                    let (ex, ey) = ((end[0] - start[0]) / length, (end[1] - start[1]) / length);
+                    h / (ex * (centre[1] - start[1]) - ey * (centre[0] - start[0])).max(0.5)
                 },
                 0.0,
                 0.0,
             );
         }
         Roof::Pyramidal => {
-            let (ku, kv) = (h / a, h / b);
-            plan.plane(-ku * u[0], -ku * u[1], c[0], c[1], h);
-            plan.plane(ku * u[0], ku * u[1], c[0], c[1], h);
-            plan.plane(-kv * v[0], -kv * v[1], c[0], c[1], h);
-            plan.plane(kv * v[0], kv * v[1], c[0], c[1], h);
+            let (slope_along, slope_across) = (h / a, h / b);
+            plan.plane(-slope_along * u[0], -slope_along * u[1], c[0], c[1], h);
+            plan.plane(slope_along * u[0], slope_along * u[1], c[0], c[1], h);
+            plan.plane(-slope_across * v[0], -slope_across * v[1], c[0], c[1], h);
+            plan.plane(slope_across * v[0], slope_across * v[1], c[0], c[1], h);
         }
         Roof::Gambrel => {
             // steep lower slope over 45 % of the half width, then a gentle upper slope
-            let (hb, low) = (0.62 * h, 0.45 * b);
-            let (k1, k2) = (hb / low, (h - hb) / (b - low));
-            plan.plane(-k1 * v[0], -k1 * v[1], c[0] + v[0] * b, c[1] + v[1] * b, 0.0);
-            plan.plane(k1 * v[0], k1 * v[1], c[0] - v[0] * b, c[1] - v[1] * b, 0.0);
-            plan.plane(-k2 * v[0], -k2 * v[1], c[0], c[1], h);
-            plan.plane(k2 * v[0], k2 * v[1], c[0], c[1], h);
+            let (break_height, lower_run) = (0.62 * h, 0.45 * b);
+            let (steep_slope, gentle_slope) = (break_height / lower_run, (h - break_height) / (b - lower_run));
+            plan.plane(-steep_slope * v[0], -steep_slope * v[1], c[0] + v[0] * b, c[1] + v[1] * b, 0.0);
+            plan.plane(steep_slope * v[0], steep_slope * v[1], c[0] - v[0] * b, c[1] - v[1] * b, 0.0);
+            plan.plane(-gentle_slope * v[0], -gentle_slope * v[1], c[0], c[1], h);
+            plan.plane(gentle_slope * v[0], gentle_slope * v[1], c[0], c[1], h);
         }
-        Roof::Mansard if convex => {
-            let (hb, low) = (0.7 * h, 0.3 * m);
-            plan.edges(outer, |_| hb / low, 0.0, 0.0);
-            plan.edges(outer, |_| (h - hb) / (m - low), hb, low);
+        Roof::Mansard if is_convex => {
+            let (break_height, lower_run) = (0.7 * h, 0.3 * hip_run);
+            plan.wall_planes(outer, |_| break_height / lower_run, 0.0, 0.0);
+            plan.wall_planes(outer, |_| (h - break_height) / (hip_run - lower_run), break_height, lower_run);
         }
         Roof::Mansard => {
-            let (hb, low) = (0.7 * h, 0.3 * b);
-            let (k1, k2) = (hb / low, (h - hb) / (b - low));
-            plan.plane(-k1 * v[0], -k1 * v[1], c[0] + v[0] * b, c[1] + v[1] * b, 0.0);
-            plan.plane(k1 * v[0], k1 * v[1], c[0] - v[0] * b, c[1] - v[1] * b, 0.0);
-            plan.plane(-k1 * u[0], -k1 * u[1], c[0] + u[0] * a, c[1] + u[1] * a, 0.0);
-            plan.plane(k1 * u[0], k1 * u[1], c[0] - u[0] * a, c[1] - u[1] * a, 0.0);
-            plan.plane(-k2 * v[0], -k2 * v[1], c[0] + v[0] * (b - low), c[1] + v[1] * (b - low), hb);
-            plan.plane(k2 * v[0], k2 * v[1], c[0] - v[0] * (b - low), c[1] - v[1] * (b - low), hb);
-            plan.plane(-k2 * u[0], -k2 * u[1], c[0] + u[0] * (a - low), c[1] + u[1] * (a - low), hb);
-            plan.plane(k2 * u[0], k2 * u[1], c[0] - u[0] * (a - low), c[1] - u[1] * (a - low), hb);
+            let (break_height, lower_run) = (0.7 * h, 0.3 * b);
+            let (steep_slope, gentle_slope) = (break_height / lower_run, (h - break_height) / (b - lower_run));
+            plan.plane(-steep_slope * v[0], -steep_slope * v[1], c[0] + v[0] * b, c[1] + v[1] * b, 0.0);
+            plan.plane(steep_slope * v[0], steep_slope * v[1], c[0] - v[0] * b, c[1] - v[1] * b, 0.0);
+            plan.plane(-steep_slope * u[0], -steep_slope * u[1], c[0] + u[0] * a, c[1] + u[1] * a, 0.0);
+            plan.plane(steep_slope * u[0], steep_slope * u[1], c[0] - u[0] * a, c[1] - u[1] * a, 0.0);
+            plan.plane(-gentle_slope * v[0], -gentle_slope * v[1], c[0] + v[0] * (b - lower_run), c[1] + v[1] * (b - lower_run), break_height);
+            plan.plane(gentle_slope * v[0], gentle_slope * v[1], c[0] - v[0] * (b - lower_run), c[1] - v[1] * (b - lower_run), break_height);
+            plan.plane(-gentle_slope * u[0], -gentle_slope * u[1], c[0] + u[0] * (a - lower_run), c[1] + u[1] * (a - lower_run), break_height);
+            plan.plane(gentle_slope * u[0], gentle_slope * u[1], c[0] - u[0] * (a - lower_run), c[1] - u[1] * (a - lower_run), break_height);
         }
         Roof::Round => {
             // barrel vault: planes tangent to a half ellipse across
-            for k in 0..12 {
-                let t = std::f64::consts::PI * (k as f64 + 0.5) / 12.0;
-                let (cs, sn) = (t.cos(), t.sin());
-                let s = h * cs / (b * sn);
-                plan.plane(-s * v[0], -s * v[1], c[0] + v[0] * b * cs, c[1] + v[1] * b * cs, h * sn);
+            for facet in 0..12 {
+                let angle = std::f64::consts::PI * (facet as f64 + 0.5) / 12.0;
+                let (cos_angle, sin_angle) = (angle.cos(), angle.sin());
+                let slope = h * cos_angle / (b * sin_angle);
+                plan.plane(-slope * v[0], -slope * v[1], c[0] + v[0] * b * cos_angle, c[1] + v[1] * b * cos_angle, h * sin_angle);
             }
         }
         Roof::Dome => {
             // faceted dome: rings of tangent planes
-            for e in [8.0f64, 22.0, 36.0, 50.0, 64.0, 78.0] {
-                let t = e.to_radians();
-                let (cs, sn) = (t.cos(), t.sin());
-                for mm in 0..24 {
-                    let shift = if (e as i32 / 14) % 2 == 1 { std::f64::consts::PI / 24.0 } else { 0.0 };
-                    let an = mm as f64 * std::f64::consts::PI / 12.0 + shift;
-                    let (ax, ay) = (an.cos(), an.sin());
-                    let s = h * cs / (r * sn);
-                    plan.plane(-s * ax, -s * ay, ctr[0] + ax * r * cs, ctr[1] + ay * r * cs, h * sn);
+            for elevation_degrees in [8.0f64, 22.0, 36.0, 50.0, 64.0, 78.0] {
+                let elevation = elevation_degrees.to_radians();
+                let (cos_elevation, sin_elevation) = (elevation.cos(), elevation.sin());
+                for facet in 0..24 {
+                    // every other ring is turned half a facet
+                    let shift = if (elevation_degrees as i32 / 14) % 2 == 1 { std::f64::consts::PI / 24.0 } else { 0.0 };
+                    let azimuth = facet as f64 * std::f64::consts::PI / 12.0 + shift;
+                    let (ax, ay) = (azimuth.cos(), azimuth.sin());
+                    let slope = h * cos_elevation / (radius * sin_elevation);
+                    plan.plane(-slope * ax, -slope * ay, centre[0] + ax * radius * cos_elevation, centre[1] + ay * radius * cos_elevation, h * sin_elevation);
                 }
             }
-            plan.plane(0.0, 0.0, ctr[0], ctr[1], h);
+            plan.plane(0.0, 0.0, centre[0], centre[1], h);
         }
         Roof::Cone => {
-            for mm in 0..32 {
-                let an = mm as f64 * std::f64::consts::PI / 16.0;
-                let s = h / r;
-                plan.plane(-s * an.cos(), -s * an.sin(), ctr[0], ctr[1], h);
+            for facet in 0..32 {
+                let azimuth = facet as f64 * std::f64::consts::PI / 16.0;
+                let slope = h / radius;
+                plan.plane(-slope * azimuth.cos(), -slope * azimuth.sin(), centre[0], centre[1], h);
             }
         }
         // the onion is drawn by its own profile: the walls see a flat roof
@@ -279,33 +284,35 @@ pub fn make(shape: Roof, tags: &RoofTags, outer: &[P], has_holes: bool, max_heig
 }
 
 /// Roof height: roof:height, else roof:angle over the run, else roof:levels × 3 m, else the shape's default.
-pub fn height(t: &RoofTags, run: f64, fallback: f64, max: f64) -> f64 {
-    let h = if !t.height.is_nan() {
-        t.height
-    } else if !t.angle.is_nan() && t.angle > 0.0 && t.angle < 89.0 {
-        t.angle.to_radians().tan() * run
-    } else if !t.levels.is_nan() && t.levels > 0.0 {
-        t.levels * LEVEL
+pub fn height(tags: &RoofTags, run: f64, fallback: f64, max: f64) -> f64 {
+    let height = if !tags.height.is_nan() {
+        tags.height
+    } else if !tags.angle.is_nan() && tags.angle > 0.0 && tags.angle < 89.0 {
+        tags.angle.to_radians().tan() * run
+    } else if !tags.levels.is_nan() && tags.levels > 0.0 {
+        tags.levels * LEVEL
     } else {
         fallback
     };
-    h.min(max.max(0.3)).max(0.3)
+    height.min(max.max(0.3)).max(0.3)
 }
 
-fn ellipse(x: f64, r: f64, h: f64) -> f64 {
-    let k = (x / r).clamp(-0.98, 0.98);
-    -h * k / (r * (1.0 - k * k).sqrt())
+/// Slope dz/dx of the half ellipse of half width `half_width` and height `height` at `x` from its centre.
+fn ellipse_slope(x: f64, half_width: f64, height: f64) -> f64 {
+    let ratio = (x / half_width).clamp(-0.98, 0.98);
+    -height * ratio / (half_width * (1.0 - ratio * ratio).sqrt())
 }
 
+/// Unit normal of a surface sloping by `slope` along the horizontal unit direction (dx, dy).
 fn up(dx: f64, dy: f64, slope: f64) -> [f64; 3] {
     let (nx, ny) = (-slope * dx, -slope * dy);
-    let l = (nx * nx + ny * ny + 1.0).sqrt();
-    [nx / l, ny / l, 1.0 / l]
+    let length = (nx * nx + ny * ny + 1.0).sqrt();
+    [nx / length, ny / length, 1.0 / length]
 }
 
 /// Roof frame: centre, ridge axis u, half length A and half width B: [cx, cy, ux, uy, A, B].
-pub fn frame(outer: &[P], tags: &RoofTags, shape: Roof) -> [f64; 6] {
-    let n = outer.len();
+pub fn frame(outer: &[Point2], tags: &RoofTags, shape: Roof) -> [f64; 6] {
+    let point_count = outer.len();
     let (mut ux, mut uy);
     if !tags.direction.is_nan() && shape != Roof::Skillion {
         // the ridge is perpendicular to the slope direction
@@ -313,264 +320,267 @@ pub fn frame(outer: &[P], tags: &RoofTags, shape: Roof) -> [f64; 6] {
         (ux, uy) = (-dy, dx);
     } else {
         // ridge parallel to the longest side (wiki: roof:orientation=along by default)
-        let mut best = (0, -1.0);
-        for i in 0..n {
-            let (a, b) = (outer[i], outer[(i + 1) % n]);
-            let l = (b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2);
-            if l > best.1 {
-                best = (i, l);
+        let (mut longest_index, mut longest_squared) = (0, -1.0);
+        for i in 0..point_count {
+            let (start, end) = (outer[i], outer[(i + 1) % point_count]);
+            let length_squared = (end[0] - start[0]).powi(2) + (end[1] - start[1]).powi(2);
+            if length_squared > longest_squared {
+                (longest_index, longest_squared) = (i, length_squared);
             }
         }
-        let (a, b) = (outer[best.0], outer[(best.0 + 1) % n]);
-        let l = best.1.sqrt();
-        (ux, uy) = ((b[0] - a[0]) / l, (b[1] - a[1]) / l);
+        let (start, end) = (outer[longest_index], outer[(longest_index + 1) % point_count]);
+        let length = longest_squared.sqrt();
+        (ux, uy) = ((end[0] - start[0]) / length, (end[1] - start[1]) / length);
         if tags.across {
             (ux, uy) = (-uy, ux);
         }
     }
     let (vx, vy) = (-uy, ux);
-    let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for p in outer {
-        let (a, b) = (p[0] * ux + p[1] * uy, p[0] * vx + p[1] * vy);
-        (u0, u1, v0, v1) = (u0.min(a), u1.max(a), v0.min(b), v1.max(b));
+    let (mut u_min, mut u_max, mut v_min, mut v_max) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for point in outer {
+        let (along, across) = (point[0] * ux + point[1] * uy, point[0] * vx + point[1] * vy);
+        (u_min, u_max, v_min, v_max) = (u_min.min(along), u_max.max(along), v_min.min(across), v_max.max(across));
     }
-    let (um, vm) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
-    [ux * um + vx * vm, uy * um + vy * vm, ux, uy, ((u1 - u0) / 2.0).max(0.5), ((v1 - v0) / 2.0).max(0.5)]
+    let (u_mid, v_mid) = ((u_min + u_max) / 2.0, (v_min + v_max) / 2.0);
+    [ux * u_mid + vx * v_mid, uy * u_mid + vy * v_mid, ux, uy, ((u_max - u_min) / 2.0).max(0.5), ((v_max - v_min) / 2.0).max(0.5)]
 }
 
 /// Roof faces over the footprint: (plane index, convex counter-clockwise polygon), welded so neighbours share vertices.
-pub fn faces(plan: &Plan, rings: &[Vec<P>]) -> Vec<(usize, Vec<P>)> {
-    let mut out = Vec::new();
+pub fn faces(plan: &Plan, rings: &[Vec<Point2>]) -> Vec<(usize, Vec<Point2>)> {
+    let mut faces = Vec::new();
     for piece in trapezoids(rings) {
-        for (i, pi) in plan.planes.iter().enumerate() {
+        for (i, plane_i) in plan.planes.iter().enumerate() {
             let mut region = piece.clone();
-            for (j, pj) in plan.planes.iter().enumerate() {
+            for (j, plane_j) in plan.planes.iter().enumerate() {
                 if j == i || region.len() < 3 {
                     continue;
                 }
-                region = clip(&region, pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2]);
+                region = clip(&region, plane_i[0] - plane_j[0], plane_i[1] - plane_j[1], plane_i[2] - plane_j[2]);
             }
             if region.len() >= 3 && area(&region).abs() > 1e-6 {
-                out.push((i, region));
+                faces.push((i, region));
             }
         }
     }
-    weld(&mut out);
-    out
+    weld(&mut faces);
+    faces
 }
 
 /// Trapezoidal decomposition (even-odd, holes included): convex counter-clockwise pieces between consecutive
 /// vertex x coordinates. No triangulator needed, concave footprints and courtyards come out right.
-pub fn trapezoids(rings: &[Vec<P>]) -> Vec<Vec<P>> {
+pub fn trapezoids(rings: &[Vec<Point2>]) -> Vec<Vec<Point2>> {
+    // [x0, y0, x1, y1] of the non-vertical edges
     let mut edges: Vec<[f64; 4]> = Vec::new();
-    let mut xs: Vec<f64> = Vec::new();
-    for r in rings {
-        for i in 0..r.len() {
-            let (a, b) = (r[i], r[(i + 1) % r.len()]);
-            xs.push(a[0]);
+    let mut vertex_xs: Vec<f64> = Vec::new();
+    for ring in rings {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            vertex_xs.push(a[0]);
             if (a[0] - b[0]).abs() > 1e-9 {
                 edges.push([a[0], a[1], b[0], b[1]]);
             }
         }
     }
-    xs.sort_by(f64::total_cmp);
-    let mut out = Vec::new();
-    for k in 0..xs.len().saturating_sub(1) {
-        let (x0, x1) = (xs[k], xs[k + 1]);
+    vertex_xs.sort_by(f64::total_cmp);
+    let mut pieces = Vec::new();
+    for k in 0..vertex_xs.len().saturating_sub(1) {
+        let (x0, x1) = (vertex_xs[k], vertex_xs[k + 1]);
         if x1 - x0 < 1e-7 {
             continue;
         }
-        let xm = (x0 + x1) / 2.0;
-        let mut cross: Vec<[f64; 3]> = edges
+        let x_mid = (x0 + x1) / 2.0;
+        // y of each crossing edge at x0, x1 and x_mid
+        let mut crossings: Vec<[f64; 3]> = edges
             .iter()
-            .filter(|e| e[0].min(e[2]) <= xm && e[0].max(e[2]) >= xm)
-            .map(|e| {
-                let s = (e[3] - e[1]) / (e[2] - e[0]);
-                [e[1] + (x0 - e[0]) * s, e[1] + (x1 - e[0]) * s, e[1] + (xm - e[0]) * s]
+            .filter(|edge| edge[0].min(edge[2]) <= x_mid && edge[0].max(edge[2]) >= x_mid)
+            .map(|edge| {
+                let slope = (edge[3] - edge[1]) / (edge[2] - edge[0]);
+                [edge[1] + (x0 - edge[0]) * slope, edge[1] + (x1 - edge[0]) * slope, edge[1] + (x_mid - edge[0]) * slope]
             })
             .collect();
-        cross.sort_by(|p, q| p[2].total_cmp(&q[2]));
-        for pair in cross.chunks_exact(2) {
-            let (lo, hi) = (pair[0], pair[1]);
-            let mut poly: Vec<P> = Vec::with_capacity(4);
-            for p in [[x0, lo[0]], [x1, lo[1]], [x1, hi[1]], [x0, hi[0]]] {
-                if poly.last().is_none_or(|l| dist2(*l, p) > 1e-12) {
-                    poly.push(p);
+        crossings.sort_by(|a, b| a[2].total_cmp(&b[2]));
+        for pair in crossings.chunks_exact(2) {
+            let (below, above) = (pair[0], pair[1]);
+            let mut polygon: Vec<Point2> = Vec::with_capacity(4);
+            for corner in [[x0, below[0]], [x1, below[1]], [x1, above[1]], [x0, above[0]]] {
+                if polygon.last().is_none_or(|last| dist2(*last, corner) > 1e-12) {
+                    polygon.push(corner);
                 }
             }
-            if poly.len() >= 3 && dist2(poly[0], *poly.last().unwrap()) < 1e-12 {
-                poly.pop();
+            if polygon.len() >= 3 && dist2(polygon[0], *polygon.last().unwrap()) < 1e-12 {
+                polygon.pop();
             }
-            if poly.len() >= 3 {
-                out.push(poly);
+            if polygon.len() >= 3 {
+                pieces.push(polygon);
             }
         }
     }
-    out
+    pieces
 }
 
 /// Keeps the part of the polygon where w·p + k <= 0 (Sutherland-Hodgman).
-pub fn clip(poly: &[P], wx: f64, wy: f64, k: f64) -> Vec<P> {
-    let mut res = Vec::with_capacity(poly.len() + 2);
-    for i in 0..poly.len() {
-        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        let (fa, fb) = (wx * a[0] + wy * a[1] + k, wx * b[0] + wy * b[1] + k);
-        if fa <= 0.0 {
-            res.push(a);
+pub fn clip(polygon: &[Point2], wx: f64, wy: f64, k: f64) -> Vec<Point2> {
+    let mut clipped = Vec::with_capacity(polygon.len() + 2);
+    for i in 0..polygon.len() {
+        let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+        let (side_a, side_b) = (wx * a[0] + wy * a[1] + k, wx * b[0] + wy * b[1] + k);
+        if side_a <= 0.0 {
+            clipped.push(a);
         }
-        if (fa < 0.0 && fb > 0.0) || (fa > 0.0 && fb < 0.0) {
-            let t = fa / (fa - fb);
-            res.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        if (side_a < 0.0 && side_b > 0.0) || (side_a > 0.0 && side_b < 0.0) {
+            let t = side_a / (side_a - side_b);
+            clipped.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         }
     }
-    res
+    clipped
 }
 
 /// Welding: neighbouring faces must share their vertices exactly, otherwise the rasteriser leaves one-pixel cracks.
 /// Nearly equal vertices become one, then a vertex lying on another face's edge (T-junction) is inserted there.
-fn weld(faces: &mut [(usize, Vec<P>)]) {
-    const TOL: f64 = 5e-3;
-    let mut pts: Vec<P> = Vec::new();
+fn weld(faces: &mut [(usize, Vec<Point2>)]) {
+    const TOLERANCE: f64 = 5e-3;
+    let mut vertices: Vec<Point2> = Vec::new();
     let mut grid: ahash::AHashMap<(i64, i64), Vec<usize>> = ahash::AHashMap::new();
-    let mut snap = |p: P, pts: &mut Vec<P>| -> usize {
-        let (gx, gy) = ((p[0] / TOL).floor() as i64, (p[1] / TOL).floor() as i64);
-        for ix in gx - 1..=gx + 1 {
-            for iy in gy - 1..=gy + 1 {
-                if let Some(l) = grid.get(&(ix, iy)) {
-                    if let Some(&j) = l.iter().find(|&&j| dist2(pts[j], p) < TOL * TOL) {
-                        return j;
+    let mut snap = |point: Point2, vertices: &mut Vec<Point2>| -> usize {
+        let (cell_x, cell_y) = ((point[0] / TOLERANCE).floor() as i64, (point[1] / TOLERANCE).floor() as i64);
+        for ix in cell_x - 1..=cell_x + 1 {
+            for iy in cell_y - 1..=cell_y + 1 {
+                if let Some(cell) = grid.get(&(ix, iy)) {
+                    if let Some(&existing) = cell.iter().find(|&&index| dist2(vertices[index], point) < TOLERANCE * TOLERANCE) {
+                        return existing;
                     }
                 }
             }
         }
-        grid.entry((gx, gy)).or_default().push(pts.len());
-        pts.push(p);
-        pts.len() - 1
+        grid.entry((cell_x, cell_y)).or_default().push(vertices.len());
+        vertices.push(point);
+        vertices.len() - 1
     };
-    // faces as indices into pts
-    let mut idx: Vec<Vec<usize>> = faces
+    let mut face_indices: Vec<Vec<usize>> = faces
         .iter()
-        .map(|f| {
-            let mut v: Vec<usize> = f.1.iter().map(|&p| snap(p, &mut pts)).collect();
-            v.dedup();
-            while v.len() > 1 && v.first() == v.last() {
-                v.pop();
+        .map(|(_, polygon)| {
+            let mut indices: Vec<usize> = polygon.iter().map(|&point| snap(point, &mut vertices)).collect();
+            indices.dedup();
+            while indices.len() > 1 && indices.first() == indices.last() {
+                indices.pop();
             }
-            v
+            indices
         })
         .collect();
-    for (f, ids) in faces.iter_mut().zip(idx.iter_mut()) {
-        let mut res: Vec<usize> = Vec::with_capacity(ids.len() + 4);
-        for k in 0..ids.len() {
-            let (ia, ib) = (ids[k], ids[(k + 1) % ids.len()]);
-            let (a, b) = (pts[ia], pts[ib]);
-            res.push(ia);
+    for ((_, polygon), indices) in faces.iter_mut().zip(face_indices.iter_mut()) {
+        let mut welded: Vec<usize> = Vec::with_capacity(indices.len() + 4);
+        for k in 0..indices.len() {
+            let (index_a, index_b) = (indices[k], indices[(k + 1) % indices.len()]);
+            let (a, b) = (vertices[index_a], vertices[index_b]);
+            welded.push(index_a);
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let l2 = dx * dx + dy * dy;
-            if l2 < 1e-8 {
+            let length_squared = dx * dx + dy * dy;
+            if length_squared < 1e-8 {
                 continue;
             }
-            let (x0, x1, y0, y1) = (a[0].min(b[0]) - TOL, a[0].max(b[0]) + TOL, a[1].min(b[1]) - TOL, a[1].max(b[1]) + TOL);
-            let mut on: Vec<(f64, usize)> = Vec::new();
-            for (j, p) in pts.iter().enumerate() {
-                if j == ia || j == ib || p[0] < x0 || p[0] > x1 || p[1] < y0 || p[1] > y1 {
+            let (x_min, x_max, y_min, y_max) = (a[0].min(b[0]) - TOLERANCE, a[0].max(b[0]) + TOLERANCE, a[1].min(b[1]) - TOLERANCE, a[1].max(b[1]) + TOLERANCE);
+            // (position along a→b, vertex index) of the vertices lying on this edge
+            let mut on_edge: Vec<(f64, usize)> = Vec::new();
+            for (j, vertex) in vertices.iter().enumerate() {
+                if j == index_a || j == index_b || vertex[0] < x_min || vertex[0] > x_max || vertex[1] < y_min || vertex[1] > y_max {
                     continue;
                 }
-                let t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
+                let t = ((vertex[0] - a[0]) * dx + (vertex[1] - a[1]) * dy) / length_squared;
                 if t <= 0.0 || t >= 1.0 {
                     continue;
                 }
-                let (ex, ey) = (a[0] + dx * t - p[0], a[1] + dy * t - p[1]);
-                if ex * ex + ey * ey <= TOL * TOL {
-                    on.push((t, j));
+                let (offset_x, offset_y) = (a[0] + dx * t - vertex[0], a[1] + dy * t - vertex[1]);
+                if offset_x * offset_x + offset_y * offset_y <= TOLERANCE * TOLERANCE {
+                    on_edge.push((t, j));
                 }
             }
-            on.sort_by(|u, w| u.0.total_cmp(&w.0));
-            res.extend(on.iter().map(|o| o.1));
+            on_edge.sort_by(|a, b| a.0.total_cmp(&b.0));
+            welded.extend(on_edge.iter().map(|&(_, index)| index));
         }
-        f.1 = res.into_iter().map(|i| pts[i]).collect();
+        *polygon = welded.into_iter().map(|index| vertices[index]).collect();
     }
 }
 
-pub fn dist2(a: P, b: P) -> f64 {
+pub fn dist2(a: Point2, b: Point2) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
-pub fn area(r: &[P]) -> f64 {
-    let mut s = 0.0;
-    for i in 0..r.len() {
-        let (a, b) = (r[i], r[(i + 1) % r.len()]);
-        s += a[0] * b[1] - b[0] * a[1];
+/// Signed area (positive for counter-clockwise rings).
+pub fn area(ring: &[Point2]) -> f64 {
+    let mut twice_area = 0.0;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        twice_area += a[0] * b[1] - b[0] * a[1];
     }
-    s / 2.0
+    twice_area / 2.0
 }
 
 /// Area centroid (vertex mean for degenerate rings).
-pub fn centroid(r: &[P]) -> P {
-    let (mut a, mut x, mut y) = (0.0, 0.0, 0.0);
-    for i in 0..r.len() {
-        let (p, q) = (r[i], r[(i + 1) % r.len()]);
-        let c = p[0] * q[1] - q[0] * p[1];
-        a += c;
-        x += (p[0] + q[0]) * c;
-        y += (p[1] + q[1]) * c;
+pub fn centroid(ring: &[Point2]) -> Point2 {
+    let (mut twice_area, mut x_sum, mut y_sum) = (0.0, 0.0, 0.0);
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        let cross = a[0] * b[1] - b[0] * a[1];
+        twice_area += cross;
+        x_sum += (a[0] + b[0]) * cross;
+        y_sum += (a[1] + b[1]) * cross;
     }
-    if a.abs() < 1e-9 {
-        let n = r.len() as f64;
-        return [r.iter().map(|p| p[0]).sum::<f64>() / n, r.iter().map(|p| p[1]).sum::<f64>() / n];
+    if twice_area.abs() < 1e-9 {
+        let count = ring.len() as f64;
+        return [ring.iter().map(|point| point[0]).sum::<f64>() / count, ring.iter().map(|point| point[1]).sum::<f64>() / count];
     }
-    [x / (3.0 * a), y / (3.0 * a)]
+    [x_sum / (3.0 * twice_area), y_sum / (3.0 * twice_area)]
 }
 
 /// Convex (small flats tolerated); the ring is counter-clockwise.
-pub fn convex(r: &[P]) -> bool {
-    let n = r.len();
-    (0..n).all(|i| {
-        let (a, b, c) = (r[i], r[(i + 1) % n], r[(i + 2) % n]);
+pub fn convex(ring: &[Point2]) -> bool {
+    let count = ring.len();
+    (0..count).all(|i| {
+        let (a, b, c) = (ring[i], ring[(i + 1) % count], ring[(i + 2) % count]);
         let (e1x, e1y, e2x, e2y) = (b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]);
         e1x * e2y - e1y * e2x >= -0.02 * e1x.hypot(e1y) * e2x.hypot(e2y)
     })
 }
 
 /// Distance from the deepest point of a convex footprint to its nearest wall (top of a hip).
-pub fn deepest(r: &[P]) -> f64 {
-    let (mut mnx, mut mny, mut mxx, mut mxy) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for p in r {
-        (mnx, mny, mxx, mxy) = (mnx.min(p[0]), mny.min(p[1]), mxx.max(p[0]), mxy.max(p[1]));
+pub fn deepest(ring: &[Point2]) -> f64 {
+    let (mut x_min, mut y_min, mut x_max, mut y_max) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for point in ring {
+        (x_min, y_min, x_max, y_max) = (x_min.min(point[0]), y_min.min(point[1]), x_max.max(point[0]), y_max.max(point[1]));
     }
-    let mut best: f64 = 0.5;
+    let mut deepest_distance: f64 = 0.5;
     for ix in 1..16 {
         for iy in 1..16 {
-            let (px, py) = (mnx + (mxx - mnx) * ix as f64 / 16.0, mny + (mxy - mny) * iy as f64 / 16.0);
-            let mut m = f64::MAX;
-            for i in 0..r.len() {
-                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+            let (px, py) = (x_min + (x_max - x_min) * ix as f64 / 16.0, y_min + (y_max - y_min) * iy as f64 / 16.0);
+            let mut nearest_wall = f64::MAX;
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
                 let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                let len = dx.hypot(dy);
-                if len < 0.05 {
+                let length = dx.hypot(dy);
+                if length < 0.05 {
                     continue;
                 }
-                m = m.min((dx * (py - a[1]) - dy * (px - a[0])) / len);
+                nearest_wall = nearest_wall.min((dx * (py - a[1]) - dy * (px - a[0])) / length);
             }
-            best = best.max(m);
+            deepest_distance = deepest_distance.max(nearest_wall);
         }
     }
-    best
+    deepest_distance
 }
 
 /// Even-odd containment over all rings.
-pub fn contains(rings: &[Vec<P>], p: P) -> bool {
-    let mut c = false;
-    for r in rings {
-        let n = r.len();
-        for i in 0..n {
-            let (a, b) = (r[i], r[(i + n - 1) % n]);
-            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
-                c = !c;
+pub fn contains(rings: &[Vec<Point2>], point: Point2) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        let count = ring.len();
+        for i in 0..count {
+            let (a, b) = (ring[i], ring[(i + count - 1) % count]);
+            if (a[1] > point[1]) != (b[1] > point[1]) && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                inside = !inside;
             }
         }
     }
-    c
+    inside
 }
 
 /// Onion profile: radius scale and height fraction from the base to the tip.
@@ -579,9 +589,10 @@ pub const ONION: [[f64; 2]; 13] = [
     [0.86, 0.53], [0.64, 0.63], [0.43, 0.72], [0.26, 0.81], [0.13, 0.89], [0.05, 0.95], [0.00, 1.00],
 ];
 
-pub fn ccw(mut r: Vec<P>) -> Vec<P> {
-    if area(&r) < 0.0 {
-        r.reverse();
+/// The ring turned counter-clockwise.
+pub fn ccw(mut ring: Vec<Point2>) -> Vec<Point2> {
+    if area(&ring) < 0.0 {
+        ring.reverse();
     }
-    r
+    ring
 }

@@ -8,42 +8,42 @@ use std::path::Path;
 /// Larger `.pbf` files are only read inside an area (a regional extract holds tens of millions of nodes).
 pub const PBF_WHOLE_MAX: u64 = 64 << 20;
 /// Most decompressed XML read into memory.
-const XML_MAX: u64 = 3 << 30;
+const XML_MAX_BYTES: u64 = 3 << 30;
 
 /// Opens any supported file. `area` (WGS84 `[minlon, minlat, maxlon, maxlat]`) limits what is read from
 /// a large `.pbf`; other formats are always read whole.
 pub fn read_file(path: &Path, area: Option<[f64; 4]>) -> Result<DataSet> {
-    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if name.ends_with(".pbf") {
-        let size = std::fs::metadata(path)?.len();
-        let area = match (size > PBF_WHOLE_MAX, area) {
+    let file_name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if file_name.ends_with(".pbf") {
+        let size_bytes = std::fs::metadata(path)?.len();
+        let area = match (size_bytes > PBF_WHOLE_MAX, area) {
             (false, _) => None,
-            (true, Some(a)) => Some(a),
-            (true, None) => bail!(
-                "fichier de {} Mo, trop gros pour être chargé en entier : zoomez sur la zone voulue (0,25 degré² au plus) puis rouvrez-le, seule la zone affichée sera chargée",
-                size >> 20
-            ),
+            (true, Some(area)) => Some(area),
+            (true, None) => bail!(i18n::tr!(
+                "{size} MB file, too large to load whole: zoom in on the area you need (0.25 square degrees at most) and open it again, only the visible area will be loaded",
+                size = size_bytes >> 20
+            )),
         };
         return read_pbf(path, area);
     }
     let file = std::fs::File::open(path)?;
-    let mut r: Box<dyn Read> = if name.ends_with(".gz") {
+    let mut decompressed: Box<dyn Read> = if file_name.ends_with(".gz") {
         Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(file)))
-    } else if name.ends_with(".bz2") {
+    } else if file_name.ends_with(".bz2") {
         Box::new(bzip2::read::MultiBzDecoder::new(BufReader::new(file)))
-    } else if name.ends_with(".xz") {
-        let mut out = Vec::new();
-        lzma_rs::xz_decompress(&mut BufReader::new(file), &mut out).map_err(|e| anyhow!("xz : {e:?}"))?;
-        Box::new(std::io::Cursor::new(out))
+    } else if file_name.ends_with(".xz") {
+        let mut bytes = Vec::new();
+        lzma_rs::xz_decompress(&mut BufReader::new(file), &mut bytes).map_err(|e| anyhow!("xz: {e:?}"))?;
+        Box::new(std::io::Cursor::new(bytes))
     } else {
         Box::new(file)
     };
     let mut text = String::new();
-    r.by_ref().take(XML_MAX + 1).read_to_string(&mut text).context("lecture")?;
-    if text.len() as u64 > XML_MAX {
-        bail!("plus de {} Go une fois décompressé", XML_MAX >> 30);
+    decompressed.by_ref().take(XML_MAX_BYTES + 1).read_to_string(&mut text).context(i18n::tr!("reading"))?;
+    if text.len() as u64 > XML_MAX_BYTES {
+        bail!(i18n::tr!("more than {size} GB once decompressed", size = XML_MAX_BYTES >> 30));
     }
-    if name.ends_with(".geojson") || name.ends_with(".json") || text.trim_start().starts_with('{') {
+    if file_name.ends_with(".geojson") || file_name.ends_with(".json") || text.trim_start().starts_with('{') {
         return read_geojson(&text);
     }
     read_osm(&text)
@@ -51,9 +51,10 @@ pub fn read_file(path: &Path, area: Option<[f64; 4]>) -> Result<DataSet> {
 
 // ---------------- PBF ----------------
 
-type PTags = Vec<(String, String)>;
+type OwnedTags = Vec<(String, String)>;
 
-fn cat<T>(mut a: Vec<T>, mut b: Vec<T>) -> Vec<T> {
+/// Joins two partial results of a parallel pass (appends the shorter to the longer).
+fn concat_results<T>(mut a: Vec<T>, mut b: Vec<T>) -> Vec<T> {
     if a.len() < b.len() {
         std::mem::swap(&mut a, &mut b);
     }
@@ -61,8 +62,8 @@ fn cat<T>(mut a: Vec<T>, mut b: Vec<T>) -> Vec<T> {
     a
 }
 
-fn owned<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> PTags {
-    it.map(|(k, v)| (k.to_string(), v.to_string())).collect()
+fn to_owned_tags<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> OwnedTags {
+    tags.map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 /// Reads a `.osm.pbf`. With an area: nodes inside it, every way that uses one of them (made complete by a
@@ -70,106 +71,123 @@ fn owned<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> PTags {
 /// Each pass decodes the file's blocks on all cores.
 pub fn read_pbf(path: &Path, area: Option<[f64; 4]>) -> Result<DataSet> {
     use osmpbf::{Element, ElementReader, RelMemberType};
-    let inside = |lat: f64, lon: f64| area.is_none_or(|a| lon >= a[0] && lat >= a[1] && lon <= a[2] && lat <= a[3]);
-    type PNode = (i64, f64, f64, Option<i32>, PTags);
-    let node = |e: &Element, keep: &dyn Fn(i64, f64, f64) -> bool| -> Option<PNode> {
-        match e {
-            Element::Node(n) if keep(n.id(), n.lat(), n.lon()) => Some((n.id(), n.lat(), n.lon(), n.info().version(), owned(n.tags()))),
-            Element::DenseNode(n) if keep(n.id(), n.lat(), n.lon()) => Some((n.id(), n.lat(), n.lon(), n.info().map(|i| i.version()), owned(n.tags()))),
+    let is_inside_area = |lat: f64, lon: f64| area.is_none_or(|a| lon >= a[0] && lat >= a[1] && lon <= a[2] && lat <= a[3]);
+    /// (id, lat, lon, version, tags)
+    type PbfNode = (i64, f64, f64, Option<i32>, OwnedTags);
+    let read_node = |element: &Element, keep: &dyn Fn(i64, f64, f64) -> bool| -> Option<PbfNode> {
+        match element {
+            Element::Node(n) if keep(n.id(), n.lat(), n.lon()) => Some((n.id(), n.lat(), n.lon(), n.info().version(), to_owned_tags(n.tags()))),
+            Element::DenseNode(n) if keep(n.id(), n.lat(), n.lon()) => {
+                Some((n.id(), n.lat(), n.lon(), n.info().map(|info| info.version()), to_owned_tags(n.tags())))
+            }
             _ => None,
         }
     };
     // pass 1: nodes
-    let nodes: Vec<PNode> = ElementReader::from_path(path)?.par_map_reduce(|e| node(&e, &|_, lat, lon| inside(lat, lon)).into_iter().collect(), Vec::new, cat)?;
-    let kept: AHashSet<i64> = if area.is_some() { nodes.iter().map(|n| n.0).collect() } else { AHashSet::new() };
+    let nodes: Vec<PbfNode> = ElementReader::from_path(path)?.par_map_reduce(
+        |element| read_node(&element, &|_, lat, lon| is_inside_area(lat, lon)).into_iter().collect(),
+        Vec::new,
+        concat_results,
+    )?;
+    let kept_node_ids: AHashSet<i64> = if area.is_some() { nodes.iter().map(|node| node.0).collect() } else { AHashSet::new() };
     // pass 2: ways using a kept node, relations (filtered below, once all kept ways are known)
-    enum P {
-        Way(i64, Option<i32>, Vec<i64>, PTags),
-        Rel(i64, Option<i32>, Vec<(Kind, i64, String)>, PTags),
+    enum PbfParent {
+        /// (id, version, node ids, tags)
+        Way(i64, Option<i32>, Vec<i64>, OwnedTags),
+        /// (id, version, members as (kind, id, role), tags)
+        Relation(i64, Option<i32>, Vec<(Kind, i64, String)>, OwnedTags),
     }
-    let others: Vec<P> = ElementReader::from_path(path)?.par_map_reduce(
-        |e| match e {
-            Element::Way(w) => {
-                let refs: Vec<i64> = w.refs().collect();
-                if area.is_some() && !refs.iter().any(|id| kept.contains(id)) {
+    let parents: Vec<PbfParent> = ElementReader::from_path(path)?.par_map_reduce(
+        |element| match element {
+            Element::Way(way) => {
+                let node_ids: Vec<i64> = way.refs().collect();
+                if area.is_some() && !node_ids.iter().any(|id| kept_node_ids.contains(id)) {
                     return Vec::new();
                 }
-                vec![P::Way(w.id(), w.info().version(), refs, owned(w.tags()))]
+                vec![PbfParent::Way(way.id(), way.info().version(), node_ids, to_owned_tags(way.tags()))]
             }
-            Element::Relation(r) => {
-                let members = r
+            Element::Relation(rel) => {
+                let members = rel
                     .members()
-                    .map(|m| {
-                        let kind = match m.member_type {
+                    .map(|member| {
+                        let kind = match member.member_type {
                             RelMemberType::Node => Kind::Node,
                             RelMemberType::Way => Kind::Way,
-                            RelMemberType::Relation => Kind::Rel,
+                            RelMemberType::Relation => Kind::Relation,
                         };
-                        (kind, m.member_id, m.role().unwrap_or("").to_string())
+                        (kind, member.member_id, member.role().unwrap_or("").to_string())
                     })
                     .collect();
-                vec![P::Rel(r.id(), r.info().version(), members, owned(r.tags()))]
+                vec![PbfParent::Relation(rel.id(), rel.info().version(), members, to_owned_tags(rel.tags()))]
             }
             _ => Vec::new(),
         },
         Vec::new,
-        cat,
+        concat_results,
     )?;
     // pass 3: nodes of the kept ways that lie outside the area
-    let mut wanted: AHashSet<i64> = AHashSet::new();
+    let mut missing_node_ids: AHashSet<i64> = AHashSet::new();
     if area.is_some() {
-        for p in &others {
-            if let P::Way(_, _, refs, _) = p {
-                wanted.extend(refs.iter().filter(|id| !kept.contains(id)));
+        for parent in &parents {
+            if let PbfParent::Way(_, _, node_ids, _) = parent {
+                missing_node_ids.extend(node_ids.iter().filter(|id| !kept_node_ids.contains(id)));
             }
         }
     }
-    let outside: Vec<PNode> = if wanted.is_empty() { Vec::new() } else { ElementReader::from_path(path)?.par_map_reduce(|e| node(&e, &|id, _, _| wanted.contains(&id)).into_iter().collect(), Vec::new, cat)? };
+    let outside_nodes: Vec<PbfNode> = if missing_node_ids.is_empty() {
+        Vec::new()
+    } else {
+        ElementReader::from_path(path)?.par_map_reduce(
+            |element| read_node(&element, &|id, _, _| missing_node_ids.contains(&id)).into_iter().collect(),
+            Vec::new,
+            concat_results,
+        )?
+    };
 
-    let mut ds = DataSet::new();
-    let mut no_version = false;
-    let mut meta = |id: i64, version: Option<i32>| {
+    let mut dataset = DataSet::new();
+    let mut some_version_missing = false;
+    let mut make_meta = |id: i64, version: Option<i32>| {
         let version = version.filter(|&v| v > 0).map(|v| v as u32);
-        no_version |= version.is_none();
+        some_version_missing |= version.is_none();
         Meta { id, version: version.unwrap_or(0), deleted: false, modified: false }
     };
-    for (id, lat, lon, v, tags) in nodes.into_iter().chain(outside) {
-        let tags = ds.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        ds.push_node(Node { meta: meta(id, v), pos: to_merc(lat, lon), tags });
+    for (id, lat, lon, version, tags) in nodes.into_iter().chain(outside_nodes) {
+        let tags = dataset.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        dataset.push_node(Node { meta: make_meta(id, version), pos: latlon_to_mercator(lat, lon), tags });
     }
-    let mut refs = Vec::new();
-    let mut rels = Vec::new();
-    for p in others {
-        match p {
-            P::Way(id, v, r, tags) => {
-                let tags = ds.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-                ds.push_way(Way { meta: meta(id, v), nodes: Vec::new(), tags });
-                refs.push(r);
+    let mut node_refs_per_way = Vec::new();
+    let mut pending_rels = Vec::new();
+    for parent in parents {
+        match parent {
+            PbfParent::Way(id, version, node_ids, tags) => {
+                let tags = dataset.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+                dataset.push_way(Way { meta: make_meta(id, version), nodes: Vec::new(), tags });
+                node_refs_per_way.push(node_ids);
             }
-            P::Rel(id, v, members, tags) => rels.push((id, v, members, tags)),
+            PbfParent::Relation(id, version, members, tags) => pending_rels.push((id, version, members, tags)),
         }
     }
-    for (id, v, members, tags) in rels {
-        let known = |(k, id, _): &(Kind, i64, String)| match k {
-            Kind::Node => ds.node_ids.contains_key(id),
-            Kind::Way => ds.way_ids.contains_key(id),
-            Kind::Rel => false,
+    for (id, version, members, tags) in pending_rels {
+        let member_is_loaded = |(kind, id, _): &(Kind, i64, String)| match kind {
+            Kind::Node => dataset.node_ids.contains_key(id),
+            Kind::Way => dataset.way_ids.contains_key(id),
+            Kind::Relation => false,
         };
-        if area.is_some() && !members.iter().any(known) {
+        if area.is_some() && !members.iter().any(member_is_loaded) {
             continue;
         }
-        let members = members.into_iter().map(|(kind, id, role)| Member { kind, id, role: ds.strings.intern(&role) }).collect();
-        let tags = ds.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        ds.push_rel(Relation { meta: meta(id, v), members, tags });
+        let members = members.into_iter().map(|(kind, id, role)| Member { kind, id, role: dataset.strings.intern(&role) }).collect();
+        let tags = dataset.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        dataset.push_relation(Relation { meta: make_meta(id, version), members, tags });
     }
-    if let Some(a) = area {
-        let (p, q) = (to_merc(a[1], a[0]), to_merc(a[3], a[2]));
-        ds.bounds.push([p[0], p[1], q[0], q[1]]);
+    if let Some(area) = area {
+        let (min_corner, max_corner) = (latlon_to_mercator(area[1], area[0]), latlon_to_mercator(area[3], area[2]));
+        dataset.bounds.push([min_corner[0], min_corner[1], max_corner[0], max_corner[1]]);
     }
     // without versions an upload would be refused or overwrite other people's work
-    ds.upload_allowed = !no_version;
-    crate::xml::resolve_refs(&mut ds, refs);
-    Ok(ds)
+    dataset.upload_allowed = !some_version_missing;
+    crate::xml::resolve_refs(&mut dataset, node_refs_per_way);
+    Ok(dataset)
 }
 
 // ---------------- GeoJSON ----------------
@@ -179,142 +197,164 @@ pub fn read_pbf(path: &Path, area: Option<[f64; 4]>) -> Result<DataSet> {
 /// marked "do not upload": imported data goes to OSM only by copying what was checked into an OSM layer.
 pub fn read_geojson(text: &str) -> Result<DataSet> {
     use serde_json::Value;
-    let v: Value = serde_json::from_str(text).context("JSON")?;
-    if let Some(name) = v.pointer("/crs/properties/name").and_then(Value::as_str) {
-        if !(name.contains("CRS84") || name.ends_with(":4326") || name.ends_with("::4326")) {
-            bail!("projection {name} non prise en charge : seules les coordonnées WGS84 (EPSG:4326) sont lues");
+    let document: Value = serde_json::from_str(text).context("JSON")?;
+    if let Some(crs_name) = document.pointer("/crs/properties/name").and_then(Value::as_str) {
+        if !(crs_name.contains("CRS84") || crs_name.ends_with(":4326") || crs_name.ends_with("::4326")) {
+            bail!(i18n::tr!(
+                "projection {projection} not supported: only WGS84 coordinates (EPSG:4326) are read",
+                projection = crs_name
+            ));
         }
     }
-    let mut ds = DataSet::new();
-    ds.upload_allowed = false;
-    let mut features: Vec<(&Value, Option<&Value>)> = Vec::new();
-    collect(&v, None, &mut features)?;
-    for (geom, props) in features {
-        let tags: Vec<(String, String)> = props
+    let mut dataset = DataSet::new();
+    dataset.upload_allowed = false;
+    let mut geometries: Vec<(&Value, Option<&Value>)> = Vec::new();
+    collect_geometries(&document, None, &mut geometries)?;
+    for (geometry, properties) in geometries {
+        let tags: Vec<(String, String)> = properties
             .and_then(Value::as_object)
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| match v {
+            .map(|object| {
+                object
+                    .iter()
+                    .filter_map(|(key, value)| match value {
                         Value::Null => None,
-                        Value::String(s) => Some((k.clone(), s.clone())),
-                        Value::Number(_) | Value::Bool(_) => Some((k.clone(), v.to_string())),
-                        _ => Some((k.clone(), v.to_string())),
+                        Value::String(text) => Some((key.clone(), text.clone())),
+                        Value::Number(_) | Value::Bool(_) => Some((key.clone(), value.to_string())),
+                        _ => Some((key.clone(), value.to_string())),
                     })
-                    .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+                    .filter(|(key, value)| !key.is_empty() && !value.is_empty())
                     .collect()
             })
             .unwrap_or_default();
-        geometry(&mut ds, geom, &tags)?;
+        add_geometry(&mut dataset, geometry, &tags)?;
     }
-    if ds.nodes.is_empty() {
-        bail!("aucune géométrie trouvée");
+    if dataset.nodes.is_empty() {
+        bail!(i18n::tr!("no geometry found"));
     }
-    let n = ds.ways.len();
-    crate::xml::resolve_refs(&mut ds, vec![]);
-    debug_assert_eq!(n, ds.ways.len());
-    Ok(ds)
+    let way_count = dataset.ways.len();
+    crate::xml::resolve_refs(&mut dataset, vec![]);
+    debug_assert_eq!(way_count, dataset.ways.len());
+    Ok(dataset)
 }
 
-fn collect<'a>(v: &'a serde_json::Value, props: Option<&'a serde_json::Value>, out: &mut Vec<(&'a serde_json::Value, Option<&'a serde_json::Value>)>) -> Result<()> {
-    match v.get("type").and_then(|t| t.as_str()) {
+/// Flattens collections into (geometry, properties of its feature) pairs.
+fn collect_geometries<'a>(
+    value: &'a serde_json::Value,
+    properties: Option<&'a serde_json::Value>,
+    geometries: &mut Vec<(&'a serde_json::Value, Option<&'a serde_json::Value>)>,
+) -> Result<()> {
+    match value.get("type").and_then(|kind| kind.as_str()) {
         Some("FeatureCollection") => {
-            for f in v.get("features").and_then(|f| f.as_array()).ok_or_else(|| anyhow!("FeatureCollection sans features"))? {
-                collect(f, None, out)?;
+            let features = value
+                .get("features")
+                .and_then(|features| features.as_array())
+                .ok_or_else(|| anyhow!(i18n::tr!("FeatureCollection without features")))?;
+            for feature in features {
+                collect_geometries(feature, None, geometries)?;
             }
         }
         Some("Feature") => {
-            if let Some(g) = v.get("geometry").filter(|g| !g.is_null()) {
-                collect(g, v.get("properties"), out)?;
+            if let Some(geometry) = value.get("geometry").filter(|geometry| !geometry.is_null()) {
+                collect_geometries(geometry, value.get("properties"), geometries)?;
             }
         }
         Some("GeometryCollection") => {
-            for g in v.get("geometries").and_then(|f| f.as_array()).into_iter().flatten() {
-                collect(g, props, out)?;
+            for geometry in value.get("geometries").and_then(|list| list.as_array()).into_iter().flatten() {
+                collect_geometries(geometry, properties, geometries)?;
             }
         }
-        Some(_) => out.push((v, props)),
-        None => bail!("objet GeoJSON sans type"),
+        Some(_) => geometries.push((value, properties)),
+        None => bail!(i18n::tr!("GeoJSON object without type")),
     }
     Ok(())
 }
 
-fn point(c: &serde_json::Value) -> Result<[f64; 2]> {
-    let a = c.as_array().ok_or_else(|| anyhow!("coordonnée invalide"))?;
-    let (lon, lat) = (a.first().and_then(|x| x.as_f64()), a.get(1).and_then(|x| x.as_f64()));
+/// A GeoJSON `[lon, lat]` position as Mercator.
+fn parse_position(position: &serde_json::Value) -> Result<[f64; 2]> {
+    let numbers = position.as_array().ok_or_else(|| anyhow!(i18n::tr!("invalid coordinate")))?;
+    let (lon, lat) = (numbers.first().and_then(|x| x.as_f64()), numbers.get(1).and_then(|y| y.as_f64()));
     match (lon, lat) {
-        (Some(lon), Some(lat)) if (-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat) => Ok(to_merc(lat, lon)),
-        _ => bail!("coordonnée hors WGS84 : {c} (le fichier est peut-être dans une autre projection)"),
+        (Some(lon), Some(lat)) if (-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat) => Ok(latlon_to_mercator(lat, lon)),
+        _ => bail!(i18n::tr!(
+            "coordinate outside WGS84: {coordinate} (the file may use another projection)",
+            coordinate = position
+        )),
     }
 }
 
-fn new_meta(ds: &mut DataSet) -> Meta {
-    Meta { id: ds.new_id(), version: 0, deleted: false, modified: true }
+fn new_object_meta(dataset: &mut DataSet) -> Meta {
+    Meta { id: dataset.allocate_new_id(), version: 0, deleted: false, modified: true }
 }
 
-fn add_node(ds: &mut DataSet, pos: [f64; 2], tags: &[(String, String)]) -> u32 {
-    let meta = new_meta(ds);
-    let tags = ds.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    ds.push_node(Node { meta, pos, tags })
+fn add_node(dataset: &mut DataSet, pos: [f64; 2], tags: &[(String, String)]) -> u32 {
+    let meta = new_object_meta(dataset);
+    let tags = dataset.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    dataset.push_node(Node { meta, pos, tags })
 }
 
 /// A line or ring of nodes; a ring reuses its first node to close.
-fn add_way(ds: &mut DataSet, coords: &serde_json::Value, tags: &[(String, String)]) -> Result<u32> {
-    let pts = coords.as_array().ok_or_else(|| anyhow!("ligne invalide"))?.iter().map(point).collect::<Result<Vec<_>>>()?;
-    if pts.len() < 2 {
-        bail!("ligne de moins de 2 points");
+fn add_way(dataset: &mut DataSet, coordinates: &serde_json::Value, tags: &[(String, String)]) -> Result<u32> {
+    let positions = coordinates
+        .as_array()
+        .ok_or_else(|| anyhow!(i18n::tr!("invalid line")))?
+        .iter()
+        .map(parse_position)
+        .collect::<Result<Vec<_>>>()?;
+    if positions.len() < 2 {
+        bail!(i18n::tr!("line with fewer than 2 points"));
     }
-    let closed = pts.len() > 3 && pts.first() == pts.last();
-    let mut nodes: Vec<u32> = pts[..pts.len() - usize::from(closed)].iter().map(|&p| add_node(ds, p, &[])).collect();
-    nodes.dedup_by(|a, b| ds.nodes[*a as usize].pos == ds.nodes[*b as usize].pos);
+    let closed = positions.len() > 3 && positions.first() == positions.last();
+    let mut nodes: Vec<u32> = positions[..positions.len() - usize::from(closed)].iter().map(|&pos| add_node(dataset, pos, &[])).collect();
+    nodes.dedup_by(|a, b| dataset.nodes[*a as usize].pos == dataset.nodes[*b as usize].pos);
     if closed {
         nodes.push(nodes[0]);
     }
-    let meta = new_meta(ds);
-    let tags = ds.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    let i = ds.push_way(Way { meta, nodes, tags });
-    Ok(i)
+    let meta = new_object_meta(dataset);
+    let tags = dataset.intern_pairs(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    Ok(dataset.push_way(Way { meta, nodes, tags }))
 }
 
-fn geometry(ds: &mut DataSet, g: &serde_json::Value, tags: &[(String, String)]) -> Result<()> {
-    let c = g.get("coordinates").ok_or_else(|| anyhow!("géométrie sans coordonnées"))?;
-    let arr = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
-    match g.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+fn add_geometry(dataset: &mut DataSet, geometry: &serde_json::Value, tags: &[(String, String)]) -> Result<()> {
+    let coordinates = geometry.get("coordinates").ok_or_else(|| anyhow!(i18n::tr!("geometry without coordinates")))?;
+    let array_items = |value: &serde_json::Value| value.as_array().cloned().unwrap_or_default();
+    match geometry.get("type").and_then(|kind| kind.as_str()).unwrap_or("") {
         "Point" => {
-            add_node(ds, point(c)?, tags);
+            add_node(dataset, parse_position(coordinates)?, tags);
         }
         "MultiPoint" => {
-            for p in arr(c) {
-                add_node(ds, point(&p)?, tags);
+            for position in array_items(coordinates) {
+                add_node(dataset, parse_position(&position)?, tags);
             }
         }
         "LineString" => {
-            add_way(ds, c, tags)?;
+            add_way(dataset, coordinates, tags)?;
         }
         "MultiLineString" => {
-            for l in arr(c) {
-                add_way(ds, &l, tags)?;
+            for line in array_items(coordinates) {
+                add_way(dataset, &line, tags)?;
             }
         }
-        "Polygon" if arr(c).len() == 1 => {
-            add_way(ds, &arr(c)[0], tags)?;
+        "Polygon" if array_items(coordinates).len() == 1 => {
+            add_way(dataset, &array_items(coordinates)[0], tags)?;
         }
-        t @ ("Polygon" | "MultiPolygon") => {
-            let polys = if t == "Polygon" { vec![c.clone()] } else { arr(c) };
+        geometry_type @ ("Polygon" | "MultiPolygon") => {
+            let polygons = if geometry_type == "Polygon" { vec![coordinates.clone()] } else { array_items(coordinates) };
             let mut members = Vec::new();
-            for poly in polys {
-                for (k, ring) in arr(&poly).iter().enumerate() {
-                    let w = add_way(ds, ring, &[])?;
-                    let role = ds.strings.intern(if k == 0 { "outer" } else { "inner" });
-                    members.push(Member { kind: Kind::Way, id: ds.ways[w as usize].meta.id, role });
+            for polygon in polygons {
+                // the first ring of a polygon is its outline, the others are holes
+                for (ring_index, ring) in array_items(&polygon).iter().enumerate() {
+                    let way = add_way(dataset, ring, &[])?;
+                    let role = dataset.strings.intern(if ring_index == 0 { "outer" } else { "inner" });
+                    members.push(Member { kind: Kind::Way, id: dataset.ways[way as usize].meta.id, role });
                 }
             }
-            let mut all: Vec<(String, String)> = vec![("type".into(), "multipolygon".into())];
-            all.extend(tags.iter().filter(|(k, _)| k != "type").cloned());
-            let meta = new_meta(ds);
-            let tags = ds.intern_pairs(all.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-            ds.push_rel(Relation { meta, members, tags });
+            let mut relation_tags: Vec<(String, String)> = vec![("type".into(), "multipolygon".into())];
+            relation_tags.extend(tags.iter().filter(|(key, _)| key != "type").cloned());
+            let meta = new_object_meta(dataset);
+            let tags = dataset.intern_pairs(relation_tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            dataset.push_relation(Relation { meta, members, tags });
         }
-        other => bail!("géométrie {other} non prise en charge"),
+        other => bail!(i18n::tr!("geometry {geometry_type} not supported", geometry_type = other)),
     }
     Ok(())
 }
@@ -325,7 +365,7 @@ mod tests {
 
     #[test]
     fn geojson_features() {
-        let ds = read_geojson(
+        let dataset = read_geojson(
             r#"{"type":"FeatureCollection","features":[
             {"type":"Feature","properties":{"name":"A","n":3,"x":null},"geometry":{"type":"Point","coordinates":[3.87,43.61]}},
             {"type":"Feature","properties":{"highway":"path"},"geometry":{"type":"LineString","coordinates":[[3.87,43.61],[3.88,43.62]]}},
@@ -334,19 +374,19 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        assert!(!ds.upload_allowed);
-        assert_eq!(ds.ways.len(), 4);
-        assert_eq!(ds.rels.len(), 1);
-        let p = Prim::Node(0);
-        assert_eq!(ds.tag(p, "name"), Some("A"));
-        assert_eq!(ds.tag(p, "n"), Some("3"));
-        assert_eq!(ds.tag(p, "x"), None);
+        assert!(!dataset.upload_allowed);
+        assert_eq!(dataset.ways.len(), 4);
+        assert_eq!(dataset.relations.len(), 1);
+        let point = Primitive::Node(0);
+        assert_eq!(dataset.tag(point, "name"), Some("A"));
+        assert_eq!(dataset.tag(point, "n"), Some("3"));
+        assert_eq!(dataset.tag(point, "x"), None);
         // the triangle is a closed way of 3 distinct nodes
-        let tri = &ds.ways[1];
-        assert!(tri.is_closed() && tri.nodes.len() == 4);
-        assert_eq!(ds.tag(Prim::Rel(0), "type"), Some("multipolygon"));
-        assert_eq!(ds.tag(Prim::Rel(0), "landuse"), Some("grass"));
-        assert!(ds.meta(Prim::Way(0)).id < 0 && ds.meta(Prim::Way(0)).modified);
+        let triangle = &dataset.ways[1];
+        assert!(triangle.is_closed() && triangle.nodes.len() == 4);
+        assert_eq!(dataset.tag(Primitive::Relation(0), "type"), Some("multipolygon"));
+        assert_eq!(dataset.tag(Primitive::Relation(0), "landuse"), Some("grass"));
+        assert!(dataset.meta(Primitive::Way(0)).id < 0 && dataset.meta(Primitive::Way(0)).modified);
         assert!(read_geojson(r#"{"type":"Point","coordinates":[700000,6200000]}"#).is_err());
     }
 }

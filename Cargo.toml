@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/osm", "crates/presets", "crates/app", "crates/api", "crates/b3d"]
+members = ["crates/osm", "crates/presets", "crates/app", "crates/api", "crates/b3d", "crates/i18n"]
 
 [profile.dev]
 opt-level = 1

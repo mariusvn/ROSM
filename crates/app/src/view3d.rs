@@ -1,202 +1,210 @@
 //! 3D view of the buildings (Simple 3D Buildings, geometry from the b3d crate): rendered with wgpu into an
-//! offscreen texture shown in the "Vue 3D" panel. MSAA, sun shadows (PCF shadow map), feature edges, orbit
+//! offscreen texture shown in the "3D View" panel. MSAA, sun shadows (PCF shadow map), feature edges, orbit
 //! camera. Rendered on demand only: when the scene, the camera or the size changes.
 //!
 //! Mouse: drag to orbit, right or middle drag (or Shift+drag) to pan, wheel to zoom, click to select the
 //! building in the 2D map, double-click to frame the selection.
 
 use crate::app::App;
-use crate::render3d::{self as r3, Geo, Gpu, Opts, Shot, Target, cross, dot, look_at, norm, perspective, sub};
+use crate::render3d::{self as r3, GpuMesh, RenderOptions, RenderTarget, Renderer3d, Viewpoint, cross, dot, look_at, normalize, perspective, subtract};
 use b3d::{Scene, SceneBuilder};
 use egui::{Rect, Sense, Ui, Vec2};
-use osm::Prim;
+use osm::Primitive;
 
-const FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
+const FIELD_OF_VIEW: f32 = 40.0 * std::f32::consts::PI / 180.0;
 
+/// Orbit camera; scene coordinates are local metres, x east, y north, z up.
 #[derive(Clone, Copy, PartialEq)]
 struct Camera {
     yaw: f32,
     pitch: f32,
-    dist: f32,
+    distance: f32,
     target: [f32; 3],
 }
 
 impl Default for Camera {
     fn default() -> Self {
         // from the south-east: the sun (south-west) lights the scene from the side, shadows stay visible
-        Camera { yaw: 40f32.to_radians(), pitch: 32f32.to_radians(), dist: 120.0, target: [0.0; 3] }
+        Camera { yaw: 40f32.to_radians(), pitch: 32f32.to_radians(), distance: 120.0, target: [0.0; 3] }
     }
 }
 
 impl Camera {
     /// (right, up, forward) unit vectors; yaw 0 looks north from the south.
     fn basis(&self) -> [[f32; 3]; 3] {
-        let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
-        let f = [-cp * self.yaw.sin(), cp * self.yaw.cos(), -sp];
-        let r = norm(cross(f, [0.0, 0.0, 1.0]));
-        [r, cross(r, f), f]
+        let (cos_pitch, sin_pitch) = (self.pitch.cos(), self.pitch.sin());
+        let forward = [-cos_pitch * self.yaw.sin(), cos_pitch * self.yaw.cos(), -sin_pitch];
+        let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+        [right, cross(right, forward), forward]
     }
 
     fn eye(&self) -> [f32; 3] {
-        let f = self.basis()[2];
-        [self.target[0] - f[0] * self.dist, self.target[1] - f[1] * self.dist, self.target[2] - f[2] * self.dist]
+        let forward = self.basis()[2];
+        [self.target[0] - forward[0] * self.distance, self.target[1] - forward[1] * self.distance, self.target[2] - forward[2] * self.distance]
     }
 }
 
 /// What the scene was built from: rebuilt when any of it changes.
 #[derive(PartialEq)]
-struct Key {
+struct SceneKey {
     layer: String,
     generation: u64,
-    sel: Vec<Prim>,
+    selection: Vec<Primitive>,
+    /// Visible area, rounded to 20 m so small pans do not rebuild.
     area: [i64; 4],
-    preview: Option<(Vec<Prim>, crate::building3d::Tags)>,
+    preview: Option<(Vec<Primitive>, crate::building3d::Tags)>,
 }
 
 #[derive(Default)]
 pub struct View3d {
     builder: SceneBuilder,
     scene: Option<Scene>,
-    key: Option<Key>,
-    gpu: Option<Gpu>,
-    geo: Geo,
-    target: Option<Target>,
-    /// Roof thumbnails: key, size, pictures.
-    thumbs: Option<(u64, [u32; 2], Vec<Target>)>,
-    cam: Camera,
+    scene_key: Option<SceneKey>,
+    renderer: Option<Renderer3d>,
+    gpu_mesh: GpuMesh,
+    render_target: Option<RenderTarget>,
+    /// Roof thumbnails: cache key, size, pictures.
+    thumbnail_cache: Option<(u64, [u32; 2], Vec<RenderTarget>)>,
+    camera: Camera,
     /// Camera and size of the last render.
-    drawn: Option<(Camera, [u32; 2])>,
-    uploaded: bool,
-    framed: bool,
+    last_render: Option<(Camera, [u32; 2])>,
+    mesh_uploaded: bool,
+    camera_framed: bool,
     /// 2D view (centre, zoom step) the camera last followed.
-    follow: Option<([f64; 2], i32)>,
+    followed_map_view: Option<([f64; 2], i32)>,
     pub shadows_off: bool,
     pub edges_off: bool,
     pub ao_off: bool,
-    millis: f32,
+    build_millis: f32,
 }
 
 impl View3d {
-    fn rebuild(&mut self, app_layer: &crate::app::Layer, area: [f64; 4], preview: Option<(&[Prim], &[(String, Option<String>)])>) -> bool {
-        let q = |x: f64| (x / 20.0).round() as i64;
-        let key = Key {
+    fn rebuild(&mut self, app_layer: &crate::app::Layer, area: [f64; 4], preview: Option<(&[Primitive], &[(String, Option<String>)])>) -> bool {
+        let round_to_20m = |coordinate: f64| (coordinate / 20.0).round() as i64;
+        let key = SceneKey {
             layer: app_layer.uid.clone(),
-            generation: app_layer.ds.generation,
-            sel: app_layer.sel.clone(),
-            area: [q(area[0]), q(area[1]), q(area[2]), q(area[3])],
-            preview: preview.map(|p| (p.0.to_vec(), p.1.to_vec())),
+            generation: app_layer.dataset.generation,
+            selection: app_layer.selection.clone(),
+            area: area.map(round_to_20m),
+            preview: preview.map(|(prims, tags)| (prims.to_vec(), tags.to_vec())),
         };
-        if self.key.as_ref() == Some(&key) {
+        if self.scene_key.as_ref() == Some(&key) {
             return false;
         }
-        let t0 = std::time::Instant::now();
-        let scene = self.builder.build(&app_layer.uid, &app_layer.ds, area, &app_layer.sel, preview);
-        self.millis = t0.elapsed().as_secs_f32() * 1000.0;
+        let build_start = std::time::Instant::now();
+        let scene = self.builder.build(&app_layer.uid, &app_layer.dataset, area, &app_layer.selection, preview);
+        self.build_millis = build_start.elapsed().as_secs_f32() * 1000.0;
         self.scene = Some(scene);
-        self.key = Some(key);
-        self.uploaded = false;
+        self.scene_key = Some(key);
+        self.mesh_uploaded = false;
         true
     }
 
     /// Camera framing a box [minx, miny, minz, maxx, maxy, maxz], keeping the angles.
-    fn fit(&mut self, b: [f32; 6]) {
-        self.cam.target = [(b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, (b[2] + b[5]) / 4.0];
-        let r = ((b[3] - b[0]).powi(2) + (b[4] - b[1]).powi(2) + (b[5] - b[2]).powi(2)).sqrt() / 2.0;
-        self.cam.dist = (r / (FOV / 2.0).sin() * 0.9).max(8.0);
+    fn fit(&mut self, bounds: [f32; 6]) {
+        self.camera.target = [(bounds[0] + bounds[3]) / 2.0, (bounds[1] + bounds[4]) / 2.0, (bounds[2] + bounds[5]) / 4.0];
+        let radius = ((bounds[3] - bounds[0]).powi(2) + (bounds[4] - bounds[1]).powi(2) + (bounds[5] - bounds[2]).powi(2)).sqrt() / 2.0;
+        self.camera.distance = (radius / (FIELD_OF_VIEW / 2.0).sin() * 0.9).max(8.0);
     }
 
     /// Pictures of meshes (same look as the view, transparent background), rendered again when `key` or the
     /// size changes; their egui textures, in order.
-    pub fn thumbnails(&mut self, rs: &egui_wgpu::RenderState, key: u64, size: [u32; 2], meshes: impl FnOnce() -> Vec<b3d::Mesh>) -> Vec<egui::TextureId> {
-        if self.thumbs.as_ref().is_some_and(|t| t.0 == key && t.1 == size) {
-            return self.thumbs.as_ref().unwrap().2.iter().map(|t| t.id).collect();
+    pub fn thumbnails(&mut self, render_state: &egui_wgpu::RenderState, key: u64, size: [u32; 2], meshes: impl FnOnce() -> Vec<b3d::Mesh>) -> Vec<egui::TextureId> {
+        if let Some((cached_key, cached_size, targets)) = &self.thumbnail_cache
+            && *cached_key == key
+            && *cached_size == size
+        {
+            return targets.iter().map(|target| target.texture_id).collect();
         }
-        let dev = &rs.device;
-        let g = self.gpu.get_or_insert_with(|| Gpu::new(dev));
+        let device = &render_state.device;
+        let renderer = self.renderer.get_or_insert_with(|| Renderer3d::new(device));
         let meshes = meshes();
-        let mut old: Vec<egui::TextureId> = self.thumbs.take().map(|t| t.2.into_iter().map(|t| t.id).collect()).unwrap_or_default();
-        let mut out = Vec::new();
-        for m in &meshes {
-            let target = Target::new(g, dev, &mut rs.renderer.write(), size, if old.is_empty() { None } else { Some(old.remove(0)) });
-            if let Some(shot) = thumb_shot(m, size) {
-                g.render(dev, &rs.queue, &target, &Geo::new(dev, m), &shot, &Opts { shadows: true, edges: true, ao: true, clear: [0.0; 4] });
+        let mut reusable_ids: Vec<egui::TextureId> = self.thumbnail_cache.take().map(|cache| cache.2.into_iter().map(|target| target.texture_id).collect()).unwrap_or_default();
+        let mut targets = Vec::new();
+        for mesh in &meshes {
+            let reused_id = if reusable_ids.is_empty() { None } else { Some(reusable_ids.remove(0)) };
+            let target = RenderTarget::new(renderer, device, &mut render_state.renderer.write(), size, reused_id);
+            if let Some(viewpoint) = thumbnail_viewpoint(mesh, size) {
+                let options = RenderOptions { shadows: true, edges: true, ao: true, clear_color: [0.0; 4] };
+                renderer.render(device, &render_state.queue, &target, &GpuMesh::new(device, mesh), &viewpoint, &options);
             }
-            out.push(target);
+            targets.push(target);
         }
-        for id in old {
-            rs.renderer.write().free_texture(&id);
+        for unused_id in reusable_ids {
+            render_state.renderer.write().free_texture(&unused_id);
         }
-        let ids = out.iter().map(|t| t.id).collect();
-        self.thumbs = Some((key, size, out));
+        let ids = targets.iter().map(|target| target.texture_id).collect();
+        self.thumbnail_cache = Some((key, size, targets));
         ids
     }
 }
 
 /// Seen from the south-east like the view, orthographic, framed on the mesh.
-fn thumb_shot(m: &b3d::Mesh, size: [u32; 2]) -> Option<Shot> {
-    let b = m.bounds()?;
-    let c = [(b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, (b[2] + b[5]) / 2.0];
-    let cam = Camera { yaw: 40f32.to_radians(), pitch: 30f32.to_radians(), dist: 1.0, target: c };
-    let [r, up, f] = cam.basis();
-    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+fn thumbnail_viewpoint(mesh: &b3d::Mesh, size: [u32; 2]) -> Option<Viewpoint> {
+    let bounds = mesh.bounds()?;
+    let center = [(bounds[0] + bounds[3]) / 2.0, (bounds[1] + bounds[4]) / 2.0, (bounds[2] + bounds[5]) / 2.0];
+    let camera = Camera { yaw: 40f32.to_radians(), pitch: 30f32.to_radians(), distance: 1.0, target: center };
+    let [right, up, forward] = camera.basis();
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
     let mut depth = 0f32;
-    for v in m.tri.chunks_exact(b3d::TRI_STRIDE) {
-        let p = sub([v[0], v[1], v[2]], c);
-        (x0, x1, y0, y1) = (x0.min(dot(p, r)), x1.max(dot(p, r)), y0.min(dot(p, up)), y1.max(dot(p, up)));
-        depth = depth.max(dot(p, f).abs());
+    for vertex in mesh.tri.chunks_exact(b3d::TRI_STRIDE) {
+        let offset = subtract([vertex[0], vertex[1], vertex[2]], center);
+        (min_x, max_x) = (min_x.min(dot(offset, right)), max_x.max(dot(offset, right)));
+        (min_y, max_y) = (min_y.min(dot(offset, up)), max_y.max(dot(offset, up)));
+        depth = depth.max(dot(offset, forward).abs());
     }
     let aspect = size[0] as f32 / size[1].max(1) as f32;
-    // margin of 6 %, aspect kept
-    let (mut hw, mut hh) = ((x1 - x0) / 2.0 * 1.06, (y1 - y0) / 2.0 * 1.06);
-    if hw / hh > aspect { hh = hw / aspect } else { hw = hh * aspect }
-    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    // 6 % margin, aspect kept
+    let (mut half_width, mut half_height) = ((max_x - min_x) / 2.0 * 1.06, (max_y - min_y) / 2.0 * 1.06);
+    if half_width / half_height > aspect { half_height = half_width / aspect } else { half_width = half_height * aspect }
+    let (mid_x, mid_y) = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
     let back = depth + 10.0;
-    let eye = [c[0] - f[0] * back, c[1] - f[1] * back, c[2] - f[2] * back];
-    let radius = ((b[3] - b[0]).powi(2) + (b[4] - b[1]).powi(2) + (b[5] - b[2]).powi(2)).sqrt() / 2.0;
-    Some(Shot {
-        view: look_at(eye, c, [0.0, 0.0, 1.0]),
-        proj: r3::ortho(cx - hw, cx + hw, cy - hh, cy + hh, 0.1, back * 2.0 + 10.0),
+    let eye = [center[0] - forward[0] * back, center[1] - forward[1] * back, center[2] - forward[2] * back];
+    let radius = ((bounds[3] - bounds[0]).powi(2) + (bounds[4] - bounds[1]).powi(2) + (bounds[5] - bounds[2]).powi(2)).sqrt() / 2.0;
+    Some(Viewpoint {
+        view: look_at(eye, center, [0.0, 0.0, 1.0]),
+        proj: r3::ortho(mid_x - half_width, mid_x + half_width, mid_y - half_height, mid_y + half_height, 0.1, back * 2.0 + 10.0),
         eye,
-        focus: c,
-        shadow_r: radius + 2.0,
+        focus: center,
+        shadow_radius: radius + 2.0,
         fog: [1e9, 2e9],
         ao_radius: (radius * 0.08).clamp(0.6, 6.0),
         ao_fade: 1e9,
     })
 }
 
-/// Nearest triangle hit by the ray (Möller–Trumbore): (distance, triangle index).
-fn ray_hit(tri: &[f32], o: [f32; 3], d: [f32; 3], count: usize) -> Option<(f32, usize)> {
-    let mut best: Option<(f32, usize)> = None;
-    for t in 0..count {
-        let v = |k: usize| {
-            let i = (t * 3 + k) * b3d::TRI_STRIDE;
-            [tri[i], tri[i + 1], tri[i + 2]]
+/// Nearest of the first `triangle_count` triangles hit by the ray (Möller–Trumbore): (distance, triangle index).
+fn ray_hit(triangles: &[f32], origin: [f32; 3], direction: [f32; 3], triangle_count: usize) -> Option<(f32, usize)> {
+    let mut nearest: Option<(f32, usize)> = None;
+    for triangle in 0..triangle_count {
+        let corner = |k: usize| {
+            let i = (triangle * 3 + k) * b3d::TRI_STRIDE;
+            [triangles[i], triangles[i + 1], triangles[i + 2]]
         };
-        let (a, b, c) = (v(0), v(1), v(2));
-        let (e1, e2) = (sub(b, a), sub(c, a));
-        let p = cross(d, e2);
-        let det = dot(e1, p);
-        if det.abs() < 1e-9 {
+        let (a, b, c) = (corner(0), corner(1), corner(2));
+        let (edge1, edge2) = (subtract(b, a), subtract(c, a));
+        let p = cross(direction, edge2);
+        let determinant = dot(edge1, p);
+        if determinant.abs() < 1e-9 {
             continue;
         }
-        let inv = 1.0 / det;
-        let s = sub(o, a);
-        let uu = dot(s, p) * inv;
-        if !(0.0..=1.0).contains(&uu) {
+        let inverse_determinant = 1.0 / determinant;
+        let from_a = subtract(origin, a);
+        let u = dot(from_a, p) * inverse_determinant;
+        if !(0.0..=1.0).contains(&u) {
             continue;
         }
-        let q = cross(s, e1);
-        let vv = dot(d, q) * inv;
-        if vv < 0.0 || uu + vv > 1.0 {
+        let q = cross(from_a, edge1);
+        let v = dot(direction, q) * inverse_determinant;
+        if v < 0.0 || u + v > 1.0 {
             continue;
         }
-        let dist = dot(e2, q) * inv;
-        if dist > 0.0 && best.is_none_or(|b| dist < b.0) {
-            best = Some((dist, t));
+        let distance = dot(edge2, q) * inverse_determinant;
+        if distance > 0.0 && nearest.is_none_or(|best| distance < best.0) {
+            nearest = Some((distance, triangle));
         }
     }
-    best
+    nearest
 }
 
 // ---------- panel ----------
@@ -204,131 +212,150 @@ fn ray_hit(tri: &[f32], o: [f32; 3], d: [f32; 3], count: usize) -> Option<(f32, 
 pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
     // everything is drawn inside this one rect: a widget added below it would make a window that sizes the view
     // from its own height grow without end
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height.max(120.0)), Sense::click_and_drag());
-    let note = |ui: &Ui, text: &str| {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height.max(120.0)), Sense::click_and_drag());
+    let centered_note = |ui: &Ui, text: &str| {
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), crate::theme::WEAK);
     };
-    let Some(rs) = app.render_state.clone() else { return note(ui, "Vue 3D indisponible (pas de rendu wgpu)") };
-    let Some(li) = app.active else {
-        return note(ui, "Aucun calque");
+    let Some(render_state) = app.render_state.clone() else { return centered_note(ui, i18n::tr!("3D view unavailable (no wgpu renderer)")) };
+    let Some(layer_index) = app.active else {
+        return centered_note(ui, i18n::tr!("No layer"));
     };
     // the buildings of the 2D view, plus the selection's
     let area = app.view.visible();
     let preview = app.editor3d.live(ui.ctx().cumulative_frame_nr());
-    let v = &mut app.view3d;
-    if v.rebuild(&app.layers[li], area, preview) && !v.framed {
-        if let Some(b) = v.scene.as_ref().and_then(|s| s.bounds) {
-            v.fit(b);
-            v.framed = true;
+    let view3d = &mut app.view3d;
+    if view3d.rebuild(&app.layers[layer_index], area, preview) && !view3d.camera_framed {
+        if let Some(bounds) = view3d.scene.as_ref().and_then(|scene| scene.bounds) {
+            view3d.fit(bounds);
+            view3d.camera_framed = true;
         }
     }
     // the camera follows the 2D map when it moves
-    let now = (app.view.center, app.view.step);
-    if v.follow != Some(now) {
-        if v.follow.is_some() {
-            if let Some(local) = v.builder.local {
-                let c = local.of(app.view.center);
-                v.cam.target = [c[0] as f32, c[1] as f32, v.cam.target[2]];
+    let map_view = (app.view.center, app.view.zoom_step);
+    if view3d.followed_map_view != Some(map_view) {
+        if view3d.followed_map_view.is_some() {
+            if let Some(local) = view3d.builder.local {
+                let map_center = local.of(app.view.center);
+                view3d.camera.target = [map_center[0] as f32, map_center[1] as f32, view3d.camera.target[2]];
             }
         }
-        v.follow = Some(now);
+        view3d.followed_map_view = Some(map_view);
     }
     // input
-    let (drag, shift) = (resp.drag_delta(), ui.input(|i| i.modifiers.shift));
-    if resp.dragged_by(egui::PointerButton::Primary) && !shift {
-        v.cam.yaw -= drag.x * 0.008;
-        v.cam.pitch = (v.cam.pitch + drag.y * 0.008).clamp(2f32.to_radians(), 89f32.to_radians());
-    } else if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) || (resp.dragged() && shift) {
-        let k = 2.0 * v.cam.dist * (FOV / 2.0).tan() / rect.height().max(1.0);
-        let b = v.cam.basis();
+    let (drag, shift) = (response.drag_delta(), ui.input(|input| input.modifiers.shift));
+    if response.dragged_by(egui::PointerButton::Primary) && !shift {
+        view3d.camera.yaw -= drag.x * 0.008;
+        view3d.camera.pitch = (view3d.camera.pitch + drag.y * 0.008).clamp(2f32.to_radians(), 89f32.to_radians());
+    } else if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) || (response.dragged() && shift) {
+        let metres_per_point = 2.0 * view3d.camera.distance * (FIELD_OF_VIEW / 2.0).tan() / rect.height().max(1.0);
+        let [right, up, _] = view3d.camera.basis();
         for i in 0..3 {
-            v.cam.target[i] += (-drag.x * b[0][i] + drag.y * b[1][i]) * k;
+            view3d.camera.target[i] += (-drag.x * right[i] + drag.y * up[i]) * metres_per_point;
         }
-        v.cam.target[2] = v.cam.target[2].max(0.0);
+        view3d.camera.target[2] = view3d.camera.target[2].max(0.0);
     }
-    if resp.hovered() {
-        let wheel: f32 = ui.input(|i| i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, unit, .. } = e { if *unit == egui::MouseWheelUnit::Point { delta.y / 50.0 } else { delta.y } } else { 0.0 }).sum());
-        if wheel != 0.0 {
-            v.cam.dist = (v.cam.dist * 1.15f32.powf(-wheel)).clamp(2.0, 50_000.0);
+    if response.hovered() {
+        let wheel_steps: f32 = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .map(|event| match event {
+                    egui::Event::MouseWheel { delta, unit, .. } if *unit == egui::MouseWheelUnit::Point => delta.y / 50.0,
+                    egui::Event::MouseWheel { delta, .. } => delta.y,
+                    _ => 0.0,
+                })
+                .sum()
+        });
+        if wheel_steps != 0.0 {
+            view3d.camera.distance = (view3d.camera.distance * 1.15f32.powf(-wheel_steps)).clamp(2.0, 50_000.0);
         }
     }
-    if resp.double_clicked() {
-        if let Some(b) = v.scene.as_ref().and_then(|s| s.focus.or(s.bounds)) {
-            v.fit(b);
+    if response.double_clicked() {
+        if let Some(bounds) = view3d.scene.as_ref().and_then(|scene| scene.focus.or(scene.bounds)) {
+            view3d.fit(bounds);
         }
-    } else if resp.clicked() {
-        if let (Some(p), Some(scene)) = (resp.interact_pointer_pos(), v.scene.as_ref()) {
-            let (nx, ny) = ((p.x - rect.center().x) / (rect.width() / 2.0), (rect.center().y - p.y) / (rect.height() / 2.0));
-            let b = v.cam.basis();
-            let (th, aspect) = ((FOV / 2.0).tan(), rect.width() / rect.height().max(1.0));
-            let d = norm([0, 1, 2].map(|i| b[2][i] + b[0][i] * nx * th * aspect + b[1][i] * ny * th));
-            let buildings = scene.start.last().copied().unwrap_or(0) as usize;
-            let hit = ray_hit(&scene.mesh.tri, v.cam.eye(), d, buildings).and_then(|(_, t)| scene.owner_of(t as u32));
-            let l = &mut app.layers[li];
+    } else if response.clicked() {
+        if let (Some(pointer), Some(scene)) = (response.interact_pointer_pos(), view3d.scene.as_ref()) {
+            // pointer in normalized device coordinates, y up
+            let (ndc_x, ndc_y) = ((pointer.x - rect.center().x) / (rect.width() / 2.0), (rect.center().y - pointer.y) / (rect.height() / 2.0));
+            let [right, up, forward] = view3d.camera.basis();
+            let (half_fov_tan, aspect) = ((FIELD_OF_VIEW / 2.0).tan(), rect.width() / rect.height().max(1.0));
+            let ray_direction = normalize([0, 1, 2].map(|i| forward[i] + right[i] * ndc_x * half_fov_tan * aspect + up[i] * ndc_y * half_fov_tan));
+            // triangles past the last building's range belong to no building
+            let building_triangles = scene.start.last().copied().unwrap_or(0) as usize;
+            let hit = ray_hit(&scene.mesh.tri, view3d.camera.eye(), ray_direction, building_triangles).and_then(|(_, triangle)| scene.owner_of(triangle as u32));
+            let layer = &mut app.layers[layer_index];
             match hit {
-                Some(p) => l.sel = vec![p],
-                None => l.sel.clear(),
+                Some(prim) => layer.selection = vec![prim],
+                None => layer.selection.clear(),
             }
         }
     }
-    let v = &mut app.view3d;
-    let ppp = ui.ctx().pixels_per_point();
-    let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
-    let dev = &rs.device;
-    let g = v.gpu.get_or_insert_with(|| Gpu::new(dev));
-    if v.target.as_ref().is_none_or(|t| t.size != size) {
-        let old = v.target.as_ref().map(|t| t.id);
-        v.target = Some(Target::new(g, dev, &mut rs.renderer.write(), size, old));
-        v.drawn = None;
+    let view3d = &mut app.view3d;
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let size = [(rect.width() * pixels_per_point).round().max(1.0) as u32, (rect.height() * pixels_per_point).round().max(1.0) as u32];
+    let device = &render_state.device;
+    let renderer = view3d.renderer.get_or_insert_with(|| Renderer3d::new(device));
+    if view3d.render_target.as_ref().is_none_or(|target| target.size != size) {
+        let reused_id = view3d.render_target.as_ref().map(|target| target.texture_id);
+        view3d.render_target = Some(RenderTarget::new(renderer, device, &mut render_state.renderer.write(), size, reused_id));
+        view3d.last_render = None;
     }
-    if !v.uploaded {
-        if let Some(s) = &v.scene {
-            v.geo = Geo::new(dev, &s.mesh);
+    if !view3d.mesh_uploaded {
+        if let Some(scene) = &view3d.scene {
+            view3d.gpu_mesh = GpuMesh::new(device, &scene.mesh);
         }
-        v.uploaded = true;
-        v.drawn = None;
+        view3d.mesh_uploaded = true;
+        view3d.last_render = None;
     }
-    if v.drawn != Some((v.cam, size)) {
-        if let Some(t) = &v.target {
-            let b = v.scene.as_ref().and_then(|s| s.bounds).unwrap_or([-50.0, -50.0, 0.0, 50.0, 50.0, 10.0]);
-            let scene_r = ((b[3] - b[0]).powi(2) + (b[4] - b[1]).powi(2)).sqrt() / 2.0 + 50.0;
-            let cam = v.cam;
-            let eye = cam.eye();
+    if view3d.last_render != Some((view3d.camera, size)) {
+        if let Some(target) = &view3d.render_target {
+            let bounds = view3d.scene.as_ref().and_then(|scene| scene.bounds).unwrap_or([-50.0, -50.0, 0.0, 50.0, 50.0, 10.0]);
+            let scene_radius = ((bounds[3] - bounds[0]).powi(2) + (bounds[4] - bounds[1]).powi(2)).sqrt() / 2.0 + 50.0;
+            let camera = view3d.camera;
+            let eye = camera.eye();
             let aspect = size[0] as f32 / size[1].max(1) as f32;
-            let (near, far) = ((cam.dist * 0.02).max(0.3), cam.dist * 4.0 + scene_r * 4.0);
-            let fog_start = cam.dist * 2.5;
-            let shot = Shot {
-                view: look_at(eye, cam.target, [0.0, 0.0, 1.0]),
-                proj: perspective(FOV, aspect, near, far),
+            let (near, far) = ((camera.distance * 0.02).max(0.3), camera.distance * 4.0 + scene_radius * 4.0);
+            let fog_start = camera.distance * 2.5;
+            let viewpoint = Viewpoint {
+                view: look_at(eye, camera.target, [0.0, 0.0, 1.0]),
+                proj: perspective(FIELD_OF_VIEW, aspect, near, far),
                 eye,
                 // shadow map centred on what is looked at, covering the view around it
-                focus: cam.target,
-                shadow_r: scene_r.min(cam.dist * 1.6) + 10.0,
-                fog: [fog_start, fog_start + scene_r * 3.0 + 300.0],
-                ao_radius: (cam.dist * 0.02).clamp(0.6, 12.0),
-                ao_fade: cam.dist * 1.5,
+                focus: camera.target,
+                shadow_radius: scene_radius.min(camera.distance * 1.6) + 10.0,
+                fog: [fog_start, fog_start + scene_radius * 3.0 + 300.0],
+                ao_radius: (camera.distance * 0.02).clamp(0.6, 12.0),
+                ao_fade: camera.distance * 1.5,
             };
-            let sky = r3::SKY.map(|c| c as f64);
-            g.render(dev, &rs.queue, t, &v.geo, &shot, &Opts { shadows: !v.shadows_off, edges: !v.edges_off, ao: !v.ao_off, clear: [sky[0], sky[1], sky[2], 1.0] });
+            let sky = r3::SKY.map(|channel| channel as f64);
+            let options = RenderOptions { shadows: !view3d.shadows_off, edges: !view3d.edges_off, ao: !view3d.ao_off, clear_color: [sky[0], sky[1], sky[2], 1.0] };
+            renderer.render(device, &render_state.queue, target, &view3d.gpu_mesh, &viewpoint, &options);
         }
-        v.drawn = Some((v.cam, size));
+        view3d.last_render = Some((view3d.camera, size));
     }
-    if let Some(t) = &v.target {
-        ui.painter().image(t.id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    if let Some(target) = &view3d.render_target {
+        ui.painter().image(target.texture_id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
     }
     // status line over the view
-    if let Some(s) = &v.scene {
-        let mut note = format!("{} bâtiments, {} parties · {:.0} ms", s.buildings, s.parts, v.millis);
-        if s.capped {
-            note.push_str(&format!(" · limité à {}", b3d::MAX_PRIMITIVES));
+    if let Some(scene) = &view3d.scene {
+        let mut status = i18n::tr!(
+            "{buildings} buildings, {parts} parts · {millis} ms",
+            buildings = scene.buildings,
+            parts = scene.parts,
+            millis = format!("{:.0}", view3d.build_millis)
+        );
+        if scene.capped {
+            status.push_str(" · ");
+            status.push_str(&i18n::tr!("capped at {count}", count = b3d::MAX_PRIMITIVES));
         }
         let font = egui::FontId::proportional(11.0);
-        let pos = rect.left_bottom() + Vec2::new(6.0, -6.0);
-        let g = ui.painter().layout_no_wrap(note, font, egui::Color32::from_rgb(40, 44, 50));
-        ui.painter().rect_filled(Rect::from_min_size(pos - Vec2::new(3.0, g.size().y + 2.0), g.size() + Vec2::new(6.0, 4.0)), 3.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 170));
-        ui.painter().galley(pos - Vec2::new(0.0, g.size().y), g, egui::Color32::BLACK);
+        let position = rect.left_bottom() + Vec2::new(6.0, -6.0);
+        let galley = ui.painter().layout_no_wrap(status, font, egui::Color32::from_rgb(40, 44, 50));
+        ui.painter().rect_filled(Rect::from_min_size(position - Vec2::new(3.0, galley.size().y + 2.0), galley.size() + Vec2::new(6.0, 4.0)), 3.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 170));
+        ui.painter().galley(position - Vec2::new(0.0, galley.size().y), galley, egui::Color32::BLACK);
     }
-    resp.on_hover_text("Glisser : tourner · clic droit ou Maj+glisser : déplacer · molette : zoom · clic : sélectionner · double-clic : cadrer");
+    response.on_hover_text(i18n::tr!("Drag: rotate · right button or Shift+drag: pan · wheel: zoom · click: select · double-click: frame"));
 }
 
 #[cfg(test)]
@@ -337,33 +364,33 @@ mod tests {
 
     #[test]
     fn light_projection() {
-        let (sun, sr) = (norm(r3::SUN), 100.0f32);
+        let (sun, shadow_radius) = (normalize(r3::SUN), 100.0f32);
         let target = [0.0f32, 0.0, 0.0];
-        let l_eye = [sun[0] * sr * 2.0, sun[1] * sr * 2.0, sun[2] * sr * 2.0];
-        let light = r3::mul(&r3::ortho(-sr, sr, -sr, sr, 0.1, sr * 4.0), &look_at(l_eye, target, [0.0, 0.0, 1.0]));
-        let proj = |p: [f32; 3]| -> [f32; 3] {
-            let c: Vec<f32> = (0..4).map(|r| (0..3).map(|k| light[k][r] * p[k]).sum::<f32>() + light[3][r]).collect();
-            [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
+        let light_eye = [sun[0] * shadow_radius * 2.0, sun[1] * shadow_radius * 2.0, sun[2] * shadow_radius * 2.0];
+        let light = r3::mat_mul(&r3::ortho(-shadow_radius, shadow_radius, -shadow_radius, shadow_radius, 0.1, shadow_radius * 4.0), &look_at(light_eye, target, [0.0, 0.0, 1.0]));
+        let project = |point: [f32; 3]| -> [f32; 3] {
+            let clip: Vec<f32> = (0..4).map(|row| (0..3).map(|k| light[k][row] * point[k]).sum::<f32>() + light[3][row]).collect();
+            [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]]
         };
         let ground = [10.0, 10.0, 0.0];
         let roof = [10.0 + sun[0] * 20.0, 10.0 + sun[1] * 20.0, sun[2] * 20.0];
-        let (g, r) = (proj(ground), proj(roof));
-        eprintln!("ground {g:?} roof {r:?}");
-        assert!((g[0] - r[0]).abs() < 1e-4 && (g[1] - r[1]).abs() < 1e-4);
-        assert!(r[2] < g[2] && g[2] < 1.0 && r[2] > 0.0);
+        let (ground_ndc, roof_ndc) = (project(ground), project(roof));
+        eprintln!("ground {ground_ndc:?} roof {roof_ndc:?}");
+        assert!((ground_ndc[0] - roof_ndc[0]).abs() < 1e-4 && (ground_ndc[1] - roof_ndc[1]).abs() < 1e-4);
+        assert!(roof_ndc[2] < ground_ndc[2] && ground_ndc[2] < 1.0 && roof_ndc[2] > 0.0);
     }
 
     #[test]
     fn projection_maps_target_to_centre() {
-        let cam = Camera::default();
-        let m = r3::mul(&perspective(FOV, 1.5, 1.0, 1000.0), &look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]));
-        let p = [cam.target[0], cam.target[1], cam.target[2], 1.0];
-        let clip: Vec<f32> = (0..4).map(|r| (0..4).map(|k| m[k][r] * p[k]).sum()).collect();
+        let camera = Camera::default();
+        let view_projection = r3::mat_mul(&perspective(FIELD_OF_VIEW, 1.5, 1.0, 1000.0), &look_at(camera.eye(), camera.target, [0.0, 0.0, 1.0]));
+        let target = [camera.target[0], camera.target[1], camera.target[2], 1.0];
+        let clip: Vec<f32> = (0..4).map(|row| (0..4).map(|k| view_projection[k][row] * target[k]).sum()).collect();
         assert!((clip[0] / clip[3]).abs() < 1e-4 && (clip[1] / clip[3]).abs() < 1e-4);
-        let z = clip[2] / clip[3];
-        assert!(z > 0.0 && z < 1.0, "{z}");
+        let depth = clip[2] / clip[3];
+        assert!(depth > 0.0 && depth < 1.0, "{depth}");
         // a triangle in front of the eye is hit, along the view direction
-        let tri = [-1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
-        assert_eq!(ray_hit(&tri, [0.0, 0.0, 10.0], [0.0, 0.0, -1.0], 1).map(|h| h.1), Some(0));
+        let triangle = [-1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        assert_eq!(ray_hit(&triangle, [0.0, 0.0, 10.0], [0.0, 0.0, -1.0], 1).map(|hit| hit.1), Some(0));
     }
 }

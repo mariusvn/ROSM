@@ -4,5 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+i18n = { path = "../i18n" }
 quick-xml = "0.42"
 anyhow = "1"

@@ -13,101 +13,101 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9077
-MAP = open(sys.argv[2], encoding="utf-8").read() if len(sys.argv) > 2 else "<osm version='0.6'/>"
-HERE = os.path.dirname(os.path.abspath(__file__))
-state = {"next_cs": 42, "next_id": 9_000_000_000, "conflict": os.environ.get("MOCK_CONFLICT"), "fail": os.environ.get("MOCK_FAIL")}
+MAP_XML = open(sys.argv[2], encoding="utf-8").read() if len(sys.argv) > 2 else "<osm version='0.6'/>"
+SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
+state = {"next_changeset_id": 42, "next_id": 9_000_000_000, "conflict": os.environ.get("MOCK_CONFLICT"), "fail": os.environ.get("MOCK_FAIL")}
 
 
-class H(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):
+class MockOsmHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
         print("MOCK", self.command, self.path, flush=True)
 
-    def send(self, code, body, ctype="text/xml; charset=utf-8", headers=()):
-        b = body.encode()
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b)))
-        for k, v in headers:
-            self.send_header(k, v)
+    def send(self, status, body, content_type="text/xml; charset=utf-8", headers=()):
+        body_bytes = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body_bytes)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(body_bytes)
 
-    def body(self):
-        n = int(self.headers.get("Content-Length", 0))
-        return self.rfile.read(n).decode()
+    def read_body(self):
+        length = int(self.headers.get("Content-Length", 0))
+        return self.rfile.read(length).decode()
 
-    def authed(self):
+    def is_authorized(self):
         if self.headers.get("Authorization") != "Bearer mock-token":
             self.send(401, "Couldn't authenticate you")
             return False
         return True
 
     def do_GET(self):
-        u = urllib.parse.urlparse(self.path)
-        q = dict(urllib.parse.parse_qsl(u.query))
-        if u.path == "/oauth2/authorize":
-            assert q["code_challenge_method"] == "S256" and q["code_challenge"], q
-            loc = q["redirect_uri"] + "?" + urllib.parse.urlencode({"code": "mock-code", "state": q["state"]})
-            return self.send(302, "", headers=[("Location", loc)])
-        if u.path == "/api/0.6/user/details.json":
-            if self.authed():
+        url = urllib.parse.urlparse(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        if url.path == "/oauth2/authorize":
+            assert query["code_challenge_method"] == "S256" and query["code_challenge"], query
+            location = query["redirect_uri"] + "?" + urllib.parse.urlencode({"code": "mock-code", "state": query["state"]})
+            return self.send(302, "", headers=[("Location", location)])
+        if url.path == "/api/0.6/user/details.json":
+            if self.is_authorized():
                 self.send(200, json.dumps({"user": {"display_name": "mock-user"}}), "application/json")
             return
-        if u.path == "/api/0.6/map":
-            return self.send(200, MAP)
-        m = re.match(r"/api/0.6/(node|way|relation)/(\d+)(/full)?$", u.path)
-        if m:
-            kind, oid = m.group(1), m.group(2)
-            return self.send(200, f"<osm version='0.6'><{kind} id='{oid}' version='99' lat='43.6' lon='3.9'><tag k='name' v='server'/></{kind}></osm>")
+        if url.path == "/api/0.6/map":
+            return self.send(200, MAP_XML)
+        match = re.match(r"/api/0.6/(node|way|relation)/(\d+)(/full)?$", url.path)
+        if match:
+            kind, object_id = match.group(1), match.group(2)
+            return self.send(200, f"<osm version='0.6'><{kind} id='{object_id}' version='99' lat='43.6' lon='3.9'><tag k='name' v='server'/></{kind}></osm>")
         self.send(404, "not found")
 
     def do_POST(self):
-        u = urllib.parse.urlparse(self.path)
-        if u.path == "/oauth2/token":
-            f = dict(urllib.parse.parse_qsl(self.body()))
-            ok = f.get("grant_type") == "authorization_code" and f.get("code") == "mock-code" and f.get("code_verifier")
-            return self.send(200 if ok else 400, json.dumps({"access_token": "mock-token", "token_type": "Bearer"} if ok else {"error": "invalid_grant"}), "application/json")
-        m = re.match(r"/api/0.6/changeset/(\d+)/upload$", u.path)
-        if m and self.authed():
-            osc = self.body()
-            open(os.path.join(HERE, "last_upload.osc"), "w", encoding="utf-8").write(osc)
+        url = urllib.parse.urlparse(self.path)
+        if url.path == "/oauth2/token":
+            form = dict(urllib.parse.parse_qsl(self.read_body()))
+            accepted = form.get("grant_type") == "authorization_code" and form.get("code") == "mock-code" and form.get("code_verifier")
+            return self.send(200 if accepted else 400, json.dumps({"access_token": "mock-token", "token_type": "Bearer"} if accepted else {"error": "invalid_grant"}), "application/json")
+        upload_match = re.match(r"/api/0.6/changeset/(\d+)/upload$", url.path)
+        if upload_match and self.is_authorized():
+            osm_change = self.read_body()
+            open(os.path.join(SCRIPT_DIRECTORY, "last_upload.osc"), "w", encoding="utf-8").write(osm_change)
             if state["fail"]:
-                code, state["fail"] = int(state["fail"]), None
-                return self.send(code, "Gateway Timeout")
+                status, state["fail"] = int(state["fail"]), None
+                return self.send(status, "Gateway Timeout")
             if state["conflict"]:
-                kind, oid = state["conflict"].split(":")
+                kind, object_id = state["conflict"].split(":")
                 state["conflict"] = None
-                return self.send(409, f"Version mismatch: Provided 1, server had: 99 of {kind.capitalize()} {oid}")
-            root = ET.fromstring(osc)
-            out = ["<diffResult version='0.6'>"]
+                return self.send(409, f"Version mismatch: Provided 1, server had: 99 of {kind.capitalize()} {object_id}")
+            root = ET.fromstring(osm_change)
+            diff_result = ["<diffResult version='0.6'>"]
             for section in root:
-                for el in section:
-                    old = el.get("id")
-                    if el.get("changeset") != m.group(1):
-                        return self.send(409, f"Changeset mismatch on {el.tag} {old}")
+                for element in section:
+                    old_id = element.get("id")
+                    if element.get("changeset") != upload_match.group(1):
+                        return self.send(409, f"Changeset mismatch on {element.tag} {old_id}")
                     if section.tag == "create":
                         state["next_id"] += 1
-                        out.append(f"<{el.tag} old_id='{old}' new_id='{state['next_id']}' new_version='1'/>")
+                        diff_result.append(f"<{element.tag} old_id='{old_id}' new_id='{state['next_id']}' new_version='1'/>")
                     elif section.tag == "modify":
-                        out.append(f"<{el.tag} old_id='{old}' new_id='{old}' new_version='{int(el.get('version')) + 1}'/>")
+                        diff_result.append(f"<{element.tag} old_id='{old_id}' new_id='{old_id}' new_version='{int(element.get('version')) + 1}'/>")
                     else:
-                        out.append(f"<{el.tag} old_id='{old}'/>")
-            out.append("</diffResult>")
-            print("MOCK upload:", {s.tag: len(s) for s in root}, flush=True)
-            return self.send(200, "".join(out))
-        if not m:
+                        diff_result.append(f"<{element.tag} old_id='{old_id}'/>")
+            diff_result.append("</diffResult>")
+            print("MOCK upload:", {section.tag: len(section) for section in root}, flush=True)
+            return self.send(200, "".join(diff_result))
+        if not upload_match:
             self.send(404, "not found")
 
     def do_PUT(self):
-        u = urllib.parse.urlparse(self.path)
-        if u.path == "/api/0.6/changeset/create" and self.authed():
-            tags = re.findall(r"k='([^']*)' v='([^']*)'", self.body())
+        url = urllib.parse.urlparse(self.path)
+        if url.path == "/api/0.6/changeset/create" and self.is_authorized():
+            tags = re.findall(r"k='([^']*)' v='([^']*)'", self.read_body())
             print("MOCK changeset tags:", tags, flush=True)
-            state["next_cs"] += 1
-            return self.send(200, str(state["next_cs"]), "text/plain")
-        if re.match(r"/api/0.6/changeset/\d+/close$", u.path) and self.authed():
+            state["next_changeset_id"] += 1
+            return self.send(200, str(state["next_changeset_id"]), "text/plain")
+        if re.match(r"/api/0.6/changeset/\d+/close$", url.path) and self.is_authorized():
             return self.send(200, "")
 
 
 print(f"mock OSM on http://127.0.0.1:{PORT}", flush=True)
-HTTPServer(("127.0.0.1", PORT), H).serve_forever()
+HTTPServer(("127.0.0.1", PORT), MockOsmHandler).serve_forever()
