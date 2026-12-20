@@ -845,7 +845,9 @@ pub struct TagsState {
     selected_rows: Vec<usize>,
     /// The empty "new tag" row is shown (always when there is no tag).
     adding_tag: bool,
-    /// Key/value vocabulary of the layer for Tab completion: (data version, keys, key → values), most used first.
+    /// Completion being chosen: field, text it was offered for, highlighted suggestion.
+    completion: Option<(egui::Id, String, usize)>,
+    /// Key/value vocabulary of the layer for completion: (data version, keys, key → values), most used first.
     vocabulary: Option<(u64, Vec<String>, BTreeMap<String, Vec<String>>)>,
 }
 
@@ -978,6 +980,77 @@ fn tag_row(ui: &mut Ui, row: Option<usize>, key: &mut String, value: &mut String
     (key_cell, value_cell)
 }
 
+/// Completion keys of this frame, read before the cells so that up and down do not move their cursor.
+#[derive(Clone, Copy)]
+struct CompletionKeys {
+    down: bool,
+    up: bool,
+    /// Right arrow with the cursor already at the end of the text (before this frame moved it).
+    accept: bool,
+}
+
+impl CompletionKeys {
+    fn read(ui: &Ui, row_count: usize) -> CompletionKeys {
+        let Some(focused) = ui.memory(|memory| memory.focused()) else { return CompletionKeys { down: false, up: false, accept: false } };
+        let rows = (0..row_count).map(Some).chain([None]);
+        let is_tag_cell = rows.clone().any(|row| focused == cell_id(row, "k") || focused == cell_id(row, "v"));
+        if !is_tag_cell {
+            return CompletionKeys { down: false, up: false, accept: false };
+        }
+        let cursor_at_end = egui::TextEdit::load_state(ui.ctx(), focused).and_then(|state| state.cursor.char_range()).is_none_or(|range| range.is_empty() && range.primary.index >= ui.ctx().data(|data| data.get_temp::<usize>(focused.with("len"))).unwrap_or(0));
+        ui.ctx().input_mut(|input| CompletionKeys {
+            down: input.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+            up: input.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+            accept: cursor_at_end && input.key_pressed(Key::ArrowRight),
+        })
+    }
+
+    /// Moves the highlighted suggestion with up and down, writes it into the field on accept; returns the
+    /// highlighted one.
+    fn apply(self, ctx: &egui::Context, completion: &mut Option<(egui::Id, String, usize)>, field: egui::Id, text: &mut String, suggestions: &[String]) -> usize {
+        // remembered for the next frame's "cursor at the end" test
+        ctx.data_mut(|data| data.insert_temp(field.with("len"), text.chars().count()));
+        if suggestions.is_empty() {
+            *completion = None;
+            return 0;
+        }
+        let count = suggestions.len();
+        let mut index = match completion {
+            Some((id, offered_for, index)) if *id == field && offered_for == text => (*index).min(count - 1),
+            _ => 0,
+        };
+        if self.down {
+            index = (index + 1) % count;
+        }
+        if self.up {
+            index = (index + count - 1) % count;
+        }
+        if self.accept {
+            complete(ctx, field, text, &suggestions[index]);
+            ctx.data_mut(|data| data.insert_temp(field.with("len"), text.chars().count()));
+            *completion = None;
+            return 0;
+        }
+        *completion = Some((field, text.clone(), index));
+        index
+    }
+}
+
+/// The suggestions under the table, the highlighted one in full colour.
+fn suggestion_line(ui: &mut Ui, suggestions: &[String], highlighted: usize) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat { font_id: body_font(), color, ..Default::default() };
+    job.append(tr!("Up/Down: choose, Right: accept"), 0.0, format(theme::WEAK));
+    for (index, suggestion) in suggestions.iter().enumerate() {
+        job.append(if index == 0 { " · " } else { ", " }, 0.0, format(theme::WEAK));
+        job.append(suggestion, 0.0, if index == highlighted { egui::TextFormat { background: theme::SEL_BG, ..format(theme::SEL_TEXT) } } else { format(theme::TEXT) });
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+}
+
 /// Replaces the text of a focused field by `completion`, with the cursor at its end.
 fn complete(ctx: &egui::Context, field: egui::Id, text: &mut String, completion: &str) {
     *text = completion.to_string();
@@ -1084,9 +1157,9 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     ui.painter().text(egui::pos2(rect.left() + key_column_width + 6.0, rect.center().y), Align2::LEFT_CENTER, tr!("Value"), body_font(), theme::WEAK);
 
     let (known_keys, known_values) = tags_state.vocabulary.as_ref().map(|vocabulary| (&vocabulary.1[..], Some(&vocabulary.2))).unwrap_or((&[], None));
-    // Tab moves the focus to the next field, so completion is on the down arrow
-    let complete_pressed = ui.input(|input| input.key_pressed(Key::ArrowDown));
+    let keys = CompletionKeys::read(ui, tags_state.rows.len());
     let mut suggestions: Vec<String> = Vec::new();
+    let mut highlighted_suggestion = 0;
     let focus_request = &mut tags_state.focus_request;
     let mut row_clicked = None;
     for (row_index, row) in tags_state.rows.iter_mut().enumerate() {
@@ -1100,16 +1173,12 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
         }
         if key_cell.has_focus() {
             suggestions = completions(known_keys, &row.key);
-            if complete_pressed && !suggestions.is_empty() {
-                complete(ui.ctx(), key_cell.id, &mut row.key, &suggestions[0]);
-            }
+            highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, key_cell.id, &mut row.key, &suggestions);
         }
         if value_cell.has_focus() {
             let values_for_key = known_values.and_then(|values| values.get(&row.key)).map(|values| &values[..]).unwrap_or(&[]);
             suggestions = completions(values_for_key, &row.value);
-            if complete_pressed && !suggestions.is_empty() {
-                complete(ui.ctx(), value_cell.id, &mut row.value, &suggestions[0]);
-            }
+            highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, value_cell.id, &mut row.value, &suggestions);
         }
         if key_cell.lost_focus() && row.key != row.original_key && !row.key.trim().is_empty() {
             changes.push(TagChange::Rename(row.original_key.clone(), row.key.trim().to_string()));
@@ -1126,16 +1195,12 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
         let (key_cell, value_cell) = tag_row(ui, None, &mut tags_state.new_key, &mut tags_state.new_value, (tr!("key"), tr!("value")), false, &mut tags_state.focus_request);
         if key_cell.has_focus() {
             suggestions = completions(known_keys, &tags_state.new_key);
-            if complete_pressed && !suggestions.is_empty() {
-                complete(ui.ctx(), key_cell.id, &mut tags_state.new_key, &suggestions[0]);
-            }
+            highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, key_cell.id, &mut tags_state.new_key, &suggestions);
         }
         if value_cell.has_focus() {
             let values_for_key = known_values.and_then(|values| values.get(tags_state.new_key.trim())).map(|values| &values[..]).unwrap_or(&[]);
             suggestions = completions(values_for_key, &tags_state.new_value);
-            if complete_pressed && !suggestions.is_empty() {
-                complete(ui.ctx(), value_cell.id, &mut tags_state.new_value, &suggestions[0]);
-            }
+            highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, value_cell.id, &mut tags_state.new_value, &suggestions);
         }
         if value_cell.lost_focus() && !tags_state.new_key.trim().is_empty() && !tags_state.new_value.trim().is_empty() {
             changes.push(TagChange::Set(tags_state.new_key.trim().to_string(), tags_state.new_value.trim().to_string()));
@@ -1150,7 +1215,7 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
         tags_state.click_row(row, ui.input(|input| input.modifiers));
     }
     if !suggestions.is_empty() {
-        weak_message(ui, &tr!("Down arrow: {suggestions}", suggestions = suggestions.join(", ")));
+        suggestion_line(ui, &suggestions, highlighted_suggestion);
     }
 
     // memberships
@@ -1382,8 +1447,25 @@ fn preset_form(
 
 #[cfg(test)]
 mod tests {
-    use super::TagsState;
+    use super::{CompletionKeys, TagsState};
     use egui::Modifiers;
+
+    #[test]
+    fn down_picks_and_right_accepts_a_suggestion() {
+        let ctx = egui::Context::default();
+        let field = egui::Id::new("cell");
+        let suggestions = ["building".to_string(), "building:part".to_string(), "building:levels".to_string()];
+        let (mut completion, mut text) = (None, "bui".to_string());
+        let press = |down, up, accept| CompletionKeys { down, up, accept };
+        assert_eq!(press(false, false, false).apply(&ctx, &mut completion, field, &mut text, &suggestions), 0);
+        assert_eq!(press(true, false, false).apply(&ctx, &mut completion, field, &mut text, &suggestions), 1);
+        // choosing leaves the text alone, so every suggestion stays offered
+        assert_eq!(text, "bui");
+        assert_eq!(press(false, true, false).apply(&ctx, &mut completion, field, &mut text, &suggestions), 0);
+        assert_eq!(press(false, true, false).apply(&ctx, &mut completion, field, &mut text, &suggestions), 2);
+        press(false, false, true).apply(&ctx, &mut completion, field, &mut text, &suggestions);
+        assert_eq!(text, "building:levels");
+    }
 
     #[test]
     fn row_clicks_select_like_a_list() {

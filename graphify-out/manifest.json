@@ -114,9 +114,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/panels.rs": {
-    "mtime": 1797808651.3333588,
-    "seen": 1797808664.370875,
-    "ast_hash": "f3e93df06700f93e923fa1abe10ee8bb",
+    "mtime": 1797809098.893513,
+    "seen": 1797809120.8655515,
+    "ast_hash": "fa1192e2c90d138bd22ac5baf6c14b6a",
     "semantic_hash": ""
   },
   "crates/app/src/preview.rs": {
@@ -354,9 +354,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_panels.rs": {
-    "mtime": 1797808603.4003105,
-    "seen": 1797808664.3709016,
-    "ast_hash": "0fa73741bb009a2bb8b98cb3734d28b1",
+    "mtime": 1797809066.282502,
+    "seen": 1797809120.8655965,
+    "ast_hash": "2db7175547164491996c2189728e6aa1",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_styles.rs": {
