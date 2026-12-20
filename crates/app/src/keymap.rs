@@ -66,6 +66,7 @@ pub enum Action {
     LatLonTool,
     CircleArc,
     DrawBuildings,
+    DrawBuildingPart,
     Terrace,
     ReverseTerrace,
     Validate,
@@ -80,7 +81,7 @@ pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, Upload,
-    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, Terrace, ReverseTerrace, Validate, Quick3d, ModeExtrude, Search, Preferences,
+    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, Validate, Quick3d, ModeExtrude, Search, Preferences,
 ];
 
 impl Action {
@@ -149,6 +150,7 @@ impl Action {
             LatLonTool => "Lat/Lon Tool…",
             CircleArc => "Circle Arc",
             DrawBuildings => "Draw Buildings",
+            DrawBuildingPart => "Draw Building Part",
             Terrace => "Terrace a Building…",
             ReverseTerrace => "Reverse Terrace",
             Validate => "Validate Layer",
@@ -232,6 +234,7 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(ctrl_shift, Key::L), LatLonTool),
         (shortcut(shift, Key::C), CircleArc),
         (shortcut(none, Key::B), DrawBuildings),
+        (shortcut(alt, Key::B), DrawBuildingPart),
         (shortcut(shift, Key::T), Terrace),
         (shortcut(ctrl | alt | shift, Key::V), ReverseTerrace),
         (shortcut(shift, Key::V), Validate),

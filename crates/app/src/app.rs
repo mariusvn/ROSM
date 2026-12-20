@@ -43,6 +43,8 @@ pub enum Mode {
     Zoom,
     Building,
     Extrude,
+    /// Draw mode whose closed ways become building:part=yes.
+    BuildingPart,
 }
 
 impl Mode {
@@ -50,6 +52,7 @@ impl Mode {
         match self {
             Mode::Select => tr!("Drag to move; Shift to add to the selection (Ctrl to toggle); Ctrl+Shift to rotate; Ctrl+Alt to scale; Alt+click to cycle; drag on empty space to select an area"),
             Mode::Draw => tr!("Click to place a node; click the last node, Enter or Esc to finish; click the first node to close"),
+            Mode::BuildingPart => tr!("Click to place a node; click the first node to close the building part; Esc to cancel"),
             Mode::Zoom => tr!("Drag a rectangle to zoom; click to zoom in, right-click to zoom out"),
             Mode::Building => tr!("Click a corner, click the other end of the front, then click for the depth; Esc to cancel"),
             Mode::Extrude => tr!("Drag a way segment to extrude it into a rectangle; Ctrl+drag to move the segment"),
@@ -144,6 +147,7 @@ fn action_icon(action: Action) -> Option<egui::ImageSource<'static>> {
         ModeSelect => icon!("select"),
         ModeDraw => icon!("draw-way"),
         DrawBuildings => icon!("draw-building"),
+        DrawBuildingPart => icon!("draw-building-part"),
         ModeExtrude => icon!("extrude"),
         Search => icon!("search"),
         Preferences => icon!("preferences"),
@@ -774,7 +778,7 @@ impl App {
             SelectNone => {
                 if self.mode == Mode::Building && !self.map.building.is_empty() {
                     self.map.building.clear();
-                } else if self.mode == Mode::Draw && self.map.drawing() {
+                } else if matches!(self.mode, Mode::Draw | Mode::BuildingPart) && self.map.drawing() {
                     self.map.finish_draw();
                 } else if let Some(layer) = self.layer_mut() {
                     layer.selection.clear();
@@ -971,6 +975,7 @@ impl App {
                 }
                 ui.separator();
                 self.menu_item(ui, DrawBuildings);
+                self.menu_item(ui, DrawBuildingPart);
                 coming_soon(ui, tr!("Building Drawing Modes"));
                 for action in [Terrace, ReverseTerrace] {
                     self.menu_item(ui, action);
@@ -1238,6 +1243,7 @@ impl App {
             self.tool_button(ui, icon!("draw-way"), ModeDraw, self.mode == Mode::Draw);
             self.tool_button(ui, icon!("zoom-in"), ModeZoom, self.mode == Mode::Zoom);
             self.tool_button(ui, icon!("draw-building"), DrawBuildings, self.mode == Mode::Building);
+            self.tool_button(ui, icon!("draw-building-part"), DrawBuildingPart, self.mode == Mode::BuildingPart);
             self.tool_button(ui, icon!("extrude"), ModeExtrude, self.mode == Mode::Extrude);
             self.tool_button(ui, icon!("delete"), Delete, false);
             crate::icons::button(ui, 28.0, icon!("measure"), tr!("Measure (coming soon)"), false, false);
@@ -1698,7 +1704,7 @@ impl eframe::App for App {
             if let Some(action) = self.keymap.pressed(&ctx) {
                 self.pending.push(action);
             }
-            if self.mode == Mode::Draw && ctx.input(|input| input.key_pressed(Key::Enter)) {
+            if matches!(self.mode, Mode::Draw | Mode::BuildingPart) && ctx.input(|input| input.key_pressed(Key::Enter)) {
                 self.map.finish_draw();
             }
         }

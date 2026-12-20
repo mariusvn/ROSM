@@ -71,6 +71,7 @@ impl App {
             PastePrevTags => self.paste_prev_tags(),
             AddSource => self.add_source(),
             DrawBuildings => self.set_mode(Mode::Building),
+            DrawBuildingPart => self.set_mode(Mode::BuildingPart),
             Validate => self.validate_layer(false),
             Quick3d => {
                 self.panels.show(crate::panels::PanelId::Building3d);

@@ -18,6 +18,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("No active layer", "Aucun calque actif"),
     ("{action}: {error}", "{action} : {error}"),
     ("Nothing to copy", "Rien à copier"),
+    ("Click to place a node; click the first node to close the building part; Esc to cancel", "Clic pour placer un nœud ; clic sur le premier nœud pour fermer la partie de bâtiment ; Échap pour annuler"),
     ("1 object copied", "1 objet copié"),
     ("{count} objects copied", "{count} objets copiés"),
     ("The clipboard is empty", "Le presse-papiers est vide"),

@@ -551,6 +551,9 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
             edit.set_way_nodes(way, way_nodes);
             app.map.last_drawn_node = Some(node);
             finished = closes;
+            if closes && app.mode == Mode::BuildingPart && edit.dataset().tag(Primitive::Way(way), "building:part").is_none() {
+                edit.set_tag(Primitive::Way(way), "building:part", Some("yes"));
+            }
         }
         (Some(last), None) => {
             let way = edit.add_way(vec![last, node], Tags::default());
@@ -760,7 +763,7 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
         let box_rect = Rect::from_two_pos(*start, hover);
         painter.rect(box_rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0_f32, Color32::WHITE), egui::StrokeKind::Middle);
     }
-    if let (Mode::Draw, Some(last), Some(hover)) = (app.mode, app.map.last_drawn_node, hover_pos) {
+    if let (Mode::Draw | Mode::BuildingPart, Some(last), Some(hover)) = (app.mode, app.map.last_drawn_node, hover_pos) {
         let from = view.to_screen(dataset.nodes[last as usize].pos);
         painter.add(Shape::dashed_line(&[from, hover], Stroke::new(1.5_f32, Color32::from_rgb(255, 230, 120)), 6.0, 4.0));
     }
@@ -788,7 +791,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     }
     match app.mode {
         Mode::Select => select_mode(app, ui, &response),
-        Mode::Draw => draw_mode(app, &response),
+        Mode::Draw | Mode::BuildingPart => draw_mode(app, &response),
         Mode::Zoom => zoom_mode(app, ui, &response),
         Mode::Building => app.building_mode(&response),
         Mode::Extrude => extrude_mode(app, ui, &response),
@@ -854,7 +857,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     }
     let cursor = match (app.mode, &app.map.drag) {
         (_, Drag::Move { .. }) => egui::CursorIcon::Grabbing,
-        (Mode::Draw | Mode::Building, _) => egui::CursorIcon::Crosshair,
+        (Mode::Draw | Mode::Building | Mode::BuildingPart, _) => egui::CursorIcon::Crosshair,
         (Mode::Extrude, Drag::Extrude { .. }) => egui::CursorIcon::Grabbing,
         (Mode::Zoom, _) => egui::CursorIcon::ZoomIn,
         _ if app.map.hover.is_some() => egui::CursorIcon::PointingHand,

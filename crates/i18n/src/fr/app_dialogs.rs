@@ -214,6 +214,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Lat/Lon Tool…", "Outil lat/lon…"),
     ("Circle Arc", "Arc de cercle"),
     ("Draw Buildings", "Dessiner des bâtiments"),
+    ("Draw Building Part", "Dessiner une partie de bâtiment"),
     ("Terrace a Building…", "Découper en maisons mitoyennes…"),
     ("Reverse Terrace", "Inverser les numéros des maisons"),
     ("Validate Layer", "Valider le calque"),
