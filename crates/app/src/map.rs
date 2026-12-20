@@ -72,6 +72,14 @@ impl MapState {
 /// Pick radii in points.
 const NODE_PICK_RADIUS: f32 = 7.0;
 const WAY_PICK_RADIUS: f32 = 5.0;
+/// Shortest segment on screen with a "+" at its middle to drag a new node from (JOSM's virtual nodes).
+/// Unselected ways need longer segments, so the "+" do not clutter the map.
+const SELECTED_VIRTUAL_NODE_MIN_LENGTH: f32 = 4.0 * NODE_PICK_RADIUS;
+const VIRTUAL_NODE_MIN_LENGTH: f32 = 70.0;
+/// Virtual nodes of unselected ways show at the same zoom as the way vertices.
+const VIRTUAL_NODES_MAX_METRES_PER_POINT: f64 = 4.0;
+/// Distance along a selected way between two direction arrows, in points.
+const DIRECTION_ARROW_SPACING: f32 = 90.0;
 
 /// Is this node drawn at the current zoom (or part of the selection)?
 fn node_visible(dataset: &DataSet, node: u32, mercator_metres_per_point: f64, selection: &[Primitive]) -> bool {
@@ -198,15 +206,26 @@ fn centroid(nodes: &[(u32, [f64; 2])]) -> [f64; 2] {
     nodes.iter().fold([0.0, 0.0], |sum, (_, position)| [sum[0] + position[0] / count, sum[1] + position[1] / count])
 }
 
-/// Midpoint handle of a selected way segment under the pointer: (way, insert index, position).
+/// Midpoint handle of a way segment under the pointer: (way, insert index, position). Selected ways first,
+/// then the other ways near the pointer when their virtual nodes are shown.
 fn virtual_node_under(dataset: &DataSet, view: &View, selection: &[Primitive], at: Pos2) -> Option<(u32, usize, [f64; 2])> {
-    for &prim in selection {
-        let Primitive::Way(way) = prim else { continue };
+    let selected_ways = selection.iter().filter_map(|&prim| if let Primitive::Way(way) = prim { Some((way, SELECTED_VIRTUAL_NODE_MIN_LENGTH)) } else { None });
+    let metres_per_point = view.mercator_metres_per_point();
+    let nearby_ways = (metres_per_point < VIRTUAL_NODES_MAX_METRES_PER_POINT)
+        .then(|| {
+            let pointer = view.latlon_to_mercator(at);
+            let reach = NODE_PICK_RADIUS as f64 * metres_per_point;
+            dataset.query([pointer[0] - reach, pointer[1] - reach, pointer[0] + reach, pointer[1] + reach])
+        })
+        .into_iter()
+        .flatten()
+        .filter_map(|prim| if let Primitive::Way(way) = prim { Some((way, VIRTUAL_NODE_MIN_LENGTH)) } else { None });
+    for (way, min_length) in selected_ways.chain(nearby_ways) {
         let nodes = &dataset.ways[way as usize].nodes;
         for (i, segment) in nodes.windows(2).enumerate() {
             let (a, b) = (dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
             let (screen_a, screen_b) = (view.to_screen(a), view.to_screen(b));
-            if (screen_b - screen_a).length() < 4.0 * NODE_PICK_RADIUS {
+            if (screen_b - screen_a).length() < min_length {
                 continue;
             }
             if (screen_a.lerp(screen_b, 0.5) - at).length() <= NODE_PICK_RADIUS - 1.0 {
@@ -215,6 +234,40 @@ fn virtual_node_under(dataset: &DataSet, view: &View, selection: &[Primitive], a
         }
     }
     None
+}
+
+fn draw_plus(painter: &egui::Painter, at: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.0_f32, color);
+    painter.line_segment([at - egui::vec2(3.0, 0.0), at + egui::vec2(3.0, 0.0)], stroke);
+    painter.line_segment([at - egui::vec2(0.0, 3.0), at + egui::vec2(0.0, 3.0)], stroke);
+}
+
+/// Small arrowheads along a selected way, every `DIRECTION_ARROW_SPACING` points, so its direction reads
+/// without the per-segment arrows JOSM draws. Kept clear of vertices and of the "+" handles.
+fn draw_direction_arrows(painter: &egui::Painter, points: &[Pos2]) {
+    let mut next_arrow_at = DIRECTION_ARROW_SPACING / 2.0;
+    let mut walked = 0.0;
+    for segment in points.windows(2) {
+        let length = (segment[1] - segment[0]).length();
+        if length < f32::EPSILON {
+            continue;
+        }
+        let direction = (segment[1] - segment[0]) / length;
+        while next_arrow_at <= walked + length {
+            let along = next_arrow_at - walked;
+            next_arrow_at += DIRECTION_ARROW_SPACING;
+            let clear_of_handles = along > 10.0 && length - along > 10.0 && (along - length / 2.0).abs() > 10.0;
+            if !clear_of_handles {
+                continue;
+            }
+            let tip = segment[0] + direction * (along + 5.0);
+            let normal = egui::vec2(-direction.y, direction.x);
+            let base = segment[0] + direction * (along - 5.0);
+            let triangle = vec![tip, base + normal * 4.5, base - normal * 4.5];
+            painter.add(Shape::convex_polygon(triangle, Color32::WHITE, Stroke::new(1.0_f32, Color32::from_black_alpha(150))));
+        }
+        walked += length;
+    }
 }
 
 fn zoom_with_wheel(app: &mut App, ui: &Ui, at: Pos2) {
@@ -583,6 +636,17 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
             Primitive::Relation(_) => {}
         }
     }
+    if view.mercator_metres_per_point() < VIRTUAL_NODES_MAX_METRES_PER_POINT {
+        let selected: ahash::AHashSet<Primitive> = layer.selection.iter().copied().collect();
+        for prim in dataset.query(visible_bbox).filter(|prim| !selected.contains(prim)) {
+            let Primitive::Way(way) = prim else { continue };
+            for segment in way_screen_points(dataset, view, way).windows(2) {
+                if (segment[1] - segment[0]).length() >= VIRTUAL_NODE_MIN_LENGTH {
+                    draw_plus(painter, segment[0].lerp(segment[1], 0.5), Color32::from_rgba_unmultiplied(235, 235, 200, 190));
+                }
+            }
+        }
+    }
     let mut selected_way_nodes: Vec<u32> = Vec::new();
     for &prim in layer.selection.iter().filter(|&&prim| on_screen(prim)) {
         match prim {
@@ -591,13 +655,10 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
                 painter.add(Shape::line(points.clone(), Stroke::new(4.5_f32, Color32::WHITE)));
                 painter.add(Shape::line(points.clone(), Stroke::new(2.5_f32, SEL)));
                 selected_way_nodes.extend(&dataset.ways[way as usize].nodes);
-                // "+" on each segment midpoint long enough to drag a new node from
+                draw_direction_arrows(painter, &points);
                 for segment in points.windows(2) {
-                    if (segment[1] - segment[0]).length() >= 4.0 * NODE_PICK_RADIUS {
-                        let midpoint = segment[0].lerp(segment[1], 0.5);
-                        let stroke = Stroke::new(1.0_f32, Color32::from_gray(230));
-                        painter.line_segment([midpoint - egui::vec2(3.0, 0.0), midpoint + egui::vec2(3.0, 0.0)], stroke);
-                        painter.line_segment([midpoint - egui::vec2(0.0, 3.0), midpoint + egui::vec2(0.0, 3.0)], stroke);
+                    if (segment[1] - segment[0]).length() >= SELECTED_VIRTUAL_NODE_MIN_LENGTH {
+                        draw_plus(painter, segment[0].lerp(segment[1], 0.5), Color32::from_gray(230));
                     }
                 }
             }
@@ -713,5 +774,27 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     };
     if response.hovered() {
         ui.ctx().set_cursor_icon(cursor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unselected_way_midpoint_is_a_virtual_node() {
+        let mut dataset = DataSet::new();
+        let mut edit = dataset.edit();
+        let (a, b) = (edit.add_node([0.0, 0.0], Tags::default()), edit.add_node([100.0, 0.0], Tags::default()));
+        let way = edit.add_way(vec![a, b], Tags::default());
+        edit.commit("way");
+        // 100 m at ~0.6 m per point: a ~170-point segment, long enough for its "+"
+        let view = View { center: [50.0, 0.0], zoom_step: 36, ..View::default() };
+        let midpoint = view.to_screen([50.0, 0.0]);
+        assert_eq!(virtual_node_under(&dataset, &view, &[], midpoint), Some((way, 1, [50.0, 0.0])));
+        assert_eq!(virtual_node_under(&dataset, &view, &[], midpoint + egui::vec2(0.0, 20.0)), None);
+        // zoomed out, unselected ways have no virtual nodes
+        let far = View { zoom_step: 20, ..view.clone() };
+        assert_eq!(virtual_node_under(&dataset, &far, &[], far.to_screen([50.0, 0.0])), None);
     }
 }
