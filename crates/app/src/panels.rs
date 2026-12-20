@@ -1036,17 +1036,28 @@ impl CompletionKeys {
     }
 }
 
-/// The suggestions under the table, the highlighted one in full colour.
+/// The suggestions under the table, the highlighted one in full colour. When they do not all fit, the first
+/// ones give way ("…") so that the highlighted one stays in view.
 fn suggestion_line(ui: &mut Ui, suggestions: &[String], highlighted: usize) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-    let mut job = egui::text::LayoutJob::default();
-    let format = |color| egui::TextFormat { font_id: body_font(), color, ..Default::default() };
-    job.append(tr!("Up/Down: choose, Right: accept"), 0.0, format(theme::WEAK));
-    for (index, suggestion) in suggestions.iter().enumerate() {
-        job.append(if index == 0 { " · " } else { ", " }, 0.0, format(theme::WEAK));
-        job.append(suggestion, 0.0, if index == highlighted { egui::TextFormat { background: theme::SEL_BG, ..format(theme::SEL_TEXT) } } else { format(theme::TEXT) });
-    }
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
+    let width = rect.width() - 16.0;
+    let job_from = |first: usize, last: usize| {
+        let mut job = egui::text::LayoutJob::default();
+        let format = |color| egui::TextFormat { font_id: body_font(), color, ..Default::default() };
+        job.append(tr!("Up/Down: choose, Right: accept"), 0.0, format(theme::WEAK));
+        job.append(if first > 0 { " · …" } else { " · " }, 0.0, format(theme::WEAK));
+        for (index, suggestion) in suggestions.iter().enumerate().take(last + 1).skip(first) {
+            if index > first {
+                job.append(", ", 0.0, format(theme::WEAK));
+            }
+            job.append(suggestion, 0.0, if index == highlighted { egui::TextFormat { background: theme::SEL_BG, ..format(theme::SEL_TEXT) } } else { format(theme::TEXT) });
+        }
+        job
+    };
+    let fits = |first: usize| ui.painter().layout_job(job_from(first, highlighted)).size().x <= width;
+    let first = (0..highlighted).find(|&first| fits(first)).unwrap_or(highlighted);
+    let mut job = job_from(first, suggestions.len() - 1);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
 }
@@ -1059,12 +1070,12 @@ fn complete(ctx: &egui::Context, field: egui::Id, text: &mut String, completion:
     state.store(ctx, field);
 }
 
-/// Up to 6 candidates that extend what was typed.
+/// Up to 10 candidates that extend what was typed.
 fn completions(candidates: &[String], typed: &str) -> Vec<String> {
     if typed.is_empty() {
         return Vec::new();
     }
-    candidates.iter().filter(|candidate| candidate.starts_with(typed) && candidate.as_str() != typed).take(6).cloned().collect()
+    candidates.iter().filter(|candidate| candidate.starts_with(typed) && candidate.as_str() != typed).take(10).cloned().collect()
 }
 
 enum TagChange {
