@@ -50,6 +50,7 @@ struct SceneKey {
     layer: String,
     /// Bumped by every edit, so a moved node shows at once.
     data_version: u64,
+    any_part_hides_outline: bool,
     selection: Vec<Primitive>,
     /// Visible area, rounded to 20 m so small pans do not rebuild.
     area: [i64; 4],
@@ -80,11 +81,16 @@ pub struct View3d {
 }
 
 impl View3d {
+    pub fn any_part_hides_outline(&self) -> bool {
+        self.builder.any_part_hides_outline
+    }
+
     fn rebuild(&mut self, app_layer: &crate::app::Layer, area: [f64; 4], preview: Option<(&[Primitive], &[(String, Option<String>)])>) -> bool {
         let round_to_20m = |coordinate: f64| (coordinate / 20.0).round() as i64;
         let key = SceneKey {
             layer: app_layer.uid.clone(),
             data_version: app_layer.dataset.version,
+            any_part_hides_outline: self.builder.any_part_hides_outline,
             selection: app_layer.selection.clone(),
             area: area.map(round_to_20m),
             preview: preview.map(|(prims, tags)| (prims.to_vec(), tags.to_vec())),
@@ -355,6 +361,17 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
         let galley = ui.painter().layout_no_wrap(status, font, egui::Color32::from_rgb(40, 44, 50));
         ui.painter().rect_filled(Rect::from_min_size(position - Vec2::new(3.0, galley.size().y + 2.0), galley.size() + Vec2::new(6.0, 4.0)), 3.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 170));
         ui.painter().galley(position - Vec2::new(0.0, galley.size().y), galley, egui::Color32::BLACK);
+    }
+    // overlay toggle, for modelling a building part by part while only its footprint is mapped
+    let toggle_rect = Rect::from_min_size(rect.left_top() + Vec2::new(6.0, 6.0), Vec2::new(rect.width() - 12.0, 24.0));
+    // a child ui: it takes no room in the panel, so the view keeps its one rect (see the top of `panel`)
+    let mut toggle_ui = ui.new_child(egui::UiBuilder::new().max_rect(toggle_rect).layout(egui::Layout::left_to_right(egui::Align::Min)));
+    {
+        let ui = &mut toggle_ui;
+        egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied(30, 32, 36, 200)).corner_radius(3.0).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+            ui.checkbox(&mut view3d.builder.any_part_hides_outline, i18n::tr!("Hide outlines with any part"))
+                .on_hover_text(i18n::tr!("Normally an outline is hidden only when its parts cover it entirely"));
+        });
     }
     response.on_hover_text(i18n::tr!("Drag: rotate · right button or Shift+drag: pan · wheel: zoom · click: select · double-click: frame"));
 }

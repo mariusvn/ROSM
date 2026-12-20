@@ -1,6 +1,8 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     // view3d.rs
     ("3D view unavailable (no wgpu renderer)", "Vue 3D indisponible (pas de rendu wgpu)"),
+    ("Hide outlines with any part", "Masquer les contours dès qu'ils ont une partie"),
+    ("Normally an outline is hidden only when its parts cover it entirely", "Normalement, un contour n'est masqué que si ses parties le couvrent entièrement"),
     ("No layer", "Aucun calque"),
     ("{buildings} buildings, {parts} parts · {millis} ms", "{buildings} bâtiments, {parts} parties · {millis} ms"),
     ("capped at {count}", "limité à {count}"),

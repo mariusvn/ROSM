@@ -157,14 +157,18 @@ pub fn parts_of(dataset: &DataSet, outline: Primitive) -> Vec<Primitive> {
 }
 
 /// Only the parts are drawn when they cover the outline (OSM2World hides the outline only then; a partly
-/// covered outline is drawn whole, parts included). Coverage is sampled on a grid.
-pub fn hidden(dataset: &DataSet, outline: Primitive) -> bool {
+/// covered outline is drawn whole, parts included). Coverage is sampled on a grid. `any_part_hides`: one part is
+/// enough, for modelling a building part by part without the outline in the way.
+pub fn hidden(dataset: &DataSet, outline: Primitive, any_part_hides: bool) -> bool {
     if is_part(dataset, outline) {
         return false;
     }
     let parts = parts_of(dataset, outline);
     if parts.is_empty() {
         return false;
+    }
+    if any_part_hides {
+        return true;
     }
     let Some(bbox) = dataset.prim_bbox(outline) else { return false };
     let (mut samples_inside, mut samples_covered) = (0, 0);

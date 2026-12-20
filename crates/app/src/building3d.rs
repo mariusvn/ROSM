@@ -818,7 +818,7 @@ pub fn hints(app: &App, painter: &egui::Painter) {
     let live = app.editor3d.live(painter.ctx().cumulative_frame_nr());
     let view = &app.view;
     for building in targets(dataset, &layer.selection).into_iter().take(12) {
-        if mesher::hidden(dataset, building) {
+        if mesher::hidden(dataset, building, app.view3d.any_part_hides_outline()) {
             continue;
         }
         let overrides = live.filter(|live| live.0.contains(&building)).map(|live| live.1);

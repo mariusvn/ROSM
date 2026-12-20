@@ -132,6 +132,8 @@ pub struct SceneBuilder {
     /// Local frame origin (lat, lon), kept while the view stays near it.
     pub local: Option<mesher::Local>,
     layer: Option<String>,
+    /// An outline with any building:part is hidden, however little of it the parts cover.
+    pub any_part_hides_outline: bool,
 }
 
 impl SceneBuilder {
@@ -165,7 +167,7 @@ impl SceneBuilder {
         let mut drawn = Vec::with_capacity(candidates.len());
         for &prim in &candidates {
             let selected = is_selected(dataset, prim, &selected_set);
-            let hidden = mesher::hidden(dataset, prim);
+            let hidden = mesher::hidden(dataset, prim, self.any_part_hides_outline);
             let tag_overrides = preview.filter(|(previewed, _)| previewed.contains(&prim)).map(|(_, overrides)| overrides);
             let mut building_signature = signature(dataset, prim, selected, hidden);
             if let Some(overrides) = tag_overrides {
@@ -368,6 +370,23 @@ mod tests {
         assert!(hint.frame[2].abs() > 0.99, "{:?}", hint.frame);
         let round_trip = hint.local.merc(hint.local.of(dataset.nodes[0].pos));
         assert!((round_trip[0] - dataset.nodes[0].pos[0]).abs() < 1e-6 && (round_trip[1] - dataset.nodes[0].pos[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn outline_hidden_by_a_partial_part_only_on_request() {
+        let dataset = osm::read_osm(
+            "<osm><node id='1' version='1' lat='0' lon='0'/><node id='2' version='1' lat='0' lon='0.0004'/><node id='3' version='1' lat='0.0002' lon='0.0004'/><node id='4' version='1' lat='0.0002' lon='0'/>\
+             <node id='5' version='1' lat='0.00005' lon='0.00005'/><node id='6' version='1' lat='0.00005' lon='0.0001'/><node id='7' version='1' lat='0.0001' lon='0.0001'/><node id='8' version='1' lat='0.0001' lon='0.00005'/>\
+             <way id='10' version='1'><nd ref='1'/><nd ref='2'/><nd ref='3'/><nd ref='4'/><nd ref='1'/><tag k='building' v='yes'/></way>\
+             <way id='11' version='1'><nd ref='5'/><nd ref='6'/><nd ref='7'/><nd ref='8'/><nd ref='5'/><tag k='building:part' v='yes'/></way></osm>",
+        )
+        .unwrap();
+        let area = dataset.way_bbox(0).unwrap();
+        let mut scene_builder = SceneBuilder::default();
+        assert_eq!(scene_builder.build("t", &dataset, area, &[], None).buildings, 1);
+        scene_builder.any_part_hides_outline = true;
+        let scene = scene_builder.build("t", &dataset, area, &[], None);
+        assert_eq!((scene.buildings, scene.parts), (0, 1));
     }
 
     #[test]
