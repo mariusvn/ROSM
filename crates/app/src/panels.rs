@@ -49,12 +49,15 @@ pub enum Dock {
     Right,
     Left,
     Bottom,
+    /// A window inside the main window.
     Float,
+    /// A window of its own, which can go to another screen.
+    Separate,
 }
 
 impl Dock {
     /// Position in this array is the dock's code in the saved settings.
-    const ALL: [Dock; 4] = [Dock::Right, Dock::Left, Dock::Bottom, Dock::Float];
+    const ALL: [Dock; 5] = [Dock::Right, Dock::Left, Dock::Bottom, Dock::Float, Dock::Separate];
 
     fn label(self) -> &'static str {
         match self {
@@ -62,6 +65,7 @@ impl Dock {
             Dock::Left => tr!("Left column"),
             Dock::Bottom => tr!("Bottom"),
             Dock::Float => tr!("Window"),
+            Dock::Separate => tr!("Separate window"),
         }
     }
 }
@@ -184,7 +188,7 @@ impl Panels {
         let state = &mut self.states[id as usize];
         state.dock = dock;
         state.open = true;
-        if dock != Dock::Float {
+        if !matches!(dock, Dock::Float | Dock::Separate) {
             state.back = dock;
         }
     }
@@ -565,36 +569,64 @@ pub fn detached(app: &mut App, ctx: &egui::Context) {
         if let Some((_, position)) = new_window_position.filter(|placed| placed.0 == id) {
             window = window.current_pos(position);
         }
-        window.show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            if id == PanelId::View3d {
-                // fills the window as the user sized it: inside a scroll area it would grow without end
-                panel_body(app, ui, id);
-            } else {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    panel_body(app, ui, id);
-                });
-            }
-            panel_footer(app, ui, id);
-            button_bar(ui, |ui| {
-                if ui.button(tr!("Reattach")).on_hover_text(state.back.label()).clicked() {
-                    dock_requested = Some(if state.back == Dock::Float { Dock::Right } else { state.back });
-                }
-                ui.menu_button(tr!("Dock…"), |ui| {
-                    for dock in [Dock::Right, Dock::Left, Dock::Bottom] {
-                        if ui.button(dock.label()).clicked() {
-                            dock_requested = Some(dock);
-                        }
-                    }
-                });
-            });
-        });
+        window.show(ctx, |ui| dock_requested = window_contents(app, ui, id));
         app.panels.states[id as usize].open = open;
         if let Some(dock) = dock_requested {
             app.panels.move_to(id, dock, usize::MAX);
         }
     }
+    for id in app.panels.open_panels_in(Dock::Separate) {
+        let state = app.panels.states[id as usize];
+        let viewport = egui::ViewportBuilder::default().with_title(id.title()).with_inner_size([360.0, state.height.max(300.0)]);
+        let (dock_requested, closed) = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("panel", id as usize)), viewport, |ui, _| {
+            let mut dock_requested = None;
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL)).show_inside(ui, |ui| dock_requested = window_contents(app, ui, id));
+            (dock_requested, ui.input(|input| input.viewport().close_requested()))
+        });
+        if closed {
+            app.panels.states[id as usize].open = false;
+        }
+        if let Some(dock) = dock_requested {
+            app.panels.move_to(id, dock, usize::MAX);
+        }
+    }
+}
+
+/// A detached panel and its button bar; returns where the user asked to put it.
+fn window_contents(app: &mut App, ui: &mut Ui, id: PanelId) -> Option<Dock> {
+    let state = app.panels.states[id as usize];
+    let mut dock_requested = None;
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    if id == PanelId::View3d {
+        // fills the window as the user sized it: inside a scroll area it would grow without end
+        panel_body(app, ui, id);
+    } else {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            panel_body(app, ui, id);
+        });
+    }
+    panel_footer(app, ui, id);
+    button_bar(ui, |ui| {
+        if ui.button(tr!("Reattach")).on_hover_text(state.back.label()).clicked() {
+            dock_requested = Some(if matches!(state.back, Dock::Float | Dock::Separate) { Dock::Right } else { state.back });
+        }
+        ui.menu_button(tr!("Dock…"), |ui| {
+            for dock in [Dock::Right, Dock::Left, Dock::Bottom] {
+                if ui.button(dock.label()).clicked() {
+                    dock_requested = Some(dock);
+                }
+            }
+        });
+        if state.dock == Dock::Separate {
+            if ui.button(tr!("Into the main window")).on_hover_text(tr!("Floating window inside the main window")).clicked() {
+                dock_requested = Some(Dock::Float);
+            }
+        } else if ui.button(tr!("Separate window")).on_hover_text(tr!("Window of its own, for another screen")).clicked() {
+            dock_requested = Some(Dock::Separate);
+        }
+    });
+    dock_requested
 }
 
 fn panel_body(app: &mut App, ui: &mut Ui, id: PanelId) {
@@ -611,7 +643,7 @@ fn panel_body(app: &mut App, ui: &mut Ui, id: PanelId) {
             // in a column: the section's height; at the bottom: all of it; in a window: what the window leaves
             // above its button bar. Floored: a fraction of a pixel more than offered makes a window grow each frame
             let view_height = match state.dock {
-                Dock::Float => (ui.available_height() - 34.0 - 1.0).floor(),
+                Dock::Float | Dock::Separate => (ui.available_height() - 34.0 - 1.0).floor(),
                 Dock::Bottom => (ui.available_height() - 1.0).floor(),
                 _ => state.height,
             };
