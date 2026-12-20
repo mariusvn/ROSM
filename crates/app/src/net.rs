@@ -224,6 +224,8 @@ impl App {
                                 // the next changeset names only the imagery used from now on
                                 layer.imagery_used.clear();
                                 layer.imagery_checked_version = layer.dataset.version;
+                                // the server has it all: nothing left to lose by closing (editing is blocked while uploading)
+                                layer.saved = layer.dataset.version;
                                 // autosave this frame: a crash must not leave pre-upload data to send again
                                 self.last_autosave = f64::NEG_INFINITY;
                                 self.info(tr!("Uploaded: {count} objects, changeset {changeset}", count = uploaded.diff.len(), changeset = uploaded.changeset));
