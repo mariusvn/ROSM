@@ -112,6 +112,51 @@ fn bench(path: &str, read_area: Option<[f64; 4]>) {
     );
 }
 
+/// eframe restores a window from its outer position, which for a maximized window is a few pixels off its
+/// screen ((-8, -8) on Windows); its check against each screen then accepts a neighbouring screen too and moves
+/// the window there. The inner position lies inside the right screen: (x, y) in pixels, when saved maximized.
+fn saved_maximized_inner_position(window_ron: &str) -> Option<[f32; 2]> {
+    let field = |map: &ron::Map, name: &str| map.get(&ron::Value::String(name.to_string())).cloned();
+    let ron::Value::Map(window) = ron::from_str::<ron::Value>(window_ron).ok()? else { return None };
+    if field(&window, "maximized") != Some(ron::Value::Bool(true)) {
+        return None;
+    }
+    let Some(ron::Value::Option(Some(position))) = field(&window, "inner_position_pixels") else { return None };
+    let ron::Value::Map(position) = *position else { return None };
+    let coordinate = |name: &str| match field(&position, name) {
+        Some(ron::Value::Number(number)) => Some(number.into_f64() as f32),
+        _ => None,
+    };
+    Some([coordinate("x")?, coordinate("y")?])
+}
+
+/// Pixels to the points a window position is given in, at the scale of the screen under them.
+fn logical_position(pixels: [f32; 2]) -> egui::Pos2 {
+    #[cfg(windows)]
+    // SAFETY: plain Win32 queries with valid arguments
+    let scale = unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let monitor = MonitorFromPoint(windows_sys::Win32::Foundation::POINT { x: pixels[0] as i32, y: pixels[1] as i32 }, MONITOR_DEFAULTTONEAREST);
+        let (mut dpi_x, mut dpi_y) = (96, 96);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+        dpi_x as f32 / 96.0
+    };
+    #[cfg(not(windows))]
+    let scale = 1.0;
+    egui::pos2(pixels[0] / scale, pixels[1] / scale)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn maximized_window_position() {
+        let saved = "(inner_position_pixels:Some((x:0.0,y:23.0)),outer_position_pixels:Some((x:-8.0,y:-8.0)),fullscreen:false,maximized:true,inner_size_points:Some((x:2560.0,y:1369.0)))";
+        assert_eq!(super::saved_maximized_inner_position(saved), Some([0.0, 23.0]));
+        assert_eq!(super::saved_maximized_inner_position(&saved.replace("maximized:true", "maximized:false")), None);
+    }
+}
+
 /// The saved window state was maximized: `App` maximizes the window at its first frame (see `main`).
 pub static START_MAXIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -130,14 +175,18 @@ fn main() -> eframe::Result {
         }
     };
     let automated = args.screenshot.is_some() || args.script.is_some();
+    let saved_settings: std::collections::HashMap<String, String> = if automated {
+        Default::default()
+    } else {
+        eframe::storage_dir("rosm").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok()).and_then(|text| ron::from_str(&text).ok()).unwrap_or_default()
+    };
     // the native start-up card speaks the saved language: read it before the settings are loaded by eframe
-    if !automated && !std::env::args().any(|word| word == "--lang") {
-        let saved_settings = eframe::storage_dir("rosm").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
-        let saved_language = saved_settings.and_then(|text| ron::from_str::<std::collections::HashMap<String, String>>(&text).ok()).and_then(|settings| settings.get("language").cloned());
-        if let Some(language) = saved_language.as_deref().and_then(i18n::Language::from_code) {
+    if !std::env::args().any(|word| word == "--lang") {
+        if let Some(language) = saved_settings.get("language").and_then(|code| i18n::Language::from_code(code)) {
             i18n::set_language(language);
         }
     }
+    let maximized_inner_position = saved_settings.get("window").and_then(|window| saved_maximized_inner_position(window));
     let show_splash = !automated || args.splash;
     let size = args.size.unwrap_or([1500.0, 950.0]);
     let options = eframe::NativeOptions {
@@ -154,6 +203,9 @@ fn main() -> eframe::Result {
         // the first frame: a blink at every start. Create it unmaximized and maximize it at the first frame.
         window_builder: Some(Box::new(move |mut builder| {
             let maximized = builder.maximized.take() == Some(true);
+            if let (true, Some(inner_position)) = (maximized, maximized_inner_position) {
+                builder.position = Some(logical_position(inner_position));
+            }
             START_MAXIMIZED.store(maximized, std::sync::atomic::Ordering::Relaxed);
             // the first thing on screen: eframe builds the window here, then spends ~0.6 s setting up the GPU
             if show_splash {
