@@ -252,6 +252,48 @@ pub fn fetch_objects(server: &Server, token: Option<&str>, objects: &[(Kind, i64
     Ok(data)
 }
 
+/// Ways fetched one by one with their nodes for the pre-upload review; past this, their node counts are not checked.
+const REVIEW_FULL_WAYS: usize = 100;
+
+/// The server's current state of `objects`, for `osm::review`: nodes and relations in batches, ways with their
+/// nodes (up to `REVIEW_FULL_WAYS`). Objects deleted on the server are missing from the result.
+pub fn fetch_for_review(server: &Server, token: Option<&str>, objects: &[(Kind, i64)]) -> Result<DataSet> {
+    let get = |path: String| -> Result<DataSet> {
+        let mut request = agent().get(server.url(&path));
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        osm::read_osm(&success_body(i18n::tr!("reading the objects"), status_and_body(request.call()?)?)?)
+    };
+    let ids = |wanted: Kind| -> Vec<i64> { objects.iter().filter(|(kind, _)| *kind == wanted).map(|&(_, id)| id).collect() };
+    let mut data = DataSet::new();
+    for (kind, plural) in [(Kind::Node, "nodes"), (Kind::Relation, "relations")] {
+        for batch in ids(kind).chunks(200) {
+            let list: Vec<String> = batch.iter().map(i64::to_string).collect();
+            data.merge(&get(format!("{plural}?{plural}={}", list.join(",")))?, None);
+        }
+    }
+    let way_ids = ids(Kind::Way);
+    if way_ids.len() <= REVIEW_FULL_WAYS {
+        for id in way_ids {
+            match get(format!("way/{id}/full")) {
+                Ok(way) => {
+                    data.merge(&way, None);
+                }
+                // deleted on the server: the review reports it missing
+                Err(e) if format!("{e:#}").contains("410") => {}
+                Err(e) => return Err(e),
+            }
+        }
+    } else {
+        for batch in way_ids.chunks(200) {
+            let list: Vec<String> = batch.iter().map(i64::to_string).collect();
+            data.merge(&get(format!("ways?ways={}", list.join(",")))?, None);
+        }
+    }
+    Ok(data)
+}
+
 /// An .osm file from the web (remote control `/import`).
 pub fn fetch_url(url: &str) -> Result<DataSet> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {

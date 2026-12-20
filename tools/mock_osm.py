@@ -4,7 +4,8 @@
 
 OAuth (authorize redirects straight back with a code, token returns "mock-token"), user details,
 map download (serves the given .osm whatever the bbox), changeset create / upload / close with a real
-diffResult, single-object reads. Every request is logged to stdout; the last osmChange is saved next to
+diffResult, single-object reads, and the reads of the pre-upload review (`nodes?nodes=`, `ways?ways=`,
+`relations?relations=`, `way/<id>/full`), answered from the served map file. Every request is logged to stdout; the last osmChange is saved next to
 this script as last_upload.osc. Set MOCK_CONFLICT=node:<id> to answer the next upload with a 409,
 MOCK_FAIL=504 to answer it with that status.
 """
@@ -15,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9077
 MAP_XML = open(sys.argv[2], encoding="utf-8").read() if len(sys.argv) > 2 else "<osm version='0.6'/>"
 SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
+MAP_ELEMENTS = {(element.tag, element.get("id")): element for element in ET.fromstring(MAP_XML) if element.get("id")}
 state = {"next_changeset_id": 42, "next_id": 9_000_000_000, "conflict": os.environ.get("MOCK_CONFLICT"), "fail": os.environ.get("MOCK_FAIL")}
 
 
@@ -55,6 +57,16 @@ class MockOsmHandler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/0.6/map":
             return self.send(200, MAP_XML)
+        multi_match = re.match(r"/api/0.6/(nodes|ways|relations)$", url.path)
+        if multi_match:
+            kind = multi_match.group(1)[:-1]
+            found = [MAP_ELEMENTS.get((kind, object_id)) for object_id in query.get(multi_match.group(1), "").split(",")]
+            return self.send(200, "<osm version='0.6'>" + "".join(ET.tostring(element, encoding="unicode") for element in found if element is not None) + "</osm>")
+        full_match = re.match(r"/api/0.6/way/(\d+)/full$", url.path)
+        if full_match and ("way", full_match.group(1)) in MAP_ELEMENTS:
+            way = MAP_ELEMENTS[("way", full_match.group(1))]
+            nodes = [MAP_ELEMENTS[("node", nd.get("ref"))] for nd in way.findall("nd") if ("node", nd.get("ref")) in MAP_ELEMENTS]
+            return self.send(200, "<osm version='0.6'>" + "".join(ET.tostring(element, encoding="unicode") for element in nodes + [way]) + "</osm>")
         match = re.match(r"/api/0.6/(node|way|relation)/(\d+)(/full)?$", url.path)
         if match:
             kind, object_id = match.group(1), match.group(2)

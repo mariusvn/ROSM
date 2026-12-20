@@ -250,6 +250,21 @@ The style and the 2D rendering stay modules of `app` as long as they have a sing
 
 ## 3. Stages
 
+### Upload safety (after stage 10)
+- Pre-upload review (`osm::review`, run when the upload form opens): the modified and deleted objects are read
+  from the server as they are now and compared with what would be sent. Reported: nodes moved more than 20 m,
+  ways losing more than half their nodes, tags removed, tagged objects deleted, objects changed or deleted on the
+  server meanwhile. Any warning blocks Upload until "I checked" is ticked; a failed check is shown, not blocking.
+  Ways are read with their nodes up to 100 ways; past that their node counts are not compared.
+- Changeset source, as in JOSM: "Obtain source automatically" (on by default, remembered) fills `source=` with
+  the imagery shown while the layer was edited since its last upload (a remote control `changeset_source` wins);
+  unticked, the field is typed by hand.
+- Merging downloaded data with ways cut short (missing nodes) now blocks uploads of the layer, as reading such
+  a file already did.
+- Tests on `sample.osm`: every coordinate sent equals the file's to 1e-7°, a move sends exactly the moved nodes,
+  undo leaves nothing to send, deleting a building deletes no node still in use. End to end against
+  `tools/mock_osm.py`, which now answers the review's reads from the map file it serves.
+
 ### Stage 10 (V1 polish): done, .msi built locally, .dmg not tried (CI only)
 - Relations: the Relations panel creates a relation from the selection (then selected, Tags panel ready for
   `type=`), opens the relation editor (double-click or Edit) and selects members. The editor lists the

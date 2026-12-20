@@ -31,6 +31,9 @@ impl NetMessage {
 pub struct UploadForm {
     comment: String,
     source: String,
+    /// What "Obtain source automatically" fills in: the source a remote control request gave, else the imagery
+    /// shown while editing.
+    automatic_source: String,
     hashtags: String,
     /// The user confirmed the changeset with an unknown outcome left nothing on the server.
     unknown_changeset_checked: bool,
@@ -44,6 +47,17 @@ pub struct UploadForm {
     /// The comment got the keyboard when the form opened (only then: the other fields must stay reachable).
     comment_focused: bool,
     show_object_list: bool,
+    /// The changes compared with the server's current data (osm::review), run when the form opens.
+    review: Review,
+    /// The user read the review's warnings.
+    review_accepted: bool,
+}
+
+enum Review {
+    /// The server's current state of the changed objects is being fetched.
+    Fetching(Receiver<Result<DataSet, String>>),
+    /// Warnings, or why the check could not be made.
+    Done(Result<Vec<String>, String>),
 }
 
 pub struct ConflictState {
@@ -67,6 +81,8 @@ pub struct Net {
     /// Offered in the next upload form (remote control `changeset_hashtags`, `changeset_source`).
     pub(crate) suggested_hashtags: String,
     pub(crate) suggested_source: String,
+    /// "Obtain source automatically" in the upload form (JOSM's), remembered.
+    pub auto_source: bool,
     conflict: Option<ConflictState>,
     /// Automated runs (script, screenshot) may only upload to a server on this machine.
     automated: bool,
@@ -96,6 +112,7 @@ impl Net {
             last_comment: String::new(),
             suggested_hashtags: String::new(),
             suggested_source: String::new(),
+            auto_source: true,
             conflict: None,
             automated,
         };
@@ -204,6 +221,9 @@ impl App {
                         layer.dataset.pending_changeset = None;
                         match layer.dataset.apply_diff(&uploaded.diff) {
                             Ok(()) => {
+                                // the next changeset names only the imagery used from now on
+                                layer.imagery_used.clear();
+                                layer.imagery_checked_version = layer.dataset.version;
                                 // autosave this frame: a crash must not leave pre-upload data to send again
                                 self.last_autosave = f64::NEG_INFINITY;
                                 self.info(tr!("Uploaded: {count} objects, changeset {changeset}", count = uploaded.diff.len(), changeset = uploaded.changeset));
@@ -291,9 +311,22 @@ impl App {
             return self.net.login(ctx);
         }
         let issues = osm::validate::validate(&layer.dataset, Some(&osm::validate::changed_scope(&layer.dataset)));
+        let objects_to_check = osm::review::objects_to_check(&layer.dataset);
+        let review = if objects_to_check.is_empty() {
+            Review::Done(Ok(Vec::new()))
+        } else {
+            let (sender, receiver) = channel();
+            let (server, token, ctx) = (self.net.server.clone(), self.net.token.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = sender.send(api::fetch_for_review(&server, token.as_deref(), &objects_to_check).map_err(|e| format!("{e:#}")));
+                ctx.request_repaint();
+            });
+            Review::Fetching(receiver)
+        };
         self.net.upload_form = Some(UploadForm {
             comment: self.net.last_comment.clone(),
             source: self.net.suggested_source.clone(),
+            automatic_source: if self.net.suggested_source.is_empty() { layer.imagery_used.join("; ") } else { self.net.suggested_source.clone() },
             hashtags: self.net.suggested_hashtags.clone(),
             unknown_changeset_checked: false,
             issues,
@@ -303,6 +336,8 @@ impl App {
             upload_despite_errors: false,
             comment_focused: false,
             show_object_list: false,
+            review,
+            review_accepted: false,
         });
     }
 
@@ -317,8 +352,9 @@ impl App {
         };
         let layer_uid = layer.uid.clone();
         let mut changeset_tags = vec![("comment".to_string(), form.comment.trim().to_string()), ("created_by".to_string(), format!("rosm {}", api::VERSION))];
-        if !form.source.trim().is_empty() {
-            changeset_tags.push(("source".into(), form.source.trim().into()));
+        let source = if self.net.auto_source { &form.automatic_source } else { &form.source };
+        if !source.trim().is_empty() {
+            changeset_tags.push(("source".into(), source.trim().into()));
         }
         if !form.hashtags.trim().is_empty() {
             changeset_tags.push(("hashtags".into(), form.hashtags.trim().into()));
@@ -343,6 +379,12 @@ impl App {
         use crate::icons::icon;
         if let Some(mut form) = self.net.upload_form.take() {
             let unknown_changeset = self.layer().and_then(|layer| layer.dataset.pending_changeset);
+            if let Review::Fetching(receiver) = &form.review {
+                if let Ok(fetched) = receiver.try_recv() {
+                    let local = self.layer().map(|layer| &layer.dataset);
+                    form.review = Review::Done(fetched.map(|server_data| local.map(|local| osm::review::review(local, &server_data)).unwrap_or_default()));
+                }
+            }
             let mut save_osc = false;
             let mut show_results = false;
             let mut keep_open = true;
@@ -388,6 +430,28 @@ impl App {
                             }
                         });
                     }
+                    match &form.review {
+                        Review::Fetching(_) => {
+                            dialog::hint(ui, tr!("Comparing the changes with the server's current data…"));
+                        }
+                        Review::Done(Ok(review_warnings)) if !review_warnings.is_empty() => {
+                            dialog::alert(ui, true, tr!("Check these changes before uploading"), |ui| {
+                                for warning in review_warnings.iter().take(8) {
+                                    ui.label(warning);
+                                }
+                                if review_warnings.len() > 8 {
+                                    ui.label(tr!("… and {count} more", count = review_warnings.len() - 8));
+                                }
+                                ui.checkbox(&mut form.review_accepted, tr!("I checked: these changes are intended"));
+                            });
+                        }
+                        Review::Done(Ok(_)) => {}
+                        Review::Done(Err(error)) => {
+                            dialog::alert(ui, false, tr!("Could not compare with the server"), |ui| {
+                                ui.label(error);
+                            });
+                        }
+                    }
                     let (errors, warnings) = crate::validation::count(&form.issues);
                     if errors + warnings > 0 {
                         let heading = format!(
@@ -424,7 +488,13 @@ impl App {
                     ui.add_space(4.0);
                     ui.columns(2, |columns| {
                         dialog::label(&mut columns[0], tr!("Source"));
-                        columns[0].add(egui::TextEdit::singleline(&mut form.source).hint_text(tr!("survey, Bing, cadastre…")).desired_width(f32::INFINITY));
+                        if self.net.auto_source {
+                            columns[0].add_enabled(false, egui::TextEdit::singleline(&mut form.automatic_source.clone()).hint_text(tr!("no imagery used")).desired_width(f32::INFINITY));
+                        } else {
+                            columns[0].add(egui::TextEdit::singleline(&mut form.source).hint_text(tr!("survey, Bing, cadastre…")).desired_width(f32::INFINITY));
+                        }
+                        columns[0].checkbox(&mut self.net.auto_source, tr!("Obtain source automatically"))
+                            .on_hover_text(tr!("The imagery shown while you edited this layer"));
                         dialog::label(&mut columns[1], tr!("Hashtags"));
                         columns[1].add(egui::TextEdit::singleline(&mut form.hashtags).hint_text(tr!("#project")).desired_width(f32::INFINITY));
                     });
@@ -443,13 +513,18 @@ impl App {
                     let can_send = form.comment.trim().chars().count() >= 3
                         && form.problems.is_empty()
                         && (unknown_changeset.is_none() || form.unknown_changeset_checked)
-                        && (errors == 0 || form.upload_despite_errors);
+                        && (errors == 0 || form.upload_despite_errors)
+                        && match &form.review {
+                            Review::Fetching(_) => false,
+                            Review::Done(Ok(review_warnings)) => review_warnings.is_empty() || form.review_accepted,
+                            Review::Done(Err(_)) => true,
+                        };
                     if dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         keep_open = false;
                     }
                     let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
                     if dialog::button_key(ui, tr!("Upload"), Some(tr!("Ctrl+Enter")), ButtonKind::Primary, can_send)
-                        .on_disabled_hover_text(tr!("Write a comment (and tick “Upload despite errors” if there are any)"))
+                        .on_disabled_hover_text(tr!("Write a comment, and tick the boxes of the warnings above if there are any"))
                         .clicked()
                         || (can_send && ctrl_enter)
                     {

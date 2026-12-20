@@ -7,6 +7,12 @@ It runs on Windows and macOS, in English or French.
 It is a personal work tool: it keeps the core of JOSM and leaves out MapCSS, plugins and scripting.
 The project is young and nothing has been released as a stable version yet.
 
+> [!WARNING]
+> **rosm is not stable software.** It may contain bugs that corrupt data, including data uploaded to
+> openstreetmap.org. You use it at your own risk: you alone are responsible for the edits you upload to any
+> OpenStreetMap server, and the author accepts no liability for them or their consequences. Check every change
+> before uploading it, and follow the [OSM contributor terms](https://osmfoundation.org/wiki/Licence/Contributor_Terms).
+
 ## What it does
 
 - **Data**: opens and saves `.osm`, `.osm.gz`, `.osm.bz2`, `.osm.xz`, `.pbf` and GeoJSON.
@@ -24,8 +30,10 @@ The project is young and nothing has been released as a stable version yet.
 - **3D view**: buildings in the Simple 3D Buildings scheme, with 14 roof shapes, shadows and ambient occlusion.
   A "3D Building" panel edits height, roof, direction and slope.
 - **OSM server**: OAuth 2.0 login (PKCE), downloading an area and uploading a changeset.
-  Before uploading, rosm validates the changes and handles conflicts; it refuses to upload the same
-  changeset twice.
+  Before uploading, rosm validates the changes, compares them with the server's current data (far moves,
+  ways losing nodes, removed tags, deletions, objects changed meanwhile: each must be confirmed), fills the
+  changeset's source with the imagery used, and handles
+  conflicts; it refuses to upload the same changeset twice.
 - **Remote control**: the JOSM protocol on port 8111 (`load_and_zoom`, `zoom`, `load_object`, `imagery`, `import`,
   pre-filled changeset tags), so openstreetmap.org and HOT's Tasking Manager can open their work in rosm.
   Off by default: Edit → Preferences.

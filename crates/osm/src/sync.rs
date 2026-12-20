@@ -100,6 +100,11 @@ impl DataSet {
                 .iter()
                 .filter_map(|&node| self.node_ids.get(&other.nodes[node as usize].meta.id).copied())
                 .collect();
+            // a way cut short would be uploaded cut short: block uploads, as when reading a file
+            if nodes.len() != server_way.nodes.len() {
+                self.missing_refs += server_way.nodes.len() - nodes.len();
+                self.upload_allowed = false;
+            }
             let meta = Meta { modified: false, deleted: false, ..server_way.meta.clone() };
             let index = match self.way_ids.get(&server_way.meta.id).copied() {
                 Some(i) if self.ways[i as usize].meta.modified && !is_forced(Kind::Way, server_way.meta.id) => {
@@ -139,6 +144,8 @@ impl DataSet {
             }
         }
         self.bounds.extend_from_slice(&other.bounds);
+        self.missing_refs += other.missing_refs;
+        self.upload_allowed &= other.missing_refs == 0;
         self.merges += 1;
         if rebuild_index_after {
             self.build_index();
@@ -494,5 +501,89 @@ mod tests {
         let way_101 = dataset.by_id(Kind::Way, 101).unwrap();
         assert!(prims_near(&dataset, 6.0, 6.0).contains(&way_101));
         assert_eq!(dataset.merges, 1);
+    }
+
+    /// (id, lat, lon) of each `<node` element of an XML text, read without our parser.
+    fn node_coordinates(xml: &str) -> Vec<(i64, f64, f64)> {
+        let attribute = |element: &str, name: &str| -> Option<String> {
+            let start = element.find(&format!(" {name}="))? + name.len() + 3;
+            let quote = element.as_bytes()[start - 1] as char;
+            Some(element[start..start + element[start..].find(quote)?].to_string())
+        };
+        xml.split("<node ").skip(1).filter_map(|element| {
+            let element = &element[..element.find('>').unwrap_or(element.len())];
+            Some((attribute(element, "id")?.parse().ok()?, attribute(element, "lat")?.parse().ok()?, attribute(element, "lon")?.parse().ok()?))
+        }).collect()
+    }
+
+    fn sample() -> (String, DataSet) {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/sample.osm")).unwrap();
+        let dataset = read_osm(&text).unwrap();
+        (text, dataset)
+    }
+
+    #[test]
+    fn upload_keeps_every_coordinate_of_the_file() {
+        let (text, mut dataset) = sample();
+        assert_eq!(dataset.changes().total(), 0);
+        let original: AHashMap<i64, (f64, f64)> = node_coordinates(&text).into_iter().map(|(id, lat, lon)| (id, (lat, lon))).collect();
+        // a tag on every node: all of them are sent, none may move by even 1e-7°
+        let mut edit = dataset.edit();
+        for node in 0..edit.dataset().nodes.len() as u32 {
+            edit.set_tag(Primitive::Node(node), "check", Some("1"));
+        }
+        edit.commit("tag all");
+        let sent = node_coordinates(&dataset.write_osc(0));
+        assert_eq!(sent.len(), original.len());
+        for (id, lat, lon) in sent {
+            let (file_lat, file_lon) = original[&id];
+            assert!((lat - file_lat).abs() < 5e-8 && (lon - file_lon).abs() < 5e-8, "node {id}: {lat},{lon} sent, {file_lat},{file_lon} in the file");
+        }
+    }
+
+    #[test]
+    fn upload_sends_only_what_changed_and_undo_sends_nothing() {
+        let (_, mut dataset) = sample();
+        let building = (0..dataset.ways.len() as u32).find(|&way| dataset.tag(Primitive::Way(way), "building").is_some() && dataset.ways[way as usize].is_closed()).unwrap();
+        let nodes: Vec<u32> = dataset.ways[building as usize].nodes[..3].to_vec();
+        let before: Vec<[f64; 2]> = nodes.iter().map(|&node| dataset.nodes[node as usize].pos).collect();
+        let mut edit = dataset.edit();
+        for (&node, position) in nodes.iter().zip(&before) {
+            edit.move_node(node, [position[0] + 10.0, position[1]]);
+        }
+        edit.commit("move");
+        let counts = dataset.changes();
+        assert_eq!((counts.create, counts.modify, counts.delete), (0, 3, 0));
+        let osc = dataset.write_osc(0);
+        assert_eq!(osc.matches("<node ").count(), 3);
+        assert!(!osc.contains("<way ") && !osc.contains("<relation "));
+        assert!(dataset.upload_problems().is_empty());
+        dataset.undo();
+        assert_eq!(dataset.changes().total(), 0, "undo must leave nothing to upload");
+
+        // deleting the building: the way and its own untagged nodes, nothing used elsewhere
+        let mut edit = dataset.edit();
+        crate::ops::delete(&mut edit, &[Primitive::Way(building)]).unwrap();
+        edit.commit("delete");
+        let counts = dataset.changes();
+        assert_eq!((counts.create, counts.modify), (0, 0));
+        assert!(counts.delete >= 2);
+        assert!(dataset.upload_problems().is_empty(), "{:?}", dataset.upload_problems());
+        for (i, node) in dataset.nodes.iter().enumerate() {
+            if node.meta.deleted {
+                assert_eq!(dataset.node_use(i as u32), 0);
+                assert!(dataset.parent_relations(Primitive::Node(i as u32)).is_empty());
+            }
+        }
+        dataset.undo();
+        assert_eq!(dataset.changes().total(), 0);
+    }
+
+    #[test]
+    fn merging_a_cut_way_blocks_the_upload() {
+        let mut dataset = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
+        let cut = read_osm("<osm><node id='2' version='1' lat='1' lon='2'/><way id='10' version='1'><nd ref='2'/><nd ref='3'/></way></osm>").unwrap();
+        dataset.merge(&cut, None);
+        assert!(!dataset.upload_allowed);
     }
 }

@@ -179,6 +179,18 @@ impl App {
     }
 
     /// Remembers the last non-empty selection, for Shift+R.
+    /// Notes the imagery shown when the active layer is edited, for the upload's automatic source.
+    pub fn track_imagery_used(&mut self) {
+        let shown_imagery = self.imagery.active_source().map(|source| source.name.clone());
+        let Some(layer) = self.layer_mut() else { return };
+        if layer.imagery_checked_version != layer.dataset.version {
+            layer.imagery_checked_version = layer.dataset.version;
+            if let Some(name) = shown_imagery.filter(|name| !layer.imagery_used.contains(name)) {
+                layer.imagery_used.push(name);
+            }
+        }
+    }
+
     pub fn track_selection(&mut self) {
         let current = self.layer().map(|layer| (layer.uid.clone(), layer.selection.clone()));
         if let Some(current) = current.filter(|(_, selection)| !selection.is_empty()) {

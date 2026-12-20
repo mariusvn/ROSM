@@ -56,4 +56,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("default", "défaut"),
     ("only http and https addresses can be imported", "seules les adresses http et https peuvent être importées"),
     ("import", "import"),
+    ("reading the objects", "lecture des objets"),
 ];

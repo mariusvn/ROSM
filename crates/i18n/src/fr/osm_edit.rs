@@ -68,4 +68,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("not an id: {id}", "identifiant invalide : {id}"),
     ("empty search", "recherche vide"),
     ("no such segment", "segment introuvable"),
+    ("{distance} km", "{distance} km"),
+    ("{distance} m", "{distance} m"),
+    ("{object}: not on the server any more (deleted there?)", "{object} : n'existe plus sur le serveur (supprimé là-bas ?)"),
+    ("{object}: changed on the server since your download (version {mine} → {theirs}): the upload will conflict", "{object} : modifié sur le serveur depuis votre téléchargement (version {mine} → {theirs}) : l'envoi sera en conflit"),
+    ("deletes {object} ({tags})", "supprime {object} ({tags})"),
+    ("{object}: removes the tags {keys}", "{object} : retire les tags {keys}"),
+    ("{object}: goes from {before} to {after} nodes", "{object} : passe de {before} à {after} nœuds"),
+    ("{count} nodes moved more than {limit} m from where they are on the server: {largest}", "{count} nœuds déplacés de plus de {limit} m par rapport au serveur : {largest}"),
+    ("1 node moved more than {limit} m from where it is on the server: {largest}", "1 nœud déplacé de plus de {limit} m par rapport au serveur : {largest}"),
 ];

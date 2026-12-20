@@ -24,6 +24,10 @@ pub struct Layer {
     pub saved: u64,
     pub autosaved: u64,
     pub visible: bool,
+    /// Names of the imagery shown while this layer was edited since its last upload (the changeset's source).
+    pub imagery_used: Vec<String>,
+    /// `dataset.version` when `imagery_used` was last updated.
+    pub imagery_checked_version: u64,
 }
 
 impl Layer {
@@ -376,6 +380,7 @@ impl App {
                 app.panels.restore(storage);
                 app.splash_at_start = storage.get_string("splash").as_deref() != Some("off");
                 app.recent_files = crate::splash::recent_files_from_string(&storage.get_string("recent_files").unwrap_or_default());
+                app.net.auto_source = storage.get_string("auto_source").as_deref() != Some("off");
                 if storage.get_string("remote_control").as_deref() == Some("on") && app.script.is_none() {
                     app.set_remote_control(&cc.egui_ctx, true);
                 }
@@ -434,7 +439,7 @@ impl App {
         if dataset.missing_refs > 0 {
             self.error(tr!("{layer}: {count} nodes missing from the file were skipped: this layer cannot be uploaded", layer = name, count = dataset.missing_refs));
         }
-        self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true });
+        self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true, imagery_used: Vec::new(), imagery_checked_version: version });
         self.active = Some(self.layers.len() - 1);
         if is_first_layer {
             self.zoom_data();
@@ -1746,6 +1751,7 @@ impl eframe::App for App {
         self.relation_editor_ui(&ctx);
         self.preferences_ui(&ctx);
         self.track_selection();
+        self.track_imagery_used();
         self.imagery.end_frame();
         self.screenshot(&ctx);
     }
@@ -1764,6 +1770,7 @@ impl eframe::App for App {
         storage.set_string("theme", if crate::style::theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());
         storage.set_string("language", self.language_at_next_start.code().into());
         storage.set_string("splash", if self.splash_at_start { "on" } else { "off" }.into());
+        storage.set_string("auto_source", if self.net.auto_source { "on" } else { "off" }.into());
         storage.set_string("remote_control", if self.remote_control_enabled { "on" } else { "off" }.into());
         storage.set_string("recent_files", crate::splash::recent_files_to_string(&self.recent_files));
     }

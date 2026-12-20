@@ -7,6 +7,7 @@ mod formats;
 mod xml;
 pub mod ops;
 pub mod tools;
+pub mod review;
 pub mod search;
 pub mod validate;
 mod sync;
