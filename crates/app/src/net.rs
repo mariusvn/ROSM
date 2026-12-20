@@ -293,7 +293,7 @@ impl App {
             Err(e) => return self.error(tr!("Upload: {error}", error = format!("{e:#}"))),
         };
         let layer_uid = layer.uid.clone();
-        let mut changeset_tags = vec![("comment".to_string(), form.comment.trim().to_string()), ("created_by".to_string(), concat!("rosm ", env!("CARGO_PKG_VERSION")).to_string())];
+        let mut changeset_tags = vec![("comment".to_string(), form.comment.trim().to_string()), ("created_by".to_string(), format!("rosm {}", api::VERSION))];
         if !form.source.trim().is_empty() {
             changeset_tags.push(("source".into(), form.source.trim().into()));
         }

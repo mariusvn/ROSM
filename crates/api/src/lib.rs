@@ -55,10 +55,13 @@ impl Server {
     }
 }
 
+/// rosm's version, from the `VERSION` file at the root of the repository (bumped at each release).
+pub const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .user_agent(concat!("rosm/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("rosm/{VERSION}"))
         .timeout_global(Some(Duration::from_secs(180)))
         .build()
         .into()

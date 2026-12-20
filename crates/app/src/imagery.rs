@@ -218,7 +218,7 @@ impl Imagery {
             std::thread::spawn(move || {
                 let agent: ureq::Agent = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(20)))
-                    .user_agent(concat!("rosm/", env!("CARGO_PKG_VERSION"), " (OpenStreetMap editor)"))
+                    .user_agent(format!("rosm/{} (OpenStreetMap editor)", api::VERSION))
                     .http_status_as_error(false)
                     .build()
                     .into();
