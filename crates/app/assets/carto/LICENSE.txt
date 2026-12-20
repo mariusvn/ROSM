@@ -1,0 +1,2 @@
+Symbols from openstreetmap-carto (https://github.com/openstreetmap-carto/openstreetmap-carto/tree/master/symbols),
+released under the CC0 Public Domain Dedication 1.0. Recoloured white by tools/import_carto_symbols.py.

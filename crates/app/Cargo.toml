@@ -1,0 +1,27 @@
+[package]
+name = "rosm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+osm = { path = "../osm" }
+api = { path = "../api" }
+ureq = "3"
+webbrowser = "1"
+presets = { path = "../presets" }
+eframe = { version = "0.34", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence"] }
+egui-wgpu = "0.34"
+bytemuck = { version = "1", features = ["derive"] }
+b3d = { path = "../b3d" }
+rayon = "1"
+anyhow = "1"
+rfd = "0.16"
+arboard = "3"
+dirs = "6"
+log = "0.4"
+env_logger = "0.11"
+egui = "0.34"
+egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
+ahash = "0.8"
+earcut = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

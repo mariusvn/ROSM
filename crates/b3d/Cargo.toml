@@ -1,0 +1,8 @@
+[package]
+name = "b3d"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+osm = { path = "../osm" }
+ahash = "0.8"
