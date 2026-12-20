@@ -319,7 +319,7 @@ impl App {
     /// Outline of the building being drawn, following the pointer.
     pub fn building_preview(&self, painter: &egui::Painter, hover: Option<Pos2>) {
         let (Some(h), false) = (hover, self.map.building.is_empty()) else { return };
-        let s = Stroke::new(1.5, crate::style::SEL);
+        let s = Stroke::new(1.5_f32, crate::style::SEL);
         let m = self.view.to_merc(h);
         let pts: Vec<Pos2> = match self.map.building[..] {
             [a] => vec![self.view.to_screen(a), h],

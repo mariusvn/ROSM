@@ -2,9 +2,6 @@
 resolver = "3"
 members = ["crates/osm", "crates/presets", "crates/app", "crates/api", "crates/b3d"]
 
-[workspace.package]
-edition = "2024"
-
 [profile.dev]
 opt-level = 1
 

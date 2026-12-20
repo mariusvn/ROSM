@@ -148,7 +148,7 @@ fn search_window(ctx: &egui::Context, id: &str, query: &mut String, hint: &str, 
             });
         });
         let r = ui.min_rect();
-        ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, crate::dialog::BOX_LINE));
+        ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0_f32, crate::dialog::BOX_LINE));
         egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 4)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(12.0 * 24.0).show(ui, list);
         });
@@ -1064,7 +1064,7 @@ impl App {
                 ui.add_space(6.0);
                 let x = ui.cursor().left();
                 let y = ui.max_rect().center().y;
-                ui.painter().vline(x, (y - 14.0)..=(y + 14.0), egui::Stroke::new(1.0, crate::theme::GROUP_SEP));
+                ui.painter().vline(x, (y - 14.0)..=(y + 14.0), egui::Stroke::new(1.0_f32, crate::theme::GROUP_SEP));
                 ui.add_space(7.0);
             };
             for (src, a) in [(icon!("open"), Open), (icon!("save"), Save), (icon!("download"), Download), (icon!("upload"), Upload)] {
@@ -1125,7 +1125,7 @@ impl App {
             let r = egui::Rect::from_x_y_ranges(x..=x + w, y);
             ui.painter().with_clip_rect(r.shrink2(egui::vec2(10.0, 0.0))).text(r.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, text, font.clone(), color);
             if line {
-                ui.painter().vline(r.right() - 0.5, y.clone(), egui::Stroke::new(1.0, t::BORDER));
+                ui.painter().vline(r.right() - 0.5, y.clone(), egui::Stroke::new(1.0_f32, t::BORDER));
             }
             x += w;
         };

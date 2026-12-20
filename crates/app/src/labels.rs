@@ -171,7 +171,7 @@ fn arrows(painter: &Painter, pts: &[Pos2], dir: i8) {
     if crate::style::theme() == crate::style::Theme::Carto {
         return carto_arrows(painter, pts, dir);
     }
-    let stroke = Stroke::new(1.4, pal().arrow);
+    let stroke = Stroke::new(1.4_f32, pal().arrow);
     let mut until_next = 45.0f32;
     for s in pts.windows(2) {
         let (a, b) = (s[0], s[1]);
@@ -211,7 +211,7 @@ fn carto_arrows(painter: &Painter, pts: &[Pos2], dir: i8) {
             let c = a + (b - a) * (d / len);
             if painter.clip_rect().contains(c) {
                 let tip = c + u * 5.0;
-                painter.line_segment([c - u * 5.0, tip - u * 2.0], Stroke::new(1.0, col));
+                painter.line_segment([c - u * 5.0, tip - u * 2.0], Stroke::new(1.0_f32, col));
                 painter.add(Shape::convex_polygon(vec![tip, tip - u * 4.0 + n * 2.0, tip - u * 4.0 - n * 2.0], col, Stroke::NONE));
             }
             d += 180.0;

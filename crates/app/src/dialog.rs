@@ -52,7 +52,7 @@ impl<'a> Head<'a> {
 pub fn frame() -> Frame {
     Frame::new()
         .fill(BG)
-        .stroke(Stroke::new(1.0, OUTLINE))
+        .stroke(Stroke::new(1.0_f32, OUTLINE))
         .corner_radius(4)
         .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(140) })
 }
@@ -87,7 +87,7 @@ fn header(ui: &mut Ui, head: &Head) -> bool {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, HEAD);
-    p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, HEAD_LINE));
+    p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, HEAD_LINE));
     let mut x = rect.left() + 12.0;
     if let Some((src, color)) = &head.icon {
         icons::paint(ui, src.clone(), egui::pos2(x + 8.0, rect.center().y), 16.0, *color);
@@ -125,7 +125,7 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
         });
     let rect = r.response.rect;
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(0x2b2e34)));
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, c(0x2b2e34)));
     r.inner
 }
 
@@ -158,8 +158,8 @@ pub fn button_key(ui: &mut Ui, text: &str, key: Option<&str>, kind: Kind, enable
         for (s, (bg, line)) in [(&mut w.inactive, rest), (&mut w.hovered, hover), (&mut w.active, down)] {
             s.weak_bg_fill = bg;
             s.bg_fill = bg;
-            s.bg_stroke = Stroke::new(1.0, line);
-            s.fg_stroke = Stroke::new(1.0, fg);
+            s.bg_stroke = Stroke::new(1.0_f32, line);
+            s.fg_stroke = Stroke::new(1.0_f32, fg);
             s.corner_radius = CornerRadius::same(3);
         }
         ui.spacing_mut().button_padding = egui::vec2(12.0, 2.0);
@@ -192,7 +192,7 @@ pub fn label_note(ui: &mut Ui, text: &str, note: &str) {
 /// A bordered list (unsaved layers, autosave files); `add` draws `row`s.
 pub fn list_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
-        .stroke(Stroke::new(1.0, BOX_LINE))
+        .stroke(Stroke::new(1.0_f32, BOX_LINE))
         .corner_radius(2)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -206,7 +206,7 @@ pub fn list_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn row(ui: &mut Ui, first: bool, icon: Option<ImageSource<'static>>, text: &str, mono: bool, note: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
     if !first {
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(0x2b2e34)));
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, c(0x2b2e34)));
     }
     let mut x = rect.left() + 8.0;
     if let Some(src) = icon {
@@ -223,7 +223,7 @@ pub fn row(ui: &mut Ui, first: bool, icon: Option<ImageSource<'static>>, text: &
 pub fn alert<R>(ui: &mut Ui, error: bool, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let (line, fill, fg, src) = if error { (c(0x6a3433), c(0x2a1b1c), c(0xf08a84), icons::icon!("error")) } else { (c(0x5a4a2a), c(0x262118), t::WARN, icons::icon!("warning")) };
     Frame::new()
-        .stroke(Stroke::new(1.0, line))
+        .stroke(Stroke::new(1.0_f32, line))
         .fill(fill)
         .corner_radius(2)
         .inner_margin(Margin::symmetric(10, 8))
@@ -252,7 +252,7 @@ pub fn error_line(ui: &mut Ui, text: &str) {
 
 /// Red outline on a field whose value is refused.
 pub fn mark_invalid(ui: &Ui, r: &Response) {
-    ui.painter().rect_stroke(r.rect, 2.0, Stroke::new(1.0, c(0xc0504d)), StrokeKind::Inside);
+    ui.painter().rect_stroke(r.rect, 2.0, Stroke::new(1.0_f32, c(0xc0504d)), StrokeKind::Inside);
 }
 
 pub struct Cell {
@@ -280,7 +280,7 @@ pub fn table<const N: usize>(ui: &mut Ui, cols: &[f32; N], head: Option<&[String
     let skip = usize::from(head.is_some());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h * (rows.len() + skip) as f32), Sense::hover());
     let p = ui.painter();
-    let line = Stroke::new(1.0, c(0x2b2e34));
+    let line = Stroke::new(1.0_f32, c(0x2b2e34));
     let xs: Vec<f32> = cols.iter().scan(rect.left(), |x, f| {
         let at = *x;
         *x += f * w;
@@ -293,7 +293,7 @@ pub fn table<const N: usize>(ui: &mut Ui, cols: &[f32; N], head: Option<&[String
         for (i, text) in head.iter().enumerate() {
             p.text(egui::pos2(xs[i] + 8.0, head_rect.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), t::WEAK);
         }
-        p.hline(rect.x_range(), head_rect.bottom() - 0.5, Stroke::new(1.0, t::TABLE_HEAD_LINE));
+        p.hline(rect.x_range(), head_rect.bottom() - 0.5, Stroke::new(1.0_f32, t::TABLE_HEAD_LINE));
     }
     for (r, cells) in rows.iter().enumerate() {
         let top = rect.top() + h * (r + skip) as f32;
@@ -320,7 +320,7 @@ pub fn table<const N: usize>(ui: &mut Ui, cols: &[f32; N], head: Option<&[String
     for &x in &xs[1..] {
         p.vline(x, rect.y_range(), line);
     }
-    p.rect_stroke(rect, 2.0, Stroke::new(1.0, BOX_LINE), StrokeKind::Inside);
+    p.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, BOX_LINE), StrokeKind::Inside);
 }
 
 /// Two-way segmented switch ("Carte | Coordonnées"); returns true when `second` changed.
@@ -337,7 +337,7 @@ pub fn seg(ui: &mut Ui, second: &mut bool, labels: [&str; 2]) -> bool {
         let bg = if on { t::SEL_BG } else if resp.hovered() { t::HOVER } else { c(0x1a1c20) };
         ui.painter().rect_filled(r, 0.0, bg);
         if i > 0 {
-            ui.painter().vline(x, rect.y_range(), Stroke::new(1.0, c(0x34383f)));
+            ui.painter().vline(x, rect.y_range(), Stroke::new(1.0_f32, c(0x34383f)));
         }
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *l, font.clone(), if on { t::SEL_TEXT } else { c(0xaeb3ba) });
         if resp.clicked() && !on {
@@ -346,6 +346,6 @@ pub fn seg(ui: &mut Ui, second: &mut bool, labels: [&str; 2]) -> bool {
         }
         x += widths[i];
     }
-    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, c(0x34383f)), StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0_f32, c(0x34383f)), StrokeKind::Inside);
     changed
 }

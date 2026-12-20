@@ -508,12 +508,12 @@ fn geometry(d: &DataSet, p: osm::Prim) -> String {
 fn change_counts(ui: &mut egui::Ui, cells: &[(usize, &str, Color32); 3]) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), egui::Sense::hover());
     let p = ui.painter();
-    p.rect(rect, 2.0, Color32::from_rgb(0x19, 0x1b, 0x1f), egui::Stroke::new(1.0, crate::dialog::BOX_LINE), egui::StrokeKind::Inside);
+    p.rect(rect, 2.0, Color32::from_rgb(0x19, 0x1b, 0x1f), egui::Stroke::new(1.0_f32, crate::dialog::BOX_LINE), egui::StrokeKind::Inside);
     let w = rect.width() / 3.0;
     for (i, &(n, label, color)) in cells.iter().enumerate() {
         let x = rect.left() + w * i as f32;
         if i > 0 {
-            p.vline(x, rect.y_range(), egui::Stroke::new(1.0, crate::dialog::BOX_LINE));
+            p.vline(x, rect.y_range(), egui::Stroke::new(1.0_f32, crate::dialog::BOX_LINE));
         }
         let fg = if n == 0 { Color32::from_rgb(0x6f, 0x75, 0x7e) } else { crate::theme::TEXT };
         p.text(egui::pos2(x + 10.0, rect.top() + 7.0), egui::Align2::LEFT_TOP, n.to_string(), crate::theme::semibold(13.0), fg);

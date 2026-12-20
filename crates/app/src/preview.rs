@@ -15,7 +15,7 @@ pub fn paint(painter: &Painter, rect: Rect, it: &Item) {
         // the map's fill is see-through; the swatch needs to read on its own (raw bytes: Color32 is premultiplied)
         let [r, g, b, a] = area.fill.unwrap().to_le_bytes();
         let fill = Color32::from_rgba_unmultiplied(r, g, b, a.max(210));
-        painter.add(Shape::convex_polygon(pts, fill, Stroke::new(1.2, rgba_color(area.color))));
+        painter.add(Shape::convex_polygon(pts, fill, Stroke::new(1.2_f32, rgba_color(area.color))));
         return;
     }
     if has(Type::Way) && !tags.is_empty() {

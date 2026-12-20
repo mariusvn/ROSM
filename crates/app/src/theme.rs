@@ -87,7 +87,7 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = FIELD;
     v.faint_bg_color = c(0x1f2226);
     v.code_bg_color = HOVER;
-    v.window_stroke = Stroke::new(1.0, HOVER_BORDER);
+    v.window_stroke = Stroke::new(1.0_f32, HOVER_BORDER);
     v.window_shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) };
     v.popup_shadow = Shadow { offset: [0, 3], blur: 8, spread: 0, color: Color32::from_black_alpha(100) };
     v.window_corner_radius = CornerRadius::same(3);
@@ -96,14 +96,14 @@ pub fn apply(ctx: &egui::Context) {
     v.error_fg_color = ERROR;
     v.warn_fg_color = WARN;
     v.selection.bg_fill = SEL_BG;
-    v.selection.stroke = Stroke::new(1.0, LINK);
-    v.text_cursor.stroke = Stroke::new(1.5, FOCUS);
+    v.selection.stroke = Stroke::new(1.0_f32, LINK);
+    v.text_cursor.stroke = Stroke::new(1.5_f32, FOCUS);
     let r = CornerRadius::same(2);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = PANEL;
     w.noninteractive.weak_bg_fill = PANEL;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.noninteractive.corner_radius = r;
     for (s, bg, stroke) in [
         (&mut w.inactive, c(0x25282d), c(0x363a41)),
@@ -114,13 +114,13 @@ pub fn apply(ctx: &egui::Context) {
         s.bg_fill = bg;
         s.weak_bg_fill = bg;
         s.corner_radius = r;
-        s.bg_stroke = Stroke::new(1.0, stroke);
+        s.bg_stroke = Stroke::new(1.0_f32, stroke);
         s.expansion = 0.0;
     }
-    w.inactive.fg_stroke = Stroke::new(1.0, MENU_TEXT);
-    w.hovered.fg_stroke = Stroke::new(1.0, c(0xdfe3e8));
-    w.active.fg_stroke = Stroke::new(1.0, c(0xdfe3e8));
-    w.open.fg_stroke = Stroke::new(1.0, c(0xdfe3e8));
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, MENU_TEXT);
+    w.hovered.fg_stroke = Stroke::new(1.0_f32, c(0xdfe3e8));
+    w.active.fg_stroke = Stroke::new(1.0_f32, c(0xdfe3e8));
+    w.open.fg_stroke = Stroke::new(1.0_f32, c(0xdfe3e8));
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
         s.text_styles = [

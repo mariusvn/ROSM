@@ -517,7 +517,7 @@ fn scale_bar(painter: &egui::Painter, view: &View) {
     let w = (nice / view.metres_per_point()) as f32;
     let o = view.rect.left_top() + egui::vec2(12.5, 10.0);
     let c = crate::theme::ICON;
-    let s = Stroke::new(1.0, c);
+    let s = Stroke::new(1.0_f32, c);
     painter.add(Shape::line(vec![o, o + egui::vec2(0.0, 7.5), o + egui::vec2(w, 7.5), o + egui::vec2(w, 0.0)], s));
     painter.line_segment([o + egui::vec2(w / 2.0, 3.0), o + egui::vec2(w / 2.0, 7.5)], s);
     let label = if nice >= 1000.0 { format!("{} km", nice / 1000.0) } else { format!("{nice} m") };
@@ -529,7 +529,7 @@ fn attribution(painter: &egui::Painter, rect: Rect, text: String) {
     let font = egui::FontId::proportional(11.0);
     let g = painter.layout_no_wrap(text, font, crate::theme::WEAK);
     let b = Rect::from_min_size(rect.right_bottom() - egui::vec2(10.0 + g.size().x + 16.0, 10.0 + g.size().y + 6.0), g.size() + egui::vec2(16.0, 6.0));
-    painter.rect(b, 3.0, crate::theme::BAR, Stroke::new(1.0, crate::theme::GROUP_SEP), egui::StrokeKind::Inside);
+    painter.rect(b, 3.0, crate::theme::BAR, Stroke::new(1.0_f32, crate::theme::GROUP_SEP), egui::StrokeKind::Inside);
     painter.galley(b.min + egui::vec2(8.0, 3.0), g, crate::theme::WEAK);
 }
 
@@ -545,10 +545,10 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     if let Some(h) = app.map.hover.filter(|h| !l.sel.contains(h)) {
         match h {
             Prim::Way(w) => {
-                painter.add(Shape::line(way_points(ds, view, w), Stroke::new(1.0, HOVER)));
+                painter.add(Shape::line(way_points(ds, view, w), Stroke::new(1.0_f32, HOVER)));
             }
             Prim::Node(n) => {
-                painter.rect_stroke(Rect::from_center_size(view.to_screen(ds.nodes[n as usize].pos), egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.0, HOVER), egui::StrokeKind::Middle);
+                painter.rect_stroke(Rect::from_center_size(view.to_screen(ds.nodes[n as usize].pos), egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.0_f32, HOVER), egui::StrokeKind::Middle);
             }
             Prim::Rel(_) => {}
         }
@@ -558,13 +558,13 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
         match p {
             Prim::Way(w) => {
                 let pts = way_points(ds, view, w);
-                painter.add(Shape::line(pts.clone(), Stroke::new(4.5, Color32::WHITE)));
-                painter.add(Shape::line(pts.clone(), Stroke::new(2.5, SEL)));
+                painter.add(Shape::line(pts.clone(), Stroke::new(4.5_f32, Color32::WHITE)));
+                painter.add(Shape::line(pts.clone(), Stroke::new(2.5_f32, SEL)));
                 sel_nodes.extend(&ds.ways[w as usize].nodes);
                 for s in pts.windows(2) {
                     if (s[1] - s[0]).length() >= 4.0 * NODE_R {
                         let c = s[0].lerp(s[1], 0.5);
-                        let st = Stroke::new(1.0, Color32::from_gray(230));
+                        let st = Stroke::new(1.0_f32, Color32::from_gray(230));
                         painter.line_segment([c - egui::vec2(3.0, 0.0), c + egui::vec2(3.0, 0.0)], st);
                         painter.line_segment([c - egui::vec2(0.0, 3.0), c + egui::vec2(0.0, 3.0)], st);
                     }
@@ -585,14 +585,14 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
         Drag::Rubber { start } | Drag::ZoomBox { start } => {
             if let Some(h) = hover_pos {
                 let r = Rect::from_two_pos(*start, h);
-                painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Middle);
+                painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0_f32, Color32::WHITE), egui::StrokeKind::Middle);
             }
         }
         _ => {}
     }
     if let (Mode::Draw, Some(last), Some(h)) = (app.mode, app.map.draw_last, hover_pos) {
         let a = view.to_screen(ds.nodes[last as usize].pos);
-        painter.add(Shape::dashed_line(&[a, h], Stroke::new(1.5, Color32::from_rgb(255, 230, 120)), 6.0, 4.0));
+        painter.add(Shape::dashed_line(&[a, h], Stroke::new(1.5_f32, Color32::from_rgb(255, 230, 120)), 6.0, 4.0));
     }
     crate::building3d::hints(app, painter);
 }

@@ -155,7 +155,7 @@ fn map(ui: &mut egui::Ui, app: &mut App, d: &mut DownloadDialog) {
     let screen = |v: &View, b: [f64; 4]| Rect::from_two_pos(v.to_screen([b[0], b[1]]), v.to_screen([b[2], b[3]]));
     if let Some(l) = app.layer() {
         for b in &l.ds.bounds {
-            painter.rect(screen(&d.view, *b), 0.0, Color32::from_rgba_unmultiplied(90, 90, 90, 60), Stroke::new(1.0, t::WEAK), StrokeKind::Middle);
+            painter.rect(screen(&d.view, *b), 0.0, Color32::from_rgba_unmultiplied(90, 90, 90, 60), Stroke::new(1.0_f32, t::WEAK), StrokeKind::Middle);
         }
     }
     // navigation: secondary or middle drag pans, wheel zooms around the pointer
@@ -182,11 +182,11 @@ fn map(ui: &mut egui::Ui, app: &mut App, d: &mut DownloadDialog) {
     if let Some(b) = d.bbox {
         let fits = deg2(to_wgs(b)) <= api::MAX_AREA;
         let c = if fits { t::ACCENT } else { t::ERROR };
-        painter.rect(screen(&d.view, b), 0.0, c.gamma_multiply(0.18), Stroke::new(1.5, c), StrokeKind::Middle);
+        painter.rect(screen(&d.view, b), 0.0, c.gamma_multiply(0.18), Stroke::new(1.5_f32, c), StrokeKind::Middle);
     }
     // zoom buttons, top right, and the mouse help, bottom left
     let zb = Rect::from_min_size(rect.right_top() + Vec2::new(-32.0, 6.0), Vec2::new(26.0, 50.0));
-    painter.rect(zb, 3.0, crate::dialog::BG, Stroke::new(1.0, t::GROUP_SEP), StrokeKind::Inside);
+    painter.rect(zb, 3.0, crate::dialog::BG, Stroke::new(1.0_f32, t::GROUP_SEP), StrokeKind::Inside);
     for (i, (src, step)) in [(crate::icons::icon!("zoom-in"), 1), (crate::icons::icon!("zoom-out"), -1)].into_iter().enumerate() {
         let r = Rect::from_min_size(zb.min + Vec2::new(2.0, 2.0 + 24.0 * i as f32), Vec2::splat(22.0));
         if crate::icons::button_at(ui, r, ui.id().with(("dl_zoom", i)), src, if step > 0 { "Zoom avant" } else { "Zoom arrière" }, true, false).clicked() {
@@ -198,7 +198,7 @@ fn map(ui: &mut egui::Ui, app: &mut App, d: &mut DownloadDialog) {
     let hr = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -6.0 - g.size().y - 4.0), g.size() + Vec2::new(12.0, 4.0));
     painter.rect_filled(hr, 2.0, Color32::from_rgba_unmultiplied(19, 21, 24, 217));
     painter.galley(hr.min + Vec2::new(6.0, 2.0), g, t::STATUS_TEXT);
-    painter.rect_stroke(rect, 2.0, Stroke::new(1.0, crate::dialog::BOX_LINE), StrokeKind::Inside);
+    painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, crate::dialog::BOX_LINE), StrokeKind::Inside);
     painter.text(rect.right_bottom() - Vec2::new(6.0, 4.0), egui::Align2::RIGHT_BOTTOM, "© contributeurs OpenStreetMap", egui::FontId::proportional(10.0), t::WEAK);
     if resp.hovered() && d.drag_from.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
