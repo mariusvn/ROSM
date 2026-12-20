@@ -1,8 +1,10 @@
-# rosm
+# <img src="crates/app/assets/logo/rosm-128.png" alt="" width="40" align="top"> rosm
 
 A desktop OpenStreetMap editor written in Rust, modelled on [JOSM](https://josm.openstreetmap.de/).
 It keeps JOSM's layout and shortcuts, with GPU rendering and a built-in 3D view of buildings.
 It runs on Windows and macOS, in English or French.
+
+![rosm editing a city block, with the 3D view open](docs/screenshot.webp)
 
 It is a personal work tool: it keeps the core of JOSM and leaves out MapCSS, plugins and scripting.
 The project is young and nothing has been released as a stable version yet.
