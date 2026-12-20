@@ -14,7 +14,10 @@ jobs:
           git clone --no-checkout https://github.com/${{ github.repository }} .
           git checkout --detach ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@stable
+      # compiled dependencies, per OS and Cargo.lock; kept even when a test fails
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo test --workspace
       - run: cargo build --release -p rosm
       - uses: actions/upload-artifact@v4
