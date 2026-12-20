@@ -62,6 +62,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("key", "clé"),
     ("value", "valeur"),
     ("Tab: {suggestions}", "Tab : {suggestions}"),
+    ("Copied {tag}", "Copié : {tag}"),
     ("Not a member of any relation", "Membre d'aucune relation"),
     ("Memberships: select a single object", "Appartenances : sélectionnez un seul objet"),
     ("Member of {relation}", "Membre de {relation}"),

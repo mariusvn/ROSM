@@ -70,12 +70,23 @@ struct LoadedFile {
     result: Result<DataSet, String>,
 }
 
+/// key=value (or key<Tab>value) lines of clipboard text.
+fn clipboard_tags(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| line.split_once('=').or_else(|| line.split_once('\t')))
+        .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
+        .filter(|(key, _)| !key.is_empty() && !key.contains(' '))
+        .collect()
+}
+
 pub struct Clip {
     /// Position and tags of each copied node.
     nodes: Vec<([f64; 2], Vec<(String, String)>)>,
     /// Node indices into `nodes` and tags of each copied way.
     ways: Vec<(Vec<usize>, Vec<(String, String)>)>,
     center: [f64; 2],
+    /// The tag text put on the system clipboard with the objects: other text there means tags were copied since.
+    text: String,
 }
 
 /// Full-width list row: label, and a weak note aligned right.
@@ -646,6 +657,8 @@ impl App {
             return self.info(tr!("Nothing to copy"));
         }
         let index_in_clip = |node: u32| nodes.binary_search(&node).unwrap();
+        let mut tag_lines: Vec<String> = layer.selection.iter().flat_map(|&prim| dataset.tag_pairs(prim)).map(|(key, value)| format!("{key}={value}")).collect();
+        tag_lines.dedup();
         let clip = Clip {
             nodes: nodes.iter().map(|&node| (dataset.nodes[node as usize].pos, dataset.tag_pairs(Primitive::Node(node)))).collect(),
             ways: ways.iter().map(|&way| (dataset.ways[way as usize].nodes.iter().map(|&node| index_in_clip(node)).collect(), dataset.tag_pairs(Primitive::Way(way)))).collect(),
@@ -653,17 +666,22 @@ impl App {
                 let nodes_bbox = osm::bbox(nodes.iter().map(|&node| dataset.nodes[node as usize].pos)).unwrap();
                 [(nodes_bbox[0] + nodes_bbox[2]) / 2.0, (nodes_bbox[1] + nodes_bbox[3]) / 2.0]
             },
+            text: tag_lines.join("\n"),
         };
         // tags as text on the system clipboard, so they paste anywhere (and back with Ctrl+Shift+V)
-        let mut tag_lines: Vec<String> = layer.selection.iter().flat_map(|&prim| dataset.tag_pairs(prim)).map(|(key, value)| format!("{key}={value}")).collect();
-        tag_lines.dedup();
-        ctx.copy_text(tag_lines.join("\n"));
+        ctx.copy_text(clip.text.clone());
         let copied_count = layer.selection.len();
         self.clipboard = Some(clip);
         self.info(if copied_count == 1 { tr!("1 object copied").to_string() } else { tr!("{count} objects copied", count = copied_count) });
     }
 
-    fn paste(&mut self) {
+    fn paste(&mut self, ctx: &egui::Context) {
+        // like JOSM: tags copied since the objects (a row of the tag table, text from elsewhere) are pasted as tags
+        let system_text = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()).unwrap_or_default();
+        let has_selection = self.layer().is_some_and(|layer| !layer.selection.is_empty());
+        if has_selection && self.clipboard.as_ref().is_none_or(|clip| clip.text != system_text) && !clipboard_tags(&system_text).is_empty() {
+            return self.paste_tags(ctx);
+        }
         let Some(clip) = &self.clipboard else { return self.info(tr!("The clipboard is empty")) };
         let target = self.map.mouse.unwrap_or(self.view.center);
         let (dx, dy) = (target[0] - clip.center[0], target[1] - clip.center[1]);
@@ -693,12 +711,7 @@ impl App {
     fn paste_tags(&mut self, ctx: &egui::Context) {
         let _ = ctx;
         let text = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()).unwrap_or_default();
-        let tag_pairs: Vec<(String, String)> = text
-            .lines()
-            .filter_map(|line| line.split_once('=').or_else(|| line.split_once('\t')))
-            .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
-            .filter(|(key, _)| !key.is_empty() && !key.contains(' '))
-            .collect();
+        let tag_pairs = clipboard_tags(&text);
         if tag_pairs.is_empty() {
             return self.info(tr!("No key=value tags on the clipboard"));
         }
@@ -750,7 +763,7 @@ impl App {
                 }
             }
             Copy => self.copy(ctx),
-            Paste => self.paste(),
+            Paste => self.paste(ctx),
             PasteTags => self.paste_tags(ctx),
             Delete => self.op(tr!("Delete"), ops::delete),
             SelectAll => {

@@ -1041,13 +1041,23 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
 
     let (known_keys, known_values) = tags_state.vocabulary.as_ref().map(|vocabulary| (&vocabulary.1[..], Some(&vocabulary.2))).unwrap_or((&[], None));
     let tab_pressed = ui.input(|i| i.key_pressed(Key::Tab));
+    let copy_pressed = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Copy)));
     let mut suggestions: Vec<String> = Vec::new();
     let focus_request = &mut tags_state.focus_request;
+    let mut copied_tag: Option<String> = None;
     for (row_index, row) in tags_state.rows.iter_mut().enumerate() {
         let value_hint = if row.mixed { tr!("<different>") } else { "" };
         let (key_cell, value_cell) = tag_row(ui, Some(row_index), &mut row.key, &mut row.value, ("", value_hint), tags_state.selected_row == Some(row_index), focus_request);
         if key_cell.has_focus() || value_cell.has_focus() {
             tags_state.selected_row = Some(row_index);
+            // Ctrl+C on a row with no text selected copies the tag, which Ctrl+V then pastes onto another selection
+            let focused_cell = if key_cell.has_focus() { cell_id(Some(row_index), "k") } else { cell_id(Some(row_index), "v") };
+            let text_selected = egui::TextEdit::load_state(ui.ctx(), focused_cell).and_then(|state| state.cursor.char_range()).is_some_and(|range| !range.is_empty());
+            if copy_pressed && !text_selected && !row.mixed {
+                let tag = format!("{}={}", row.key.trim(), row.value.trim());
+                ui.ctx().copy_text(tag.clone());
+                copied_tag = Some(tag);
+            }
         }
         if key_cell.has_focus() {
             suggestions = completions(known_keys, &row.key);
@@ -1118,6 +1128,9 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
             let text = if role.is_empty() { tr!("Member of {relation}", relation = relation_label) } else { tr!("Member of {relation}, role \"{role}\"", relation = relation_label, role = role) };
             membership_line(ui, &text);
         }
+    }
+    if let Some(tag) = copied_tag {
+        app.info(tr!("Copied {tag}", tag = tag));
     }
     apply_changes(app, changes);
 }
