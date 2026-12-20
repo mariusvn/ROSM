@@ -50,6 +50,8 @@ cargo test --workspace
 - Keep the structure that exists: data model and edits in `osm`, server access in `api`, interface in `app`.
   Edits go through `osm::Edit` so that they can be undone and are uploaded correctly.
 - Do not add a dependency for a few lines of code.
+- When `Cargo.lock` changes, regenerate the dependency licences: `cargo about generate about.hbs -o THIRD-PARTY-LICENSES.txt`
+  (`cargo install cargo-about --locked --features cli`).
 - Run `cargo fmt` if you like, but do not reformat files you do not otherwise change.
 
 ## Pull requests

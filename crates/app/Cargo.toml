@@ -1,8 +1,9 @@
 [package]
 name = "rosm"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
+publish = false
 
 [dependencies]
 i18n = { path = "../i18n" }
@@ -30,6 +31,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # already built for eframe: reads its settings file (language) before it starts
 ron = "0.12"
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 # already built for winit: the native start-up window (splash_native.rs)
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
@@ -45,4 +49,6 @@ description = "Desktop OpenStreetMap editor"
 before-packaging-command = "cargo build --release -p rosm"
 out-dir = "../../target/packages"
 binaries = [{ path = "rosm", main = true }]
-icons = ["assets/logo/rosm-32.png", "assets/logo/rosm-128.png", "assets/logo/rosm-256.png", "assets/logo/rosm-512.png"]
+# shipped next to the program: the binaries embed GPL content, whose licence must come with them
+resources = ["../../LICENSE", "../../THIRD-PARTY-LICENSES.txt", "../../licenses/GPL-2.0.txt"]
+icons = ["assets/logo/rosm.ico", "assets/logo/rosm-32.png", "assets/logo/rosm-128.png", "assets/logo/rosm-256.png", "assets/logo/rosm-512.png"]
