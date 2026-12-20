@@ -1,3 +1,6 @@
+// Release builds are a Windows GUI program: no console window opens with them (debug builds keep theirs).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod carto_style;
 mod carto_symbols;
@@ -113,6 +116,11 @@ fn bench(path: &str, read_area: Option<[f64; 4]>) {
 pub static START_MAXIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn main() -> eframe::Result {
+    // started from a terminal: print there (--bench, errors); started from the Start menu: nothing to attach to
+    #[cfg(all(windows, not(debug_assertions)))]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
     env_logger::init();
     let args = match parse_args() {
         Ok(args) => args,
