@@ -3,6 +3,11 @@
 <!--
     Format description: https://josm.openstreetmap.de/wiki/TaggingPresets
 -->
+<!--
+    Licence notice added by rosm: this file is JOSM's defaultpresets.xml (https://josm.openstreetmap.de/),
+    © JOSM contributors, under the GNU GPL version 2 or later (see licenses/GPL-2.0.txt). It is not covered by
+    rosm's MIT licence. Apart from this comment it is unchanged.
+-->
 
     <!-- Item chunks -->
     <chunk id="surface">

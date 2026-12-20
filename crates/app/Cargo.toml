@@ -51,5 +51,5 @@ before-packaging-command = "cargo build --release -p rosm"
 out-dir = "../../target/packages"
 binaries = [{ path = "rosm", main = true }]
 # shipped next to the program: the binaries embed GPL content, whose licence must come with them
-resources = ["../../LICENSE", "../../THIRD-PARTY-LICENSES.txt", "../../licenses/GPL-2.0.txt"]
+resources = ["../../LICENSE", "../../NOTICE", "../../THIRD-PARTY-LICENSES.txt", "../../licenses/GPL-2.0.txt"]
 icons = ["assets/logo/rosm.ico", "assets/logo/rosm-32.png", "assets/logo/rosm-128.png", "assets/logo/rosm-256.png", "assets/logo/rosm-512.png"]

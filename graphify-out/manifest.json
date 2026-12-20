@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "crates/app/Cargo.toml": {
-    "mtime": 1797802310.3060837,
-    "seen": 1797802355.9906864,
-    "ast_hash": "8310d844e23bb7f46e0beb82bfb2b897",
+    "mtime": 1797802757.4375947,
+    "seen": 1797802776.6775277,
+    "ast_hash": "c81057e9adf874e29aa137ff5126ac26",
     "semantic_hash": ""
   },
   "crates/app/src/app.rs": {
@@ -390,9 +390,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797802129.2446134,
-    "seen": 1797802355.990754,
-    "ast_hash": "b6c05b085ece028173dc4e51f1b54590",
+    "mtime": 1797802757.4375947,
+    "seen": 1797802776.6775956,
+    "ast_hash": "b6b2094785a46c487c3d1e2d4a4b315c",
     "semantic_hash": ""
   },
   "crates/app/src/splash.rs": {
@@ -468,8 +468,8 @@
     "semantic_hash": ""
   },
   "THIRD-PARTY-LICENSES.txt": {
-    "mtime": 1797802303.6557212,
-    "seen": 1797802355.9907548,
+    "mtime": 1797802563.3923888,
+    "seen": 1797802776.6775966,
     "ast_hash": "61f48b152b010bfd31b9ae9086eae9bd",
     "semantic_hash": ""
   },
