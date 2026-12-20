@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/app.rs": {
-    "mtime": 1797808603.3993201,
-    "seen": 1797808664.37086,
-    "ast_hash": "facd5854e2e1a9e8b2ef257ff0ace728",
+    "mtime": 1797808781.8551545,
+    "seen": 1797809001.1555507,
+    "ast_hash": "a90d2c1c93c6b2846ea4eb48e32ad9aa",
     "semantic_hash": ""
   },
   "crates/app/src/building3d.rs": {

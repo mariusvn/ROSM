@@ -1712,6 +1712,17 @@ impl eframe::App for App {
             if let Some(action) = self.keymap.pressed(&ctx) {
                 self.pending.push(action);
             }
+            // egui-winit turns Ctrl+C and Ctrl+V (Shift+Ctrl+V too) into Copy and Paste events, never key presses
+            let clipboard_action = ctx.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Copy => Some(Action::Copy),
+                    egui::Event::Paste(_) => Some(if input.modifiers.shift { Action::PasteTags } else { Action::Paste }),
+                    _ => None,
+                })
+            });
+            if let Some(action) = clipboard_action {
+                self.pending.push(action);
+            }
             if matches!(self.mode, Mode::Draw | Mode::BuildingPart) && ctx.input(|input| input.key_pressed(Key::Enter)) {
                 self.map.finish_draw();
             }
