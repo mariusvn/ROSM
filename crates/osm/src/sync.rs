@@ -61,7 +61,7 @@ fn kind_label(kind: Kind) -> &'static str {
     match kind {
         Kind::Node => tr!("node"),
         Kind::Way => tr!("way"),
-        Kind::Rel => tr!("relation"),
+        Kind::Relation => tr!("relation"),
     }
 }
 
@@ -94,7 +94,7 @@ impl DataSet {
                     self.push_node(Node { meta: Meta { deleted: true, ..meta.clone() }, pos: server_node.pos, tags: Tags::default() })
                 }
             };
-            self.write_downloaded_state(Prim::Node(index), State::Node(Node { meta, pos: server_node.pos, tags }), rebuild_index_after);
+            self.write_downloaded_state(Primitive::Node(index), State::Node(Node { meta, pos: server_node.pos, tags }), rebuild_index_after);
         }
         for server_way in other.ways.iter().filter(|way| !way.meta.deleted) {
             let tags = import_tags(&mut self.strings, &server_way.tags);
@@ -118,9 +118,9 @@ impl DataSet {
                     self.push_way(Way { meta: Meta { deleted: true, ..meta.clone() }, nodes: Vec::new(), tags: Tags::default() })
                 }
             };
-            self.write_downloaded_state(Prim::Way(index), State::Way(Way { meta, nodes, tags }), rebuild_index_after);
+            self.write_downloaded_state(Primitive::Way(index), State::Way(Way { meta, nodes, tags }), rebuild_index_after);
         }
-        for server_rel in other.rels.iter().filter(|rel| !rel.meta.deleted) {
+        for server_rel in other.relations.iter().filter(|rel| !rel.meta.deleted) {
             let tags = import_tags(&mut self.strings, &server_rel.tags);
             let members: Vec<Member> = server_rel
                 .members
@@ -129,14 +129,14 @@ impl DataSet {
                 .collect();
             let meta = Meta { modified: false, deleted: false, ..server_rel.meta.clone() };
             match self.rel_ids.get(&server_rel.meta.id).copied() {
-                Some(i) if self.rels[i as usize].meta.modified && !is_forced(Kind::Rel, server_rel.meta.id) => report.kept_mine += 1,
+                Some(i) if self.relations[i as usize].meta.modified && !is_forced(Kind::Relation, server_rel.meta.id) => report.kept_mine += 1,
                 Some(i) => {
-                    self.write_downloaded_state(Prim::Rel(i), State::Rel(Relation { meta, members, tags }), rebuild_index_after);
+                    self.write_downloaded_state(Primitive::Relation(i), State::Relation(Relation { meta, members, tags }), rebuild_index_after);
                     report.updated += 1;
                 }
                 None => {
-                    let i = self.push_rel(Relation { meta, members, tags });
-                    self.dirty.insert(Prim::Rel(i));
+                    let i = self.push_relation(Relation { meta, members, tags });
+                    self.dirty.insert(Primitive::Relation(i));
                     report.added += 1;
                 }
             }
@@ -153,24 +153,24 @@ impl DataSet {
 
     /// Writes a downloaded state: through `write_state` (index, way count per node and dirty set kept in
     /// step), or as is when `build_index` follows.
-    fn write_downloaded_state(&mut self, prim: Prim, state: State, rebuild_index_after: bool) {
+    fn write_downloaded_state(&mut self, prim: Primitive, state: State, rebuild_index_after: bool) {
         if !rebuild_index_after {
             return self.write_state(prim, state);
         }
         match (prim, state) {
-            (Prim::Node(i), State::Node(node)) => self.nodes[i as usize] = node,
-            (Prim::Way(i), State::Way(way)) => self.ways[i as usize] = way,
-            (Prim::Rel(i), State::Rel(rel)) => self.rels[i as usize] = rel,
+            (Primitive::Node(i), State::Node(node)) => self.nodes[i as usize] = node,
+            (Primitive::Way(i), State::Way(way)) => self.ways[i as usize] = way,
+            (Primitive::Relation(i), State::Relation(rel)) => self.relations[i as usize] = rel,
             _ => unreachable!("state kind does not match primitive"),
         }
     }
 
     /// Conflict resolved as "mine": our content, the server's version number (not undoable, like a download).
-    pub fn set_version(&mut self, prim: Prim, version: u32) {
+    pub fn set_version(&mut self, prim: Primitive, version: u32) {
         match prim {
-            Prim::Node(i) => self.nodes[i as usize].meta.version = version,
-            Prim::Way(i) => self.ways[i as usize].meta.version = version,
-            Prim::Rel(i) => self.rels[i as usize].meta.version = version,
+            Primitive::Node(i) => self.nodes[i as usize].meta.version = version,
+            Primitive::Way(i) => self.ways[i as usize].meta.version = version,
+            Primitive::Relation(i) => self.relations[i as usize].meta.version = version,
         }
         self.version += 1;
     }
@@ -209,7 +209,7 @@ impl DataSet {
             }
             check_tags(&mut problems, &object, &way.tags);
         }
-        for rel in self.rels.iter().filter(|rel| will_be_sent(&rel.meta)) {
+        for rel in self.relations.iter().filter(|rel| will_be_sent(&rel.meta)) {
             let object = tr!("relation {id}", id = rel.meta.id);
             for member in &rel.members {
                 if self.by_id(member.kind, member.id).is_some_and(|prim| self.meta(prim).deleted) {
@@ -241,7 +241,7 @@ impl DataSet {
         };
         self.nodes.iter().for_each(|node| add_line(Kind::Node, &node.meta));
         self.ways.iter().for_each(|way| add_line(Kind::Way, &way.meta));
-        self.rels.iter().for_each(|rel| add_line(Kind::Rel, &rel.meta));
+        self.relations.iter().for_each(|rel| add_line(Kind::Relation, &rel.meta));
         lines
     }
 
@@ -253,7 +253,7 @@ impl DataSet {
             .iter()
             .map(|node| &node.meta)
             .chain(self.ways.iter().map(|way| &way.meta))
-            .chain(self.rels.iter().map(|rel| &rel.meta));
+            .chain(self.relations.iter().map(|rel| &rel.meta));
         for meta in metas {
             match upload_action(meta) {
                 Some(UploadAction::Create) => counts.create += 1,
@@ -282,7 +282,7 @@ impl DataSet {
         };
         let write_node = |xml: &mut String, node: &Node| {
             write_open_tag(xml, "node", &node.meta);
-            let (lat, lon) = to_latlon(node.pos);
+            let (lat, lon) = mercator_to_latlon(node.pos);
             let _ = write!(xml, " lat='{lat:.7}' lon='{lon:.7}'");
             if node.tags.is_empty() {
                 xml.push_str(" />\n");
@@ -313,7 +313,7 @@ impl DataSet {
         };
         let has_action = |meta: &Meta, wanted: &UploadAction| upload_action(meta).as_ref() == Some(wanted);
         // newest relations have the most negative ids: create the older ones first, they may be members
-        let mut created_rels: Vec<&Relation> = self.rels.iter().filter(|rel| has_action(&rel.meta, &UploadAction::Create)).collect();
+        let mut created_rels: Vec<&Relation> = self.relations.iter().filter(|rel| has_action(&rel.meta, &UploadAction::Create)).collect();
         created_rels.sort_by_key(|rel| std::cmp::Reverse(rel.meta.id));
         for (section, wanted) in [("create", UploadAction::Create), ("modify", UploadAction::Modify)] {
             let _ = writeln!(xml, " <{section}>");
@@ -321,13 +321,13 @@ impl DataSet {
             self.ways.iter().filter(|way| has_action(&way.meta, &wanted)).for_each(|way| write_way(&mut xml, way));
             match wanted {
                 UploadAction::Create => created_rels.iter().for_each(|rel| write_rel(&mut xml, rel)),
-                _ => self.rels.iter().filter(|rel| has_action(&rel.meta, &wanted)).for_each(|rel| write_rel(&mut xml, rel)),
+                _ => self.relations.iter().filter(|rel| has_action(&rel.meta, &wanted)).for_each(|rel| write_rel(&mut xml, rel)),
             }
             let _ = writeln!(xml, " </{section}>");
         }
         // deletions without body, as JOSM writes them: id, version and changeset are all the API needs
         xml.push_str(" <delete>\n");
-        for rel in self.rels.iter().filter(|rel| has_action(&rel.meta, &UploadAction::Delete)) {
+        for rel in self.relations.iter().filter(|rel| has_action(&rel.meta, &UploadAction::Delete)) {
             write_open_tag(&mut xml, "relation", &rel.meta);
             xml.push_str(" />\n");
         }
@@ -337,7 +337,7 @@ impl DataSet {
         }
         for node in self.nodes.iter().filter(|node| has_action(&node.meta, &UploadAction::Delete)) {
             write_open_tag(&mut xml, "node", &node.meta);
-            let (lat, lon) = to_latlon(node.pos);
+            let (lat, lon) = mercator_to_latlon(node.pos);
             let _ = writeln!(xml, " lat='{lat:.7}' lon='{lon:.7}' />");
         }
         xml.push_str(" </delete>\n</osmChange>\n");
@@ -367,9 +367,9 @@ impl DataSet {
                 .by_id(entry.kind, entry.old_id)
                 .ok_or_else(|| tr!("server answer: unknown {kind} {id}", kind = kind_label(entry.kind), id = entry.old_id))?;
             let meta = match prim {
-                Prim::Node(i) => &mut self.nodes[i as usize].meta,
-                Prim::Way(i) => &mut self.ways[i as usize].meta,
-                Prim::Rel(i) => &mut self.rels[i as usize].meta,
+                Primitive::Node(i) => &mut self.nodes[i as usize].meta,
+                Primitive::Way(i) => &mut self.ways[i as usize].meta,
+                Primitive::Relation(i) => &mut self.relations[i as usize].meta,
             };
             meta.modified = false;
             if let Some((new_id, new_version)) = entry.new {
@@ -377,9 +377,9 @@ impl DataSet {
                 if new_id != entry.old_id {
                     meta.id = new_id;
                     let (index_by_id, i) = match prim {
-                        Prim::Node(i) => (&mut self.node_ids, i),
-                        Prim::Way(i) => (&mut self.way_ids, i),
-                        Prim::Rel(i) => (&mut self.rel_ids, i),
+                        Primitive::Node(i) => (&mut self.node_ids, i),
+                        Primitive::Way(i) => (&mut self.way_ids, i),
+                        Primitive::Relation(i) => (&mut self.rel_ids, i),
                     };
                     index_by_id.remove(&entry.old_id);
                     index_by_id.insert(new_id, i);
@@ -388,7 +388,7 @@ impl DataSet {
             }
         }
         if !new_id_by_old.is_empty() {
-            for rel in &mut self.rels {
+            for rel in &mut self.relations {
                 for member in &mut rel.members {
                     if let Some(&new_id) = new_id_by_old.get(&(member.kind, member.id)) {
                         member.id = new_id;
@@ -409,85 +409,85 @@ mod tests {
 
     #[test]
     fn osc_and_diff_roundtrip() {
-        let mut ds = read_osm("<osm><node id='1' version='2' lat='1' lon='1'/><node id='2' version='1' lat='1' lon='2'/>\
+        let mut dataset = read_osm("<osm><node id='1' version='2' lat='1' lon='1'/><node id='2' version='1' lat='1' lon='2'/>\
             <way id='10' version='3'><nd ref='1'/><nd ref='2'/></way></osm>").unwrap();
-        let role = ds.strings.intern("");
-        let mut edit = ds.edit();
+        let role = dataset.strings.intern("");
+        let mut edit = dataset.edit();
         let new_node = edit.add_node([300000.0, 100000.0], Tags::default());
-        let mut way_nodes = edit.ds().ways[0].nodes.clone();
+        let mut way_nodes = edit.dataset().ways[0].nodes.clone();
         way_nodes.push(new_node);
         edit.set_way_nodes(0, way_nodes);
-        let new_rel = edit.add_rel(vec![Member { kind: Kind::Node, id: -1, role }], Tags::default());
+        let new_rel = edit.add_relation(vec![Member { kind: Kind::Node, id: -1, role }], Tags::default());
         edit.commit("edit");
-        assert_eq!(ds.changes(), Counts { create: 2, modify: 1, delete: 0 });
-        let osc = ds.write_osc(42);
+        assert_eq!(dataset.changes(), Counts { create: 2, modify: 1, delete: 0 });
+        let osc = dataset.write_osc(42);
         assert!(osc.contains("<node id='-1' changeset='42'") && osc.contains("<way id='10' changeset='42' version='3'>"), "{osc}");
         assert!(osc.contains("<nd ref='-1' />") && osc.contains("<member type='node' ref='-1'"));
         // deletions carry no body
         let mut deletion = read_osm("<osm><node id='1' version='2' lat='1' lon='1'/><node id='2' version='1' lat='1' lon='2'/>\
             <way id='10' version='3'><nd ref='1'/><nd ref='2'/><tag k='a' v='b'/></way></osm>").unwrap();
         let mut edit = deletion.edit();
-        crate::ops::delete(&mut edit, &[Prim::Way(0)]).unwrap();
+        crate::ops::delete(&mut edit, &[Primitive::Way(0)]).unwrap();
         edit.commit("del");
         let osc = deletion.write_osc(7);
         assert!(osc.contains("<way id='10' changeset='7' version='3' />") && !osc.contains("<nd ") && !osc.contains("<tag "), "{osc}");
         assert!(osc.contains("<node id='1' changeset='7' version='2' lat="), "{osc}");
-        ds.apply_diff(&[
+        dataset.apply_diff(&[
             DiffEntry { kind: Kind::Node, old_id: -1, new: Some((500, 1)) },
             DiffEntry { kind: Kind::Way, old_id: 10, new: Some((10, 4)) },
-            DiffEntry { kind: Kind::Rel, old_id: -2, new: Some((77, 1)) },
+            DiffEntry { kind: Kind::Relation, old_id: -2, new: Some((77, 1)) },
         ])
         .unwrap();
-        assert_eq!(ds.changes(), Counts::default());
-        assert_eq!(ds.by_id(Kind::Node, 500), Some(Prim::Node(new_node)));
-        assert_eq!(ds.rels[new_rel as usize].members[0].id, 500);
-        assert_eq!(ds.ways[0].meta.version, 4);
-        assert!(!ds.can_undo());
+        assert_eq!(dataset.changes(), Counts::default());
+        assert_eq!(dataset.by_id(Kind::Node, 500), Some(Primitive::Node(new_node)));
+        assert_eq!(dataset.relations[new_rel as usize].members[0].id, 500);
+        assert_eq!(dataset.ways[0].meta.version, 4);
+        assert!(!dataset.can_undo());
     }
 
     #[test]
     fn diff_must_match_what_was_sent() {
-        let mut ds = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
-        let mut edit = ds.edit();
+        let mut dataset = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
+        let mut edit = dataset.edit();
         edit.move_node(0, [5.0, 5.0]);
         edit.commit("m");
         // wrong count or unknown object: nothing applied
-        assert!(ds.apply_diff(&[]).is_err());
-        assert!(ds.apply_diff(&[DiffEntry { kind: Kind::Node, old_id: 2, new: Some((2, 2)) }]).is_err());
-        assert!(ds.apply_diff(&[DiffEntry { kind: Kind::Node, old_id: 1, new: None }]).is_err());
-        assert_eq!(ds.changes().modify, 1);
-        ds.apply_diff(&[DiffEntry { kind: Kind::Node, old_id: 1, new: Some((1, 2)) }]).unwrap();
-        assert_eq!(ds.changes().total(), 0);
+        assert!(dataset.apply_diff(&[]).is_err());
+        assert!(dataset.apply_diff(&[DiffEntry { kind: Kind::Node, old_id: 2, new: Some((2, 2)) }]).is_err());
+        assert!(dataset.apply_diff(&[DiffEntry { kind: Kind::Node, old_id: 1, new: None }]).is_err());
+        assert_eq!(dataset.changes().modify, 1);
+        dataset.apply_diff(&[DiffEntry { kind: Kind::Node, old_id: 1, new: Some((1, 2)) }]).unwrap();
+        assert_eq!(dataset.changes().total(), 0);
     }
 
     #[test]
     fn upload_problems_found() {
-        let mut ds = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='1' lon='2'/>\
+        let mut dataset = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='1' lon='2'/>\
             <way id='10' version='1'><nd ref='1'/><nd ref='2'/></way></osm>").unwrap();
-        assert!(ds.upload_problems().is_empty());
-        let mut edit = ds.edit();
-        edit.delete(Prim::Node(0)); // without removing it from the way
-        edit.set_tag(Prim::Way(0), "name", Some(&"x".repeat(300)));
+        assert!(dataset.upload_problems().is_empty());
+        let mut edit = dataset.edit();
+        edit.delete(Primitive::Node(0)); // without removing it from the way
+        edit.set_tag(Primitive::Way(0), "name", Some(&"x".repeat(300)));
         edit.commit("bad");
-        let problems = ds.upload_problems();
+        let problems = dataset.upload_problems();
         assert!(problems.iter().any(|problem| problem.contains("deleted")) && problems.iter().any(|problem| problem.contains("255")), "{problems:?}");
     }
 
     #[test]
     fn merge_keeps_local_edits() {
-        let mut ds = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='2' lon='2'/></osm>").unwrap();
-        let mut edit = ds.edit();
-        edit.set_tag(Prim::Node(0), "name", Some("mine"));
+        let mut dataset = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='2' lon='2'/></osm>").unwrap();
+        let mut edit = dataset.edit();
+        edit.set_tag(Primitive::Node(0), "name", Some("mine"));
         edit.commit("t");
         let server = read_osm("<osm><node id='1' version='2' lat='1' lon='1'><tag k='name' v='theirs'/></node>\
             <node id='2' version='2' lat='3' lon='3'/><node id='3' version='1' lat='4' lon='4'/></osm>").unwrap();
-        let report = ds.merge(&server, None);
+        let report = dataset.merge(&server, None);
         assert_eq!(report, MergeReport { added: 1, updated: 1, kept_mine: 1 });
-        assert_eq!(ds.tag(Prim::Node(0), "name"), Some("mine"));
-        assert_eq!(ds.nodes[1].meta.version, 2);
-        ds.merge(&server, Some((Kind::Node, 1)));
-        assert_eq!(ds.tag(Prim::Node(0), "name"), Some("theirs"));
-        assert!(!ds.nodes[0].meta.modified);
+        assert_eq!(dataset.tag(Primitive::Node(0), "name"), Some("mine"));
+        assert_eq!(dataset.nodes[1].meta.version, 2);
+        dataset.merge(&server, Some((Kind::Node, 1)));
+        assert_eq!(dataset.tag(Primitive::Node(0), "name"), Some("theirs"));
+        assert!(!dataset.nodes[0].meta.modified);
     }
 
     #[test]
@@ -498,24 +498,24 @@ mod tests {
             text += &format!("<node id='{i}' version='1' lat='{}' lon='1'/>", i as f64 * 0.01);
         }
         text += "<way id='100' version='1'><nd ref='1'/><nd ref='2'/></way></osm>";
-        let mut ds = read_osm(&text).unwrap();
-        let generation = ds.generation;
-        let prims_near = |ds: &DataSet, lat: f64, lon: f64| {
-            let center = to_merc(lat, lon);
-            ds.query([center[0] - 1.0, center[1] - 1.0, center[0] + 1.0, center[1] + 1.0]).collect::<Vec<_>>()
+        let mut dataset = read_osm(&text).unwrap();
+        let generation = dataset.generation;
+        let prims_near = |dataset: &DataSet, lat: f64, lon: f64| {
+            let center = latlon_to_mercator(lat, lon);
+            dataset.query([center[0] - 1.0, center[1] - 1.0, center[0] + 1.0, center[1] + 1.0]).collect::<Vec<_>>()
         };
         // node 3 moves, node 41 and way 101 (using it) are new
         let server = read_osm("<osm><node id='3' version='2' lat='5' lon='5'/><node id='41' version='1' lat='6' lon='6'/>\
             <way id='101' version='1'><nd ref='3'/><nd ref='41'/></way></osm>").unwrap();
-        ds.merge(&server, None);
-        assert_eq!(ds.generation, generation, "no wholesale rebuild");
-        let n3 = ds.by_id(Kind::Node, 3).unwrap();
-        assert!(prims_near(&ds, 5.0, 5.0).contains(&n3));
-        assert!(!prims_near(&ds, 0.03, 1.0).contains(&n3));
-        let Prim::Node(n41) = ds.by_id(Kind::Node, 41).unwrap() else { panic!() };
-        assert_eq!(ds.node_use(n41), 1);
-        let way_101 = ds.by_id(Kind::Way, 101).unwrap();
-        assert!(prims_near(&ds, 6.0, 6.0).contains(&way_101));
-        assert_eq!(ds.merges, 1);
+        dataset.merge(&server, None);
+        assert_eq!(dataset.generation, generation, "no wholesale rebuild");
+        let n3 = dataset.by_id(Kind::Node, 3).unwrap();
+        assert!(prims_near(&dataset, 5.0, 5.0).contains(&n3));
+        assert!(!prims_near(&dataset, 0.03, 1.0).contains(&n3));
+        let Primitive::Node(n41) = dataset.by_id(Kind::Node, 41).unwrap() else { panic!() };
+        assert_eq!(dataset.node_use(n41), 1);
+        let way_101 = dataset.by_id(Kind::Way, 101).unwrap();
+        assert!(prims_near(&dataset, 6.0, 6.0).contains(&way_101));
+        assert_eq!(dataset.merges, 1);
     }
 }

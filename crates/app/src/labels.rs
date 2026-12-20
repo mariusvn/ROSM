@@ -5,7 +5,7 @@
 use crate::icons::icon;
 use crate::view::View;
 use egui::{epaint::TextShape, Color32, FontId, ImageSource, Painter, Pos2, Rect, Shape, Stroke, Vec2};
-use osm::{DataSet, Prim};
+use osm::{DataSet, Primitive};
 
 /// Labels appear below this many real metres per point (about zoom 16).
 const LABEL_MAX_METRES_PER_POINT: f64 = 2.4;
@@ -99,8 +99,8 @@ fn draw_halo_text(painter: &Painter, occupied: &mut OccupiedBoxes, center: Pos2,
 
 /// Symbol of a point of interest (openstreetmap-carto's, else one of ours) and its colour: carto's
 /// categories, lightened for the dark map.
-fn poi_symbol(ds: &DataSet, prim: Prim) -> Option<(ImageSource<'static>, Color32)> {
-    poi_for(&|key| ds.tag(prim, key))
+fn poi_symbol(dataset: &DataSet, prim: Primitive) -> Option<(ImageSource<'static>, Color32)> {
+    poi_for(&|key| dataset.tag(prim, key))
 }
 
 /// `poi_symbol` from a tag lookup (`tag_value(key)`), so objects that are not in a data set can use it.
@@ -165,12 +165,12 @@ pub fn poi_for<'a>(tag_value: &dyn Fn(&str) -> Option<&'a str>) -> Option<(Image
 }
 
 /// 1 when traffic goes the way's direction, -1 against it, 0 both ways.
-fn oneway_direction(ds: &DataSet, prim: Prim) -> i8 {
-    match ds.tag(prim, "oneway") {
+fn oneway_direction(dataset: &DataSet, prim: Primitive) -> i8 {
+    match dataset.tag(prim, "oneway") {
         Some("yes" | "true" | "1") => 1,
         Some("-1" | "reverse") => -1,
         Some("no" | "false" | "0") => 0,
-        _ if ds.tag(prim, "junction") == Some("roundabout") || matches!(ds.tag(prim, "highway"), Some("motorway" | "motorway_link")) => 1,
+        _ if dataset.tag(prim, "junction") == Some("roundabout") || matches!(dataset.tag(prim, "highway"), Some("motorway" | "motorway_link")) => 1,
         _ => 0,
     }
 }
@@ -230,11 +230,11 @@ fn carto_oneway_arrows(painter: &Painter, points: &[Pos2], direction: i8) {
 }
 
 /// Zoom from which openstreetmap.org shows this point's symbol (0 when it has no zoom rule).
-fn carto_min_zoom(ds: &DataSet, prim: Prim) -> f32 {
+fn carto_min_zoom(dataset: &DataSet, prim: Primitive) -> f32 {
     let table = crate::carto_style::POI_MINZOOM;
     let mut min_zoom = 0u8;
-    for &(key, value) in &ds.tags(prim).0 {
-        let tag = format!("{}/{}", ds.strings.str(key), ds.strings.str(value));
+    for &(key, value) in &dataset.tags(prim).0 {
+        let tag = format!("{}/{}", dataset.strings.str(key), dataset.strings.str(value));
         if let Ok(index) = table.binary_search_by(|entry| entry.0.cmp(tag.as_str())) {
             min_zoom = min_zoom.max(table[index].1);
         }
@@ -261,7 +261,7 @@ fn draw_wrapped_name(painter: &Painter, occupied: &mut OccupiedBoxes, top: Pos2,
     true
 }
 
-pub fn draw(painter: &Painter, view: &View, ds: &DataSet) {
+pub fn draw(painter: &Painter, view: &View, dataset: &DataSet) {
     let metres_per_point = view.metres_per_point();
     if metres_per_point > LABEL_MAX_METRES_PER_POINT {
         return;
@@ -269,37 +269,37 @@ pub fn draw(painter: &Painter, view: &View, ds: &DataSet) {
     let palette = label_palette();
     let visible_bbox = view.visible();
     // also objects just off screen, whose labels can reach into it
-    let margin = 200.0 * view.mpp();
-    let found: Vec<Prim> = ds.query([visible_bbox[0] - margin, visible_bbox[1] - margin, visible_bbox[2] + margin, visible_bbox[3] + margin]).collect();
+    let margin = 200.0 * view.mercator_metres_per_point();
+    let found: Vec<Primitive> = dataset.query([visible_bbox[0] - margin, visible_bbox[1] - margin, visible_bbox[2] + margin, visible_bbox[3] + margin]).collect();
     let mut occupied = OccupiedBoxes { by_cell: Default::default() };
     // the scale bar and the credits stay readable
     let clip = painter.clip_rect();
     occupied.claim(Rect::from_min_size(clip.min, Vec2::new(150.0, 44.0)));
     occupied.claim(Rect::from_min_max(clip.right_bottom() - Vec2::new(480.0, 36.0), clip.right_bottom()));
-    let way_screen_points = |way: u32| -> Vec<Pos2> { ds.ways[way as usize].nodes.iter().map(|&node| view.to_screen(ds.nodes[node as usize].pos)).collect() };
-    let road_rank = |prim: Prim| match ds.tag(prim, "highway") {
+    let way_screen_points = |way: u32| -> Vec<Pos2> { dataset.ways[way as usize].nodes.iter().map(|&node| view.to_screen(dataset.nodes[node as usize].pos)).collect() };
+    let road_rank = |prim: Primitive| match dataset.tag(prim, "highway") {
         Some("motorway" | "trunk" | "primary") => 0,
         Some("secondary" | "tertiary") => 1,
         Some("residential" | "unclassified" | "living_street" | "pedestrian" | "service") => 2,
         Some(_) => 3,
         None => 4,
     };
-    let mut ways: Vec<u32> = found.iter().filter_map(|prim| if let Prim::Way(way) = *prim { Some(way) } else { None }).collect();
-    ways.sort_by_key(|&way| road_rank(Prim::Way(way)));
+    let mut ways: Vec<u32> = found.iter().filter_map(|prim| if let Primitive::Way(way) = *prim { Some(way) } else { None }).collect();
+    ways.sort_by_key(|&way| road_rank(Primitive::Way(way)));
 
     // one-way arrows under the text
     for &way in &ways {
-        let direction = oneway_direction(ds, Prim::Way(way));
-        if direction != 0 && ds.tag(Prim::Way(way), "highway").is_some() {
+        let direction = oneway_direction(dataset, Primitive::Way(way));
+        if direction != 0 && dataset.tag(Primitive::Way(way), "highway").is_some() {
             oneway_arrows(painter, &way_screen_points(way), direction);
         }
     }
     // street names along their longest visible segment
     let street_font = FontId::proportional(11.0);
     for &way in &ways {
-        let prim = Prim::Way(way);
-        let (Some(name), Some(_)) = (ds.tag(prim, "name"), ds.tag(prim, "highway")) else { continue };
-        if ds.ways[way as usize].is_closed() && ds.tag(prim, "area") == Some("yes") {
+        let prim = Primitive::Way(way);
+        let (Some(name), Some(_)) = (dataset.tag(prim, "name"), dataset.tag(prim, "highway")) else { continue };
+        if dataset.ways[way as usize].is_closed() && dataset.tag(prim, "area") == Some("yes") {
             continue;
         }
         let points = way_screen_points(way);
@@ -343,18 +343,18 @@ pub fn draw(painter: &Painter, view: &View, ds: &DataSet) {
     let show_icons = metres_per_point <= ICON_MAX_METRES_PER_POINT;
     let small_font = FontId::proportional(10.0);
     let carto_theme = crate::style::theme() == crate::style::Theme::Carto;
-    let zoom = view.step as f32 / crate::view::STEPS_PER_LEVEL as f32;
+    let zoom = view.zoom_step as f32 / crate::view::STEPS_PER_LEVEL as f32;
     for &prim in &found {
-        let Prim::Node(node) = prim else { continue };
-        if ds.tags(prim).is_empty() {
+        let Primitive::Node(node) = prim else { continue };
+        if dataset.tags(prim).is_empty() {
             continue;
         }
-        let center = view.to_screen(ds.nodes[node as usize].pos);
+        let center = view.to_screen(dataset.nodes[node as usize].pos);
         if !painter.clip_rect().contains(center) {
             continue;
         }
         let mut name_top = center + Vec2::new(0.0, 8.0);
-        if carto_theme && ds.tag(prim, "natural") == Some("tree") {
+        if carto_theme && dataset.tag(prim, "natural") == Some("tree") {
             // openstreetmap.org draws trees as canopy discs (and a trunk dot from z18), not icons
             let width_at_zoom = |row: &[f32; 21]| {
                 let (lower_level, fraction) = (zoom.floor().clamp(0.0, 20.0) as usize, zoom.fract());
@@ -369,63 +369,63 @@ pub fn draw(painter: &Painter, view: &View, ds: &DataSet) {
             continue;
         }
         let mut name_color = palette.area;
-        if carto_theme && carto_min_zoom(ds, prim) > zoom {
+        if carto_theme && carto_min_zoom(dataset, prim) > zoom {
             continue;
         }
-        if let (true, Some((symbol, color))) = (show_icons, poi_symbol(ds, prim)) {
+        if let (true, Some((symbol, color))) = (show_icons, poi_symbol(dataset, prim)) {
             if occupied.claim(Rect::from_center_size(center, Vec2::splat(16.0))) {
                 crate::icons::paint_with(painter, symbol, Rect::from_center_size(center, Vec2::splat(14.0)), color);
                 name_top = center + Vec2::new(0.0, 17.0);
                 name_color = color;
             }
-        } else if carto_theme && show_icons && (ds.tag(prim, "shop").is_some() || ds.tag(prim, "office").is_some()) {
+        } else if carto_theme && show_icons && (dataset.tag(prim, "shop").is_some() || dataset.tag(prim, "office").is_some()) {
             // carto marks shops and offices it has no symbol for with a dot
-            let dot_color = if ds.tag(prim, "shop").is_some() { Color32::from_rgb(0xac, 0x39, 0xac) } else { Color32::from_rgb(0x48, 0x63, 0xa0) };
+            let dot_color = if dataset.tag(prim, "shop").is_some() { Color32::from_rgb(0xac, 0x39, 0xac) } else { Color32::from_rgb(0x48, 0x63, 0xa0) };
             if occupied.claim(Rect::from_center_size(center, Vec2::splat(7.0))) {
                 painter.circle_filled(center, 3.0, dot_color);
                 name_top = center + Vec2::new(0.0, 6.0);
                 name_color = dot_color;
             }
         }
-        if let (true, Some(name)) = (carto_theme, ds.tag(prim, "name")) {
+        if let (true, Some(name)) = (carto_theme, dataset.tag(prim, "name")) {
             // carto's names are its symbol's colour, wrapped and centred under it; no symbol, no name
             if name_color == palette.area {
                 continue;
             }
             draw_wrapped_name(painter, &mut occupied, name_top - Vec2::new(0.0, 4.0), name, small_font.clone(), name_color);
-        } else if let Some(name) = ds.tag(prim, "name") {
+        } else if let Some(name) = dataset.tag(prim, "name") {
             draw_halo_text(painter, &mut occupied, name_top, 0.0, name, small_font.clone(), palette.area);
-        } else if let (true, Some(house_number)) = (show_icons, ds.tag(prim, "addr:housenumber")) {
+        } else if let (true, Some(house_number)) = (show_icons, dataset.tag(prim, "addr:housenumber")) {
             draw_halo_text(painter, &mut occupied, center, 0.0, house_number, small_font.clone(), palette.house_number);
         }
     }
     // areas: name (or house number) in the middle, when the area is wide enough on screen
     for &way in &ways {
-        let prim = Prim::Way(way);
-        if !ds.ways[way as usize].is_closed() || ds.tag(prim, "highway").is_some() {
+        let prim = Primitive::Way(way);
+        if !dataset.ways[way as usize].is_closed() || dataset.tag(prim, "highway").is_some() {
             continue;
         }
-        let label = ds.tag(prim, "name").or_else(|| if show_icons { ds.tag(prim, "addr:housenumber") } else { None });
+        let label = dataset.tag(prim, "name").or_else(|| if show_icons { dataset.tag(prim, "addr:housenumber") } else { None });
         let Some(label) = label else { continue };
-        let Some(bbox) = ds.way_bbox(way) else { continue };
+        let Some(bbox) = dataset.way_bbox(way) else { continue };
         let screen_rect = Rect::from_two_pos(view.to_screen([bbox[0], bbox[1]]), view.to_screen([bbox[2], bbox[3]]));
-        let font = if ds.tag(prim, "name").is_some() { small_font.clone() } else { FontId::proportional(9.5) };
+        let font = if dataset.tag(prim, "name").is_some() { small_font.clone() } else { FontId::proportional(9.5) };
         let text_width = painter.layout_no_wrap(label.to_string(), font.clone(), palette.area).size().x;
         if screen_rect.width() < text_width * 0.9 || screen_rect.height() < 12.0 || !painter.clip_rect().contains(screen_rect.center()) {
             continue;
         }
-        let color = match (ds.tag(prim, "leisure"), ds.tag(prim, "landuse"), ds.tag(prim, "natural"), ds.tag(prim, "water")) {
+        let color = match (dataset.tag(prim, "leisure"), dataset.tag(prim, "landuse"), dataset.tag(prim, "natural"), dataset.tag(prim, "water")) {
             (Some("park" | "garden" | "pitch" | "playground"), ..) | (_, Some("grass" | "forest" | "meadow" | "village_green"), ..) | (_, _, Some("wood" | "scrub" | "grassland"), _) => palette.vegetation,
             (_, _, Some("water"), _) | (.., Some(_)) => palette.water,
-            _ if ds.tag(prim, "name").is_none() => palette.house_number,
+            _ if dataset.tag(prim, "name").is_none() => palette.house_number,
             _ => palette.area,
         };
         // centre of the outline's vertices: inside for the compact shapes buildings usually are
-        let way_data = &ds.ways[way as usize];
+        let way_data = &dataset.ways[way as usize];
         let vertex_count = (way_data.nodes.len() - 1).max(1) as f64;
         let vertex_centre = way_data.nodes[..way_data.nodes.len() - 1]
             .iter()
-            .fold([0.0, 0.0], |sum, &node| [sum[0] + ds.nodes[node as usize].pos[0] / vertex_count, sum[1] + ds.nodes[node as usize].pos[1] / vertex_count]);
+            .fold([0.0, 0.0], |sum, &node| [sum[0] + dataset.nodes[node as usize].pos[0] / vertex_count, sum[1] + dataset.nodes[node as usize].pos[1] / vertex_count]);
         draw_halo_text(painter, &mut occupied, view.to_screen(vertex_centre), 0.0, label, font, color);
     }
 }

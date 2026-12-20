@@ -84,17 +84,17 @@ fn parse_args() -> Result<Args, String> {
 /// Load + index + tessellation timings without a window.
 fn bench(path: &str, read_area: Option<[f64; 4]>) {
     let start = std::time::Instant::now();
-    let mut ds = osm::read_file(std::path::Path::new(path), read_area).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut dataset = osm::read_file(std::path::Path::new(path), read_area).unwrap_or_else(|e| panic!("{e:#}"));
     let (read_time, parse_time) = (std::time::Duration::ZERO, start.elapsed());
     let tessellation_start = std::time::Instant::now();
-    let (tiles, segments) = render::bench_tessellate(&mut ds);
+    let (tiles, segments) = render::bench_tessellate(&mut dataset);
     let tessellation_time = tessellation_start.elapsed();
     println!(
         "{path}: {} nodes, {} ways, {} relations, upload {}\n  read {:?}, parse+index {:?}, tessellate {:?} ({tiles} tiles, {segments} segments)",
-        ds.nodes.len(),
-        ds.ways.len(),
-        ds.rels.len(),
-        if ds.upload_allowed { "allowed" } else { "blocked" },
+        dataset.nodes.len(),
+        dataset.ways.len(),
+        dataset.relations.len(),
+        if dataset.upload_allowed { "allowed" } else { "blocked" },
         read_time,
         parse_time,
         tessellation_time

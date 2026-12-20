@@ -1,7 +1,7 @@
 //! Line icons from `assets/icons` (16 × 16 grid, white strokes, tinted when drawn) and the icon button
 //! of the mock-up: transparent at rest, hover and pressed states with a 1 px border.
 
-use crate::theme as t;
+use crate::theme;
 use egui::{ImageSource, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 macro_rules! icon {
@@ -30,22 +30,22 @@ pub fn paint_with(painter: &egui::Painter, icon: ImageSource<'static>, rect: Rec
 pub fn button_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: ImageSource<'static>, tooltip: &str, enabled: bool, pressed: bool) -> Response {
     let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     let (background, icon_color) = if !enabled {
-        (None, t::DISABLED)
+        (None, theme::DISABLED)
     } else if pressed {
-        (Some((t::SEL_BG, t::SEL_BORDER)), t::SEL_TEXT)
+        (Some((theme::SEL_BG, theme::SEL_BORDER)), theme::SEL_TEXT)
     } else if response.is_pointer_button_down_on() {
-        (Some((t::PRESSED, t::HOVER_BORDER)), t::ICON)
+        (Some((theme::PRESSED, theme::HOVER_BORDER)), theme::ICON)
     } else if response.hovered() {
-        (Some((t::HOVER, t::HOVER_BORDER)), t::ICON)
+        (Some((theme::HOVER, theme::HOVER_BORDER)), theme::ICON)
     } else {
-        (None, t::ICON)
+        (None, theme::ICON)
     };
     let painter = ui.painter();
     if let Some((fill, border)) = background {
         painter.rect(rect, 3.0, fill, Stroke::new(1.0, border), StrokeKind::Inside);
     }
     if response.has_focus() {
-        painter.rect_stroke(rect, 3.0, Stroke::new(1.0, t::FOCUS), StrokeKind::Inside);
+        painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::FOCUS), StrokeKind::Inside);
     }
     let icon_size = if rect.width() >= 24.0 { 16.0 } else { 10.0 };
     paint(ui, icon, rect.center(), icon_size, icon_color);

@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-pub enum Msg {
+pub enum NetMessage {
     LoggedIn { token: String, user: String },
     User(String),
     Failed(String),
@@ -47,8 +47,8 @@ pub struct Net {
     /// What the network is doing now (status bar), if anything.
     pub busy: Option<String>,
     uploading: bool,
-    message_sender: Sender<Msg>,
-    message_receiver: Receiver<Msg>,
+    message_sender: Sender<NetMessage>,
+    message_receiver: Receiver<NetMessage>,
     cancel_login: Arc<AtomicBool>,
     upload_form: Option<UploadForm>,
     last_comment: String,
@@ -87,15 +87,15 @@ impl Net {
             std::thread::spawn(move || {
                 // the stored token may have been revoked on the website
                 let _ = sender.send(match api::user_name(&server, &stored_token) {
-                    Ok(user_name) => Msg::User(user_name),
-                    Err(e) => Msg::Failed(tr!("OSM account: {error}", error = format!("{e:#}"))),
+                    Ok(user_name) => NetMessage::User(user_name),
+                    Err(e) => NetMessage::Failed(tr!("OSM account: {error}", error = format!("{e:#}"))),
                 });
             });
         }
         net
     }
 
-    fn spawn(&mut self, ctx: &egui::Context, busy_text: &str, job: impl FnOnce() -> Msg + Send + 'static) {
+    fn spawn(&mut self, ctx: &egui::Context, busy_text: &str, job: impl FnOnce() -> NetMessage + Send + 'static) {
         self.busy = Some(busy_text.to_string());
         let (sender, ctx) = (self.message_sender.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -107,7 +107,7 @@ impl Net {
     pub fn login(&mut self, ctx: &egui::Context) {
         if self.automated && !self.server.is_local() {
             // checks never open the user's browser on a real server
-            let _ = self.message_sender.send(Msg::Failed(tr!("Login blocked: automated run (--script, --screenshot) on a real server").into()));
+            let _ = self.message_sender.send(NetMessage::Failed(tr!("Login blocked: automated run (--script, --screenshot) on a real server").into()));
             return;
         }
         self.cancel_login.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -125,8 +125,8 @@ impl Net {
                 }
             };
             match api::login(&server, open_browser, &cancel_login).and_then(|token| Ok((api::user_name(&server, &token)?, token))) {
-                Ok((user, token)) => Msg::LoggedIn { token, user },
-                Err(e) => Msg::Failed(tr!("Login: {error}", error = format!("{e:#}"))),
+                Ok((user, token)) => NetMessage::LoggedIn { token, user },
+                Err(e) => NetMessage::Failed(tr!("Login: {error}", error = format!("{e:#}"))),
             }
         });
     }
@@ -149,7 +149,7 @@ impl App {
         while let Ok(message) = self.net.message_receiver.try_recv() {
             self.net.busy = None;
             match message {
-                Msg::LoggedIn { token, user } => {
+                NetMessage::LoggedIn { token, user } => {
                     if !self.net.server.is_local() {
                         if let Err(e) = api::token::save(&self.net.server, &token) {
                             self.error(tr!("{error} (logged in for this session only)", error = format!("{e:#}")));
@@ -159,16 +159,16 @@ impl App {
                     self.net.token = Some(token);
                     self.net.user = Some(user);
                 }
-                Msg::User(user_name) => self.net.user = Some(user_name),
-                Msg::Failed(error_text) => {
+                NetMessage::User(user_name) => self.net.user = Some(user_name),
+                NetMessage::Failed(error_text) => {
                     self.net.uploading = false;
                     self.error(error_text);
                 }
-                Msg::Downloaded { target_layer_uid, data } => {
-                    let object_count = data.nodes.len() + data.ways.len() + data.rels.len();
+                NetMessage::Downloaded { target_layer_uid, data } => {
+                    let object_count = data.nodes.len() + data.ways.len() + data.relations.len();
                     match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)) {
                         Some(layer) => {
-                            let merge = layer.ds.merge(&data, None);
+                            let merge = layer.dataset.merge(&data, None);
                             let kept_text = if merge.kept_mine > 0 { tr!(", {count} locally modified objects kept", count = merge.kept_mine) } else { String::new() };
                             self.info(tr!("Downloaded: {added} new, {updated} updated{kept}", added = merge.added, updated = merge.updated, kept = kept_text));
                         }
@@ -179,11 +179,11 @@ impl App {
                         }
                     }
                 }
-                Msg::Uploaded { layer_uid, uploaded } => {
+                NetMessage::Uploaded { layer_uid, uploaded } => {
                     self.net.uploading = false;
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
                         layer.upload_blocked = None;
-                        match layer.ds.apply_diff(&uploaded.diff) {
+                        match layer.dataset.apply_diff(&uploaded.diff) {
                             Ok(()) => {
                                 // autosave this frame: a crash must not leave pre-upload data to send again
                                 self.last_autosave = f64::NEG_INFINITY;
@@ -197,7 +197,7 @@ impl App {
                         }
                     }
                 }
-                Msg::Unknown { layer_uid, unknown } => {
+                NetMessage::Unknown { layer_uid, unknown } => {
                     self.net.uploading = false;
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
                         layer.upload_blocked = Some(unknown.changeset);
@@ -208,7 +208,7 @@ impl App {
                         url = format!("{}/changeset/{}", self.net.server.web, unknown.changeset)
                     ));
                 }
-                Msg::Conflict { layer_uid, conflict, server_data } => {
+                NetMessage::Conflict { layer_uid, conflict, server_data } => {
                     self.net.uploading = false;
                     self.net.conflict = Some(ConflictState { layer_uid, conflict, server_data });
                 }
@@ -219,7 +219,7 @@ impl App {
     /// Downloads the visible area, into the active layer or a new one.
     pub fn download(&mut self, ctx: &egui::Context, new_layer: bool) {
         let visible = self.view.visible();
-        let ((south, west), (north, east)) = (osm::to_latlon([visible[0], visible[1]]), osm::to_latlon([visible[2], visible[3]]));
+        let ((south, west), (north, east)) = (osm::mercator_to_latlon([visible[0], visible[1]]), osm::mercator_to_latlon([visible[2], visible[3]]));
         self.download_area(ctx, [west, south, east, north], new_layer);
     }
 
@@ -236,8 +236,8 @@ impl App {
         let target_layer_uid = if new_layer { None } else { self.layer().map(|layer| layer.uid.clone()) };
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
         self.net.spawn(ctx, tr!("Downloading…"), move || match api::download(&server, token.as_deref(), bbox_wgs84) {
-            Ok(data) => Msg::Downloaded { target_layer_uid, data },
-            Err(e) => Msg::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
+            Ok(data) => NetMessage::Downloaded { target_layer_uid, data },
+            Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
         });
     }
 
@@ -246,14 +246,14 @@ impl App {
             return;
         }
         let Some(layer) = self.layer() else { return self.error(tr!("No layer to upload")) };
-        if layer.ds.changes().total() == 0 {
+        if layer.dataset.changes().total() == 0 {
             return self.info(tr!("Nothing to upload in this layer"));
         }
         if self.net.token.is_none() {
             self.info(tr!("Log in to OSM first"));
             return self.net.login(ctx);
         }
-        let issues = osm::validate::validate(&layer.ds, Some(&osm::validate::changed_scope(&layer.ds)));
+        let issues = osm::validate::validate(&layer.dataset, Some(&osm::validate::changed_scope(&layer.dataset)));
         self.net.upload_form = Some(UploadForm {
             comment: self.net.last_comment.clone(),
             source: String::new(),
@@ -271,7 +271,7 @@ impl App {
             return self.error(tr!("Upload blocked: an automated run (--script, --screenshot) only uploads to a local server"));
         }
         let (Some(layer), Some(token)) = (self.layer(), self.net.token.clone()) else { return };
-        let prepared = match api::Prepared::new(&layer.ds) {
+        let prepared = match api::Prepared::new(&layer.dataset) {
             Ok(prepared) => prepared,
             Err(e) => return self.error(tr!("Upload: {error}", error = format!("{e:#}"))),
         };
@@ -288,30 +288,30 @@ impl App {
         let server = self.net.server.clone();
         let busy_text = tr!("Uploading {count} changes to {server}…", count = prepared.count, server = server.name);
         self.net.spawn(ctx, &busy_text, move || match api::upload(&server, &token, &prepared, &changeset_tags) {
-            Ok(uploaded) => Msg::Uploaded { layer_uid, uploaded },
+            Ok(uploaded) => NetMessage::Uploaded { layer_uid, uploaded },
             Err(e) => match (e.downcast_ref::<api::Conflict>(), e.downcast_ref::<api::Unknown>()) {
-                (Some(conflict), _) => Msg::Conflict { layer_uid, conflict: conflict.clone(), server_data: api::fetch(&server, Some(&token), conflict.kind, conflict.id).ok() },
-                (_, Some(unknown)) => Msg::Unknown { layer_uid, unknown: unknown.clone() },
-                _ => Msg::Failed(tr!("Upload: {error}", error = format!("{e:#}"))),
+                (Some(conflict), _) => NetMessage::Conflict { layer_uid, conflict: conflict.clone(), server_data: api::fetch(&server, Some(&token), conflict.kind, conflict.id).ok() },
+                (_, Some(unknown)) => NetMessage::Unknown { layer_uid, unknown: unknown.clone() },
+                _ => NetMessage::Failed(tr!("Upload: {error}", error = format!("{e:#}"))),
             },
         });
     }
 
     /// Upload form, blocking "uploading" dialog and conflict dialog.
     pub fn net_dialogs(&mut self, ctx: &egui::Context) {
-        use crate::dialog::{self as dialog, Head, Kind};
+        use crate::dialog::{self as dialog, DialogHeader, ButtonKind};
         use crate::icons::icon;
         if let Some(mut form) = self.net.upload_form.take() {
-            let counts = self.layer().map(|layer| layer.ds.changes()).unwrap_or_default();
-            let problems = self.layer().map(|layer| layer.ds.upload_problems()).unwrap_or_default();
-            let change_lines = self.layer().map(|layer| layer.ds.change_list()).unwrap_or_default();
+            let counts = self.layer().map(|layer| layer.dataset.changes()).unwrap_or_default();
+            let problems = self.layer().map(|layer| layer.dataset.upload_problems()).unwrap_or_default();
+            let change_lines = self.layer().map(|layer| layer.dataset.change_list()).unwrap_or_default();
             let unknown_changeset = self.layer().and_then(|layer| layer.upload_blocked);
             let mut save_osc = false;
             let mut show_results = false;
             let mut keep_open = true;
             let mut send = false;
             let title = tr!("Upload to {server}", server = self.net.server.name);
-            let (_, close_clicked) = dialog::modal(ctx, "upload", 460.0, Head::new(&title).icon(icon!("upload"), dialog::ICON_BLUE), |ui| {
+            let (_, close_clicked) = dialog::modal(ctx, "upload", 460.0, DialogHeader::new(&title).icon(icon!("upload"), dialog::ICON_BLUE), |ui| {
                 dialog::body(ui, |ui| {
                     change_counts(
                         ui,
@@ -407,11 +407,11 @@ impl App {
                         && problems.is_empty()
                         && (unknown_changeset.is_none() || form.unknown_changeset_checked)
                         && (errors == 0 || form.upload_despite_errors);
-                    if dialog::button(ui, tr!("Cancel"), Kind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         keep_open = false;
                     }
                     let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
-                    if dialog::button_key(ui, tr!("Upload"), Some(tr!("Ctrl+Enter")), Kind::Primary, can_send)
+                    if dialog::button_key(ui, tr!("Upload"), Some(tr!("Ctrl+Enter")), ButtonKind::Primary, can_send)
                         .on_disabled_hover_text(tr!("Write a comment (and tick “Upload despite errors” if there are any)"))
                         .clicked()
                         || (can_send && ctrl_enter)
@@ -423,7 +423,7 @@ impl App {
             keep_open &= !close_clicked;
             if save_osc {
                 if let (Some(layer), Some(path)) = (self.layer(), rfd::FileDialog::new().add_filter("osmChange", &["osc"]).set_file_name(tr!("upload.osc")).save_file()) {
-                    if let Err(e) = std::fs::write(&path, layer.ds.write_osc(0)) {
+                    if let Err(e) = std::fs::write(&path, layer.dataset.write_osc(0)) {
                         self.error(tr!("Writing {path}: {error}", path = path.display(), error = e));
                     }
                 }
@@ -439,7 +439,7 @@ impl App {
         }
         if self.net.uploading {
             // editing during an upload would be lost when the server's answer is applied
-            dialog::modal(ctx, "uploading", 380.0, Head::new(tr!("Upload in progress")).no_close(), |ui| {
+            dialog::modal(ctx, "uploading", 380.0, DialogHeader::new(tr!("Upload in progress")).no_close(), |ui| {
                 dialog::body(ui, |ui| {
                     ui.label(self.net.busy.clone().unwrap_or_default());
                     // indeterminate bar: the server gives no progress
@@ -460,13 +460,13 @@ impl App {
             let mut choice = None;
             let (kind, id) = (state.conflict.kind, state.conflict.id);
             let theirs = state.server_data.as_ref().and_then(|data| data.by_id(kind, id).map(|prim| (data, prim)));
-            let mine = self.layers.iter().find(|layer| layer.uid == state.layer_uid).and_then(|layer| layer.ds.by_id(kind, id).map(|prim| (&layer.ds, prim)));
-            let (_, close_clicked) = dialog::modal(ctx, "conflict", 460.0, Head::new(tr!("Conflict: nothing was uploaded")).icon(icon!("error"), dialog::ICON_RED), |ui| {
+            let mine = self.layers.iter().find(|layer| layer.uid == state.layer_uid).and_then(|layer| layer.dataset.by_id(kind, id).map(|prim| (&layer.dataset, prim)));
+            let (_, close_clicked) = dialog::modal(ctx, "conflict", 460.0, DialogHeader::new(tr!("Conflict: nothing was uploaded")).icon(icon!("error"), dialog::ICON_RED), |ui| {
                 dialog::body(ui, |ui| {
                     let sentence = match kind {
                         osm::Kind::Node => tr!("Node {id} was modified on the server since your download."),
                         osm::Kind::Way => tr!("Way {id} was modified on the server since your download."),
-                        osm::Kind::Rel => tr!("Relation {id} was modified on the server since your download."),
+                        osm::Kind::Relation => tr!("Relation {id} was modified on the server since your download."),
                     };
                     // the id is drawn highlighted, between the two halves of the sentence
                     let (before_id, after_id) = sentence.split_once("{id}").unwrap_or((sentence, ""));
@@ -478,8 +478,8 @@ impl App {
                     });
                     dialog::hint(ui, RichText::new(&state.conflict.message).monospace().text());
                     ui.add_space(4.0);
-                    let version_suffix = |side: Option<(&DataSet, osm::Prim)>| side.map(|(data, prim)| format!(" (v{})", data.meta(prim).version)).unwrap_or_default();
-                    let tag_list = |side: Option<(&DataSet, osm::Prim)>| side.map(|(data, prim)| data.tag_pairs(prim)).unwrap_or_default();
+                    let version_suffix = |side: Option<(&DataSet, osm::Primitive)>| side.map(|(data, prim)| format!(" (v{})", data.meta(prim).version)).unwrap_or_default();
+                    let tag_list = |side: Option<(&DataSet, osm::Primitive)>| side.map(|(data, prim)| data.tag_pairs(prim)).unwrap_or_default();
                     let (my_tags, their_tags) = (tag_list(mine), tag_list(theirs));
                     let mut keys: Vec<&String> = my_tags.iter().map(|tag| &tag.0).collect();
                     keys.extend(their_tags.iter().map(|tag| &tag.0).filter(|key| !my_tags.iter().any(|tag| &tag.0 == *key)));
@@ -514,14 +514,14 @@ impl App {
                     dialog::hint(ui, summary);
                 });
                 dialog::footer(ui, |ui| {
-                    if dialog::button(ui, tr!("Later"), Kind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if dialog::button(ui, tr!("Later"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         choice = Some(Resolve::Later);
                     }
                     dialog::spacer(ui, 290.0);
-                    if dialog::button(ui, tr!("Take the server's version"), Kind::Plain, theirs.is_some()).clicked() {
+                    if dialog::button(ui, tr!("Take the server's version"), ButtonKind::Plain, theirs.is_some()).clicked() {
                         choice = Some(Resolve::Theirs);
                     }
-                    if dialog::button(ui, tr!("Keep mine"), Kind::Plain, theirs.is_some()).on_hover_text(tr!("Your version will replace the server's on the next upload")).clicked() {
+                    if dialog::button(ui, tr!("Keep mine"), ButtonKind::Plain, theirs.is_some()).on_hover_text(tr!("Your version will replace the server's on the next upload")).clicked() {
                         choice = Some(Resolve::Mine);
                     }
                 });
@@ -536,11 +536,11 @@ impl App {
                     if resolution == Resolve::Mine {
                         // take the server's version number, keep our content
                         let server_version = server_data.by_id(kind, id).map(|prim| server_data.meta(prim).version);
-                        if let (Some(server_version), Some(prim)) = (server_version, layer.ds.by_id(kind, id)) {
-                            layer.ds.set_version(prim, server_version);
+                        if let (Some(server_version), Some(prim)) = (server_version, layer.dataset.by_id(kind, id)) {
+                            layer.dataset.set_version(prim, server_version);
                         }
                     } else {
-                        layer.ds.merge(server_data, Some((kind, id)));
+                        layer.dataset.merge(server_data, Some((kind, id)));
                     }
                     self.info(tr!("Conflict resolved: upload again (Ctrl+Shift+↑)"));
                 }
@@ -560,11 +560,11 @@ fn plural(count: usize, none: &str, one: &str, many: &str) -> String {
 }
 
 /// What the server compares besides tags: position, node list or members, by OSM id.
-fn geometry_signature(data: &DataSet, prim: osm::Prim) -> String {
+fn geometry_signature(data: &DataSet, prim: osm::Primitive) -> String {
     match prim {
-        osm::Prim::Node(i) => format!("{:?}", data.nodes[i as usize].pos),
-        osm::Prim::Way(i) => data.ways[i as usize].nodes.iter().map(|&node| data.nodes[node as usize].meta.id.to_string()).collect::<Vec<_>>().join(","),
-        osm::Prim::Rel(i) => data.rels[i as usize]
+        osm::Primitive::Node(i) => format!("{:?}", data.nodes[i as usize].pos),
+        osm::Primitive::Way(i) => data.ways[i as usize].nodes.iter().map(|&node| data.nodes[node as usize].meta.id.to_string()).collect::<Vec<_>>().join(","),
+        osm::Primitive::Relation(i) => data.relations[i as usize]
             .members
             .iter()
             .map(|member| format!("{}{}{}", member.kind.name(), member.id, data.strings.str(member.role)))

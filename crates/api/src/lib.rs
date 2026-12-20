@@ -231,7 +231,7 @@ pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64) -> Resul
     let path = match kind {
         Kind::Node => format!("node/{id}"),
         Kind::Way => format!("way/{id}/full"),
-        Kind::Rel => format!("relation/{id}"),
+        Kind::Relation => format!("relation/{id}"),
     };
     let mut request = agent().get(server.url(&path));
     if let Some(token) = token {
@@ -283,7 +283,7 @@ fn parse_conflict(text: &str) -> Option<Conflict> {
     let kind = match words.next()?.to_lowercase().as_str() {
         "node" => Kind::Node,
         "way" => Kind::Way,
-        "relation" => Kind::Rel,
+        "relation" => Kind::Relation,
         _ => return None,
     };
     let id = words.next()?.trim_end_matches(['.', ',']).parse().ok()?;
@@ -299,7 +299,7 @@ fn parse_diff(text: &str) -> Result<Vec<DiffEntry>> {
                 let kind = match element.name().as_ref() {
                     "node" => Kind::Node,
                     "way" => Kind::Way,
-                    "relation" => Kind::Rel,
+                    "relation" => Kind::Relation,
                     _ => continue,
                 };
                 let (mut old_id, mut new_id, mut new_version) = (None, None, None);

@@ -2,11 +2,11 @@
 //! checks run before an upload.
 
 use crate::app::App;
-use crate::theme as t;
+use crate::theme;
 use egui::{Sense, Ui, Vec2};
-use osm::validate::{self, Code, Fix, Issue, Severity};
+use osm::validate::{self, IssueCode, Fix, Issue, Severity};
 use i18n::tr;
-use osm::{ops, Prim};
+use osm::{ops, Primitive};
 
 /// Last validation run, for the active layer it was run on.
 pub struct Results {
@@ -16,17 +16,17 @@ pub struct Results {
     /// Whole layer, or only what an upload would send.
     pub changes_only: bool,
     pub issues: Vec<Issue>,
-    pub collapsed_codes: Vec<Code>,
+    pub collapsed_codes: Vec<IssueCode>,
 }
 
 impl App {
     /// Shift+V: checks the whole active layer and shows the results panel.
     pub fn validate_layer(&mut self, changes_only: bool) {
         let Some(layer) = self.layer() else { return self.error(tr!("No layer to validate")) };
-        let scope = changes_only.then(|| validate::changed_scope(&layer.ds));
+        let scope = changes_only.then(|| validate::changed_scope(&layer.dataset));
         let started = std::time::Instant::now();
-        let issues = validate::validate(&layer.ds, scope.as_ref());
-        let (layer_uid, generation) = (layer.uid.clone(), (layer.ds.generation, layer.ds.merges));
+        let issues = validate::validate(&layer.dataset, scope.as_ref());
+        let (layer_uid, generation) = (layer.uid.clone(), (layer.dataset.generation, layer.dataset.merges));
         let (errors, warnings) = count(&issues);
         self.info(tr!(
             "Validation: {errors} error(s), {warnings} warning(s) in {milliseconds} ms",
@@ -38,9 +38,9 @@ impl App {
         self.panels.show(crate::panels::PanelId::Validation);
     }
 
-    fn select_issue(&mut self, prims: &[Prim]) {
+    fn select_issue(&mut self, prims: &[Primitive]) {
         if let Some(layer) = self.layer_mut() {
-            layer.sel = prims.iter().copied().filter(|&prim| layer.ds.is_live(prim)).collect();
+            layer.selection = prims.iter().copied().filter(|&prim| layer.dataset.is_live(prim)).collect();
         }
         self.zoom_selection();
     }
@@ -50,7 +50,7 @@ impl App {
         // one undo step for the whole batch; issues already solved by an earlier fix are skipped
         self.op(&name, |edit, _| {
             for issue in &issues_to_fix {
-                let live_prims: Vec<Prim> = issue.prims.iter().copied().filter(|&prim| edit.ds().is_live(prim)).collect();
+                let live_prims: Vec<Primitive> = issue.prims.iter().copied().filter(|&prim| edit.dataset().is_live(prim)).collect();
                 match issue.fix {
                     Some(Fix::MergeNodes) if live_prims.len() > 1 => ops::merge_nodes(edit, &live_prims)?,
                     Some(Fix::Delete) if !live_prims.is_empty() => ops::delete(edit, &live_prims)?,
@@ -85,11 +85,11 @@ pub fn detail(app: &App) -> String {
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {
-    let current_layer = app.layer().map(|layer| (layer.uid.clone(), (layer.ds.generation, layer.ds.merges)));
+    let current_layer = app.layer().map(|layer| (layer.uid.clone(), (layer.dataset.generation, layer.dataset.merges)));
     let mut run_changes_only = None;
-    let mut select: Option<Vec<Prim>> = None;
+    let mut select: Option<Vec<Primitive>> = None;
     let mut fix: Option<Vec<Issue>> = None;
-    let mut toggle_group: Option<Code> = None;
+    let mut toggle_group: Option<IssueCode> = None;
     match &app.validation {
         None => {
             crate::panels::message(ui, tr!("No validation run yet (Shift+V)"));
@@ -104,7 +104,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             if results.issues.is_empty() {
                 crate::panels::message(ui, if results.changes_only { tr!("No problems in the changes") } else { tr!("No problems found") });
             }
-            let mut codes: Vec<Code> = results.issues.iter().map(|issue| issue.code).collect();
+            let mut codes: Vec<IssueCode> = results.issues.iter().map(|issue| issue.code).collect();
             codes.dedup();
             for code in codes {
                 let group: Vec<&Issue> = results.issues.iter().filter(|issue| issue.code == code).collect();
@@ -112,18 +112,18 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 let fixable: Vec<Issue> = group.iter().filter(|issue| issue.fix.is_some()).map(|&issue| issue.clone()).collect();
                 let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
                 if response.hovered() {
-                    ui.painter().rect_filled(rect, 0.0, t::HOVER);
+                    ui.painter().rect_filled(rect, 0.0, theme::HOVER);
                 }
-                let severity_color = if code.severity() == Severity::Error { t::ERROR } else { t::WARN };
+                let severity_color = if code.severity() == Severity::Error { theme::ERROR } else { theme::WARN };
                 let arrow_center = rect.left_center() + Vec2::new(11.0, 0.0);
                 let arrow = if expanded {
                     vec![arrow_center + Vec2::new(-4.0, -2.0), arrow_center + Vec2::new(4.0, -2.0), arrow_center + Vec2::new(0.0, 3.0)]
                 } else {
                     vec![arrow_center + Vec2::new(-2.0, -4.0), arrow_center + Vec2::new(3.0, 0.0), arrow_center + Vec2::new(-2.0, 4.0)]
                 };
-                ui.painter().add(egui::Shape::convex_polygon(arrow, t::WEAK, egui::Stroke::NONE));
+                ui.painter().add(egui::Shape::convex_polygon(arrow, theme::WEAK, egui::Stroke::NONE));
                 ui.painter().circle_filled(rect.left_center() + Vec2::new(24.0, 0.0), 4.0, severity_color);
-                ui.painter().text(rect.left_center() + Vec2::new(34.0, 0.0), egui::Align2::LEFT_CENTER, format!("{}  ({})", code.title(), group.len()), t::semibold(12.0), t::TEXT);
+                ui.painter().text(rect.left_center() + Vec2::new(34.0, 0.0), egui::Align2::LEFT_CENTER, format!("{}  ({})", code.title(), group.len()), theme::semibold(12.0), theme::TEXT);
                 if response.clicked() {
                     toggle_group = Some(code);
                 }
@@ -139,10 +139,10 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 for issue in group.iter().take(500) {
                     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
                     if response.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, t::HOVER);
+                        ui.painter().rect_filled(rect, 0.0, theme::HOVER);
                     }
                     let text_right = if issue.fix.is_some() { rect.right() - 76.0 } else { rect.right() - 8.0 };
-                    crate::panels::fit_text(ui, egui::pos2(rect.left() + 34.0, rect.center().y), &issue.message, t::TEXT, text_right - rect.left() - 38.0);
+                    crate::panels::fit_text(ui, egui::pos2(rect.left() + 34.0, rect.center().y), &issue.message, theme::TEXT, text_right - rect.left() - 38.0);
                     if issue.fix.is_some() {
                         let button_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 70.0, rect.top() + 1.0), Vec2::new(64.0, 20.0));
                         if ui.put(button_rect, egui::Button::new(tr!("Fix")).small()).clicked() {

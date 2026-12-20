@@ -2,7 +2,7 @@
 //! drawn with the mouse (or typed as coordinates), with the API size limit checked as it is drawn.
 
 use crate::app::App;
-use crate::theme as t;
+use crate::theme;
 use crate::view::View;
 use egui::{Color32, Key, PointerButton, Rect, Sense, Stroke, StrokeKind, Vec2};
 use i18n::tr;
@@ -20,12 +20,12 @@ pub struct DownloadDialog {
 }
 
 fn mercator_to_wgs84(bbox_mercator: [f64; 4]) -> [f64; 4] {
-    let ((south, west), (north, east)) = (osm::to_latlon([bbox_mercator[0], bbox_mercator[1]]), osm::to_latlon([bbox_mercator[2], bbox_mercator[3]]));
+    let ((south, west), (north, east)) = (osm::mercator_to_latlon([bbox_mercator[0], bbox_mercator[1]]), osm::mercator_to_latlon([bbox_mercator[2], bbox_mercator[3]]));
     [west, south, east, north]
 }
 
 fn wgs84_to_mercator(bbox_wgs84: [f64; 4]) -> [f64; 4] {
-    let (min_corner, max_corner) = (osm::to_merc(bbox_wgs84[1], bbox_wgs84[0]), osm::to_merc(bbox_wgs84[3], bbox_wgs84[2]));
+    let (min_corner, max_corner) = (osm::latlon_to_mercator(bbox_wgs84[1], bbox_wgs84[0]), osm::latlon_to_mercator(bbox_wgs84[3], bbox_wgs84[2]));
     [min_corner[0], min_corner[1], max_corner[0], max_corner[1]]
 }
 
@@ -40,21 +40,21 @@ impl App {
         let bbox_mercator = (area_square_degrees(visible_bbox_wgs84) <= api::MAX_AREA).then_some(visible_bbox);
         let mut view = self.view.clone();
         // the small map starts a little further out, so the area shows with some context around it
-        view.step = (view.step - 2).max(0);
-        self.dl = Some(DownloadDialog { view, bbox_mercator, drag_start: None, coordinates_tab: false, typed_bbox_wgs84: visible_bbox_wgs84, zoom_after_download: true });
+        view.zoom_step = (view.zoom_step - 2).max(0);
+        self.download_dialog_state = Some(DownloadDialog { view, bbox_mercator, drag_start: None, coordinates_tab: false, typed_bbox_wgs84: visible_bbox_wgs84, zoom_after_download: true });
     }
 
     pub fn download_dialog(&mut self, ctx: &egui::Context) {
-        use crate::dialog::{self as dialog, Head, Kind};
-        let Some(mut download) = self.dl.take() else { return };
+        use crate::dialog::{self as dialog, DialogHeader, ButtonKind};
+        let Some(mut download) = self.download_dialog_state.take() else { return };
         let mut chosen_new_layer: Option<bool> = None;
         let mut close = false;
         let title = tr!("Download from {server}", server = self.net.server.name);
         let target_layer_name = self.layer().map(|layer| layer.name.clone());
-        let (_, close_clicked) = dialog::modal(ctx, "download", 720.0, Head::new(&title).icon(crate::icons::icon!("download"), dialog::ICON_BLUE), |ui| {
+        let (_, close_clicked) = dialog::modal(ctx, "download", 720.0, DialogHeader::new(&title).icon(crate::icons::icon!("download"), dialog::ICON_BLUE), |ui| {
             let area_ok = dialog::body(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
-                if dialog::seg(ui, &mut download.coordinates_tab, [tr!("Map"), tr!("Coordinates")]) && download.coordinates_tab {
+                if dialog::segmented_switch(ui, &mut download.coordinates_tab, [tr!("Map"), tr!("Coordinates")]) && download.coordinates_tab {
                     if let Some(bbox) = download.bbox_mercator {
                         download.typed_bbox_wgs84 = mercator_to_wgs84(bbox);
                     }
@@ -87,14 +87,14 @@ impl App {
                         let bbox_wgs84 = mercator_to_wgs84(bbox_mercator);
                         let fits = area_square_degrees(bbox_wgs84) <= api::MAX_AREA;
                         // real surface, easier to judge than square degrees
-                        let mercator_scale = osm::merc_scale([(bbox_mercator[0] + bbox_mercator[2]) / 2.0, (bbox_mercator[1] + bbox_mercator[3]) / 2.0]);
+                        let mercator_scale = osm::mercator_scale_factor([(bbox_mercator[0] + bbox_mercator[2]) / 2.0, (bbox_mercator[1] + bbox_mercator[3]) / 2.0]);
                         let area_km2 = (bbox_mercator[2] - bbox_mercator[0]) * (bbox_mercator[3] - bbox_mercator[1]) / (mercator_scale * mercator_scale) / 1e6;
                         let area_text = i18n::format_decimal(area_km2, if area_km2 < 10.0 { 2 } else { 0 });
                         let coordinate = |value: f64| i18n::format_decimal(value, 4);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 14.0;
                             let corners = format!("{} {} – {} {}", coordinate(bbox_wgs84[1]), coordinate(bbox_wgs84[0]), coordinate(bbox_wgs84[3]), coordinate(bbox_wgs84[2]));
-                            ui.label(egui::RichText::new(corners).monospace().color(t::MENU_TEXT));
+                            ui.label(egui::RichText::new(corners).monospace().color(theme::MENU_TEXT));
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let (status_icon, status_color, status_text) = if fits {
@@ -118,13 +118,13 @@ impl App {
                 area_ok
             });
             dialog::footer(ui, |ui| {
-                if dialog::button(ui, tr!("Cancel"), Kind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     close = true;
                 }
-                if dialog::button(ui, tr!("Into a new layer"), Kind::Plain, area_ok).clicked() {
+                if dialog::button(ui, tr!("Into a new layer"), ButtonKind::Plain, area_ok).clicked() {
                     chosen_new_layer = Some(true);
                 }
-                if dialog::button(ui, tr!("Download"), Kind::Primary, area_ok).clicked() {
+                if dialog::button(ui, tr!("Download"), ButtonKind::Primary, area_ok).clicked() {
                     chosen_new_layer = Some(target_layer_name.is_none());
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -141,7 +141,7 @@ impl App {
                 self.download_area(ctx, mercator_to_wgs84(bbox_mercator), new_layer);
             }
             _ if close || close_clicked => {}
-            _ => self.dl = Some(download),
+            _ => self.download_dialog_state = Some(download),
         }
     }
 }
@@ -150,16 +150,16 @@ impl App {
 fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 300.0), Sense::click_and_drag());
     download.view.rect = rect;
-    download.view.ppp = ui.ctx().pixels_per_point();
+    download.view.pixels_per_point = ui.ctx().pixels_per_point();
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, t::MAP_BG);
+    painter.rect_filled(rect, 0.0, theme::MAP_BG);
     if let Some(osm_source) = app.imagery.sources.iter().position(|source| source.id == "osm") {
         app.imagery.draw(ui.ctx(), &painter, &download.view, osm_source, 1.0);
     }
     let to_screen_rect = |view: &View, bbox_mercator: [f64; 4]| Rect::from_two_pos(view.to_screen([bbox_mercator[0], bbox_mercator[1]]), view.to_screen([bbox_mercator[2], bbox_mercator[3]]));
     if let Some(layer) = app.layer() {
-        for downloaded_bbox in &layer.ds.bounds {
-            painter.rect(to_screen_rect(&download.view, *downloaded_bbox), 0.0, Color32::from_rgba_unmultiplied(90, 90, 90, 60), Stroke::new(1.0, t::WEAK), StrokeKind::Middle);
+        for downloaded_bbox in &layer.dataset.bounds {
+            painter.rect(to_screen_rect(&download.view, *downloaded_bbox), 0.0, Color32::from_rgba_unmultiplied(90, 90, 90, 60), Stroke::new(1.0, theme::WEAK), StrokeKind::Middle);
         }
     }
     // navigation: secondary or middle drag pans, wheel zooms around the pointer
@@ -174,10 +174,10 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     }
     // primary drag draws the area
     if response.drag_started_by(PointerButton::Primary) {
-        download.drag_start = response.interact_pointer_pos().map(|pointer| download.view.to_merc(pointer));
+        download.drag_start = response.interact_pointer_pos().map(|pointer| download.view.latlon_to_mercator(pointer));
     }
     if let (Some(start), Some(pointer), true) = (download.drag_start, response.interact_pointer_pos(), response.dragged_by(PointerButton::Primary)) {
-        let end = download.view.to_merc(pointer);
+        let end = download.view.latlon_to_mercator(pointer);
         download.bbox_mercator = Some([start[0].min(end[0]), start[1].min(end[1]), start[0].max(end[0]), start[1].max(end[1])]);
     }
     if response.drag_stopped() {
@@ -185,12 +185,12 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     }
     if let Some(bbox_mercator) = download.bbox_mercator {
         let fits = area_square_degrees(mercator_to_wgs84(bbox_mercator)) <= api::MAX_AREA;
-        let area_color = if fits { t::ACCENT } else { t::ERROR };
+        let area_color = if fits { theme::ACCENT } else { theme::ERROR };
         painter.rect(to_screen_rect(&download.view, bbox_mercator), 0.0, area_color.gamma_multiply(0.18), Stroke::new(1.5, area_color), StrokeKind::Middle);
     }
     // zoom buttons, top right, and the mouse help, bottom left
     let zoom_box = Rect::from_min_size(rect.right_top() + Vec2::new(-32.0, 6.0), Vec2::new(26.0, 50.0));
-    painter.rect(zoom_box, 3.0, crate::dialog::BG, Stroke::new(1.0, t::GROUP_SEP), StrokeKind::Inside);
+    painter.rect(zoom_box, 3.0, crate::dialog::BG, Stroke::new(1.0, theme::GROUP_SEP), StrokeKind::Inside);
     for (i, (icon, zoom_step)) in [(crate::icons::icon!("zoom-in"), 1), (crate::icons::icon!("zoom-out"), -1)].into_iter().enumerate() {
         let button_rect = Rect::from_min_size(zoom_box.min + Vec2::new(2.0, 2.0 + 24.0 * i as f32), Vec2::splat(22.0));
         let tooltip = if zoom_step > 0 { tr!("Zoom In") } else { tr!("Zoom Out") };
@@ -199,12 +199,12 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
         }
     }
     let mouse_help = tr!("Drag: choose the area. Right-drag: move. Wheel: zoom.");
-    let help_galley = painter.layout_no_wrap(mouse_help.into(), egui::FontId::proportional(11.0), t::STATUS_TEXT);
+    let help_galley = painter.layout_no_wrap(mouse_help.into(), egui::FontId::proportional(11.0), theme::STATUS_TEXT);
     let help_rect = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -6.0 - help_galley.size().y - 4.0), help_galley.size() + Vec2::new(12.0, 4.0));
     painter.rect_filled(help_rect, 2.0, Color32::from_rgba_unmultiplied(19, 21, 24, 217));
-    painter.galley(help_rect.min + Vec2::new(6.0, 2.0), help_galley, t::STATUS_TEXT);
+    painter.galley(help_rect.min + Vec2::new(6.0, 2.0), help_galley, theme::STATUS_TEXT);
     painter.rect_stroke(rect, 2.0, Stroke::new(1.0, crate::dialog::BOX_LINE), StrokeKind::Inside);
-    painter.text(rect.right_bottom() - Vec2::new(6.0, 4.0), egui::Align2::RIGHT_BOTTOM, tr!("© OpenStreetMap contributors"), egui::FontId::proportional(10.0), t::WEAK);
+    painter.text(rect.right_bottom() - Vec2::new(6.0, 4.0), egui::Align2::RIGHT_BOTTOM, tr!("© OpenStreetMap contributors"), egui::FontId::proportional(10.0), theme::WEAK);
     if response.hovered() && download.drag_start.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }

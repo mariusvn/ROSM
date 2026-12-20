@@ -9,7 +9,7 @@ use crate::view::View;
 use crate::Args;
 use egui::{Button, Key, RichText, Ui};
 use i18n::tr;
-use osm::{ops, DataSet, Edit, Kind, Prim};
+use osm::{ops, DataSet, Edit, Kind, Primitive};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -17,10 +17,10 @@ pub struct Layer {
     pub uid: String,
     pub name: String,
     pub path: Option<PathBuf>,
-    pub ds: DataSet,
-    pub sel: Vec<Prim>,
+    pub dataset: DataSet,
+    pub selection: Vec<Primitive>,
     pub gpu: LayerGpu,
-    /// `ds.version` at the last save to file / autosave.
+    /// `dataset.version` at the last save to file / autosave.
     pub saved: u64,
     pub autosaved: u64,
     pub visible: bool,
@@ -30,7 +30,7 @@ pub struct Layer {
 
 impl Layer {
     pub fn unsaved(&self) -> bool {
-        self.ds.version != self.saved
+        self.dataset.version != self.saved
     }
 }
 
@@ -80,9 +80,9 @@ enum Row<'a> {
 
 /// One 24 px row of the command palette or preset search: icon, name, group or shortcut on the right.
 fn list_row(ui: &mut Ui, selected: bool, label: &str, note: &str, row: Row) -> egui::Response {
-    use crate::theme as t;
+    use crate::theme;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
-    let background = if selected { t::SEL_BG } else if response.hovered() { t::HOVER } else { egui::Color32::TRANSPARENT };
+    let background = if selected { theme::SEL_BG } else if response.hovered() { theme::HOVER } else { egui::Color32::TRANSPARENT };
     ui.painter().rect_filled(rect, 0.0, background);
     let icon_rect = egui::Rect::from_center_size(rect.left_center() + egui::vec2(15.0, 0.0), egui::vec2(14.0, 14.0));
     let note_is_shortcut = match row {
@@ -92,15 +92,15 @@ fn list_row(ui: &mut Ui, selected: bool, label: &str, note: &str, row: Row) -> e
         }
         Row::Action(icon_source) => {
             if let Some(icon_source) = icon_source {
-                crate::icons::paint(ui, icon_source, icon_rect.center(), 14.0, if selected { t::SEL_ICON } else { t::STATUS_TEXT });
+                crate::icons::paint(ui, icon_source, icon_rect.center(), 14.0, if selected { theme::SEL_ICON } else { theme::STATUS_TEXT });
             }
             true
         }
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
-    ui.painter().text(rect.left_center() + egui::vec2(30.0, 0.0), egui::Align2::LEFT_CENTER, label, font.clone(), if selected { t::SEL_TEXT } else { t::TEXT });
+    ui.painter().text(rect.left_center() + egui::vec2(30.0, 0.0), egui::Align2::LEFT_CENTER, label, font.clone(), if selected { theme::SEL_TEXT } else { theme::TEXT });
     let note_font = if note_is_shortcut { egui::FontId::monospace(11.5) } else { font };
-    ui.painter().text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, note, note_font, if selected { t::SEL_NOTE } else { crate::dialog::HINT });
+    ui.painter().text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, note, note_font, if selected { theme::SEL_NOTE } else { crate::dialog::HINT });
     if selected {
         response.scroll_to_me(None);
     }
@@ -184,7 +184,7 @@ pub struct App {
     pub render_state: Option<egui_wgpu::RenderState>,
     pub view3d: crate::view3d::View3d,
     pub editor3d: crate::building3d::Editor,
-    pub km: Keymap,
+    pub keymap: Keymap,
     pub presets: presets::Presets,
     pub panels: Panels,
     pub map: MapState,
@@ -219,12 +219,12 @@ pub struct App {
     dump_requested: bool,
     pub show_perf: bool,
     pub imagery: crate::imagery::Imagery,
-    pub dl: Option<crate::download::DownloadDialog>,
+    pub download_dialog_state: Option<crate::download::DownloadDialog>,
     pub tool_dialog: Option<crate::tools_ui::ToolDialog>,
     pub validation: Option<crate::validation::Results>,
     /// Current and previous non-empty selections (layer uid, objects), for "paste tags from previous selection".
-    pub sel_now: Option<(String, Vec<Prim>)>,
-    pub sel_prev: Option<(String, Vec<Prim>)>,
+    pub sel_now: Option<(String, Vec<Primitive>)>,
+    pub sel_prev: Option<(String, Vec<Primitive>)>,
     imagery_offset_dialog_open: bool,
     custom_source_form: Option<CustomSourceForm>,
     /// Language saved in the settings, applied at the next start.
@@ -295,7 +295,7 @@ impl App {
             render_state: cc.wgpu_render_state.clone(),
             view3d: Default::default(),
             editor3d: Default::default(),
-            km: Keymap::load(),
+            keymap: Keymap::load(),
             presets,
             panels: Panels::default(),
             map: MapState::default(),
@@ -324,7 +324,7 @@ impl App {
             dump_requested: false,
             show_perf: false,
             imagery: Default::default(),
-            dl: None,
+            download_dialog_state: None,
             tool_dialog: None,
             validation: None,
             sel_now: None,
@@ -356,13 +356,13 @@ impl App {
                     let values: Vec<f64> = saved_view.split(',').filter_map(|value| value.parse().ok()).collect();
                     if let [x, y, step] = values[..] {
                         app.view.center = [x, y];
-                        app.view.step = step as i32;
+                        app.view.zoom_step = step as i32;
                     }
                 }
             }
         }
-        if !app.km.errors.is_empty() {
-            app.error(tr!("keymap.txt: {errors}", errors = app.km.errors.join("; ")));
+        if !app.keymap.errors.is_empty() {
+            app.error(tr!("keymap.txt: {errors}", errors = app.keymap.errors.join("; ")));
         }
         for path in std::mem::take(&mut app.args.files) {
             app.open(&cc.egui_ctx, path, None);
@@ -392,14 +392,14 @@ impl App {
         format!("{unix_millis}-{}", self.uid_counter)
     }
 
-    pub fn add_layer(&mut self, name: String, ds: DataSet, path: Option<PathBuf>, uid: Option<String>) {
+    pub fn add_layer(&mut self, name: String, dataset: DataSet, path: Option<PathBuf>, uid: Option<String>) {
         let uid = uid.unwrap_or_else(|| self.new_uid());
-        let version = ds.version;
+        let version = dataset.version;
         let is_first_layer = self.layers.is_empty();
-        if ds.missing_refs > 0 {
-            self.error(tr!("{layer}: {count} nodes missing from the file were skipped: this layer cannot be uploaded", layer = name, count = ds.missing_refs));
+        if dataset.missing_refs > 0 {
+            self.error(tr!("{layer}: {count} nodes missing from the file were skipped: this layer cannot be uploaded", layer = name, count = dataset.missing_refs));
         }
-        self.layers.push(Layer { uid, name, path, ds, sel: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true, upload_blocked: None });
+        self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true, upload_blocked: None });
         self.active = Some(self.layers.len() - 1);
         if is_first_layer {
             self.zoom_data();
@@ -412,7 +412,7 @@ impl App {
         let (loaded_sender, ctx) = (self.loaded_sender.clone(), ctx.clone());
         // a large .pbf is read only inside the view, when the view is small enough (same limit as the API)
         let visible = self.view.visible();
-        let ((south, west), (north, east)) = (osm::to_latlon([visible[0], visible[1]]), osm::to_latlon([visible[2], visible[3]]));
+        let ((south, west), (north, east)) = (osm::mercator_to_latlon([visible[0], visible[1]]), osm::mercator_to_latlon([visible[2], visible[3]]));
         let read_area = (self.view.rect.width() > 0.0 && (east - west) * (north - south) <= 0.25).then_some([west, south, east, north]);
         std::thread::spawn(move || {
             let result = osm::read_file(&path, read_area).map_err(|e| format!("{e:#}"));
@@ -433,9 +433,9 @@ impl App {
             }
             let layer_name = if loaded.recovered_uid.is_some() { tr!("Recovered {name}", name = loaded.file_name) } else { loaded.file_name };
             match loaded.result {
-                Ok(ds) => {
+                Ok(dataset) => {
                     let recovered = loaded.recovered_uid.is_some();
-                    self.add_layer(layer_name, ds, loaded.save_path, loaded.recovered_uid);
+                    self.add_layer(layer_name, dataset, loaded.save_path, loaded.recovered_uid);
                     if recovered {
                         // recovered data is not saved anywhere yet
                         self.layers.last_mut().unwrap().saved = u64::MAX;
@@ -460,10 +460,10 @@ impl App {
                 None => return false,
             },
         };
-        match write_atomic(&path, &osm::write_osm(&layer.ds)) {
+        match write_atomic(&path, &osm::write_osm(&layer.dataset)) {
             Ok(()) => {
                 let layer = &mut self.layers[layer_index];
-                layer.saved = layer.ds.version;
+                layer.saved = layer.dataset.version;
                 layer.name = file_name(&path);
                 layer.path = Some(path.clone());
                 self.info(tr!("Saved: {path}", path = path.display()));
@@ -485,7 +485,7 @@ impl App {
         // ROSM_AUTOSAVE_SECS overrides the 60 s period (tests)
         let period_seconds: f64 = std::env::var("ROSM_AUTOSAVE_SECS").ok().and_then(|value| value.parse().ok()).unwrap_or(60.0);
         let now = ctx.input(|input| input.time);
-        let any_layer_changed = self.layers.iter().any(|layer| layer.ds.version != layer.autosaved);
+        let any_layer_changed = self.layers.iter().any(|layer| layer.dataset.version != layer.autosaved);
         if !any_layer_changed {
             self.last_autosave = now;
             return;
@@ -504,12 +504,12 @@ impl App {
             return self.error(tr!("Autosave failed: {error}", error = e));
         }
         for i in 0..self.layers.len() {
-            if self.layers[i].ds.version == self.layers[i].autosaved {
+            if self.layers[i].dataset.version == self.layers[i].autosaved {
                 continue;
             }
             let path = self.autosave_path(&self.layers[i]).unwrap();
-            match write_atomic(&path, &osm::write_osm(&self.layers[i].ds)) {
-                Ok(()) => self.layers[i].autosaved = self.layers[i].ds.version,
+            match write_atomic(&path, &osm::write_osm(&self.layers[i].dataset)) {
+                Ok(()) => self.layers[i].autosaved = self.layers[i].dataset.version,
                 Err(e) => self.error(tr!("Autosave failed: {error}", error = e)),
             }
         }
@@ -535,7 +535,7 @@ impl App {
 
     fn zoom_data(&mut self) {
         let Some(layer) = self.layer() else { return };
-        let data_bbox = osm::bbox(layer.ds.nodes.iter().filter(|node| !node.meta.deleted).map(|node| node.pos)).or_else(|| layer.ds.bounds.first().copied());
+        let data_bbox = osm::bbox(layer.dataset.nodes.iter().filter(|node| !node.meta.deleted).map(|node| node.pos)).or_else(|| layer.dataset.bounds.first().copied());
         if let Some(data_bbox) = data_bbox {
             self.view.fit(data_bbox);
         }
@@ -543,27 +543,27 @@ impl App {
 
     pub fn zoom_selection(&mut self) {
         let Some(layer) = self.layer() else { return };
-        let selection_bbox = layer.sel.iter().filter_map(|&prim| layer.ds.prim_bbox(prim)).reduce(osm::union);
+        let selection_bbox = layer.selection.iter().filter_map(|&prim| layer.dataset.prim_bbox(prim)).reduce(osm::union);
         match selection_bbox {
             Some(selection_bbox) => {
                 self.view.fit(selection_bbox);
-                self.view.step = self.view.step.min(19 * crate::view::STEPS_PER_LEVEL);
+                self.view.zoom_step = self.view.zoom_step.min(19 * crate::view::STEPS_PER_LEVEL);
             }
             None => self.info(tr!("Nothing selected")),
         }
     }
 
     /// Runs an editing action as one undo step; a failed action leaves the data untouched.
-    pub fn op(&mut self, name: &str, f: impl FnOnce(&mut Edit, &[Prim]) -> ops::R) {
+    pub fn op(&mut self, name: &str, f: impl FnOnce(&mut Edit, &[Primitive]) -> ops::EditResult) {
         let Some(layer) = self.layer_mut() else { return self.error(tr!("No active layer")) };
-        let selection = layer.sel.clone();
-        let mut edit = layer.ds.edit();
+        let selection = layer.selection.clone();
+        let mut edit = layer.dataset.edit();
         match f(&mut edit, &selection) {
             Ok(()) => {
                 edit.commit(name);
                 let layer = self.layer_mut().unwrap();
-                let ds = &layer.ds;
-                layer.sel.retain(|&prim| ds.is_live(prim));
+                let dataset = &layer.dataset;
+                layer.selection.retain(|&prim| dataset.is_live(prim));
                 self.info(name.to_string());
             }
             Err(message) => {
@@ -575,17 +575,17 @@ impl App {
 
     fn copy(&mut self, ctx: &egui::Context) {
         let Some(layer) = self.layer() else { return };
-        let ds = &layer.ds;
+        let dataset = &layer.dataset;
         let mut nodes: Vec<u32> = Vec::new();
         let mut ways: Vec<u32> = Vec::new();
-        for &prim in &layer.sel {
+        for &prim in &layer.selection {
             match prim {
-                Prim::Node(node) => nodes.push(node),
-                Prim::Way(way) => {
+                Primitive::Node(node) => nodes.push(node),
+                Primitive::Way(way) => {
                     ways.push(way);
-                    nodes.extend(&ds.ways[way as usize].nodes);
+                    nodes.extend(&dataset.ways[way as usize].nodes);
                 }
-                Prim::Rel(_) => {}
+                Primitive::Relation(_) => {}
             }
         }
         nodes.sort_unstable();
@@ -595,18 +595,18 @@ impl App {
         }
         let index_in_clip = |node: u32| nodes.binary_search(&node).unwrap();
         let clip = Clip {
-            nodes: nodes.iter().map(|&node| (ds.nodes[node as usize].pos, ds.tag_pairs(Prim::Node(node)))).collect(),
-            ways: ways.iter().map(|&way| (ds.ways[way as usize].nodes.iter().map(|&node| index_in_clip(node)).collect(), ds.tag_pairs(Prim::Way(way)))).collect(),
+            nodes: nodes.iter().map(|&node| (dataset.nodes[node as usize].pos, dataset.tag_pairs(Primitive::Node(node)))).collect(),
+            ways: ways.iter().map(|&way| (dataset.ways[way as usize].nodes.iter().map(|&node| index_in_clip(node)).collect(), dataset.tag_pairs(Primitive::Way(way)))).collect(),
             center: {
-                let nodes_bbox = osm::bbox(nodes.iter().map(|&node| ds.nodes[node as usize].pos)).unwrap();
+                let nodes_bbox = osm::bbox(nodes.iter().map(|&node| dataset.nodes[node as usize].pos)).unwrap();
                 [(nodes_bbox[0] + nodes_bbox[2]) / 2.0, (nodes_bbox[1] + nodes_bbox[3]) / 2.0]
             },
         };
         // tags as text on the system clipboard, so they paste anywhere (and back with Ctrl+Shift+V)
-        let mut tag_lines: Vec<String> = layer.sel.iter().flat_map(|&prim| ds.tag_pairs(prim)).map(|(key, value)| format!("{key}={value}")).collect();
+        let mut tag_lines: Vec<String> = layer.selection.iter().flat_map(|&prim| dataset.tag_pairs(prim)).map(|(key, value)| format!("{key}={value}")).collect();
         tag_lines.dedup();
         ctx.copy_text(tag_lines.join("\n"));
-        let copied_count = layer.sel.len();
+        let copied_count = layer.selection.len();
         self.clipboard = Some(clip);
         self.info(if copied_count == 1 { tr!("1 object copied").to_string() } else { tr!("{count} objects copied", count = copied_count) });
     }
@@ -618,7 +618,7 @@ impl App {
         let clip_nodes = clip.nodes.clone();
         let clip_ways = clip.ways.clone();
         let Some(layer) = self.layer_mut() else { return };
-        let mut edit = layer.ds.edit();
+        let mut edit = layer.dataset.edit();
         let new_node_ids: Vec<u32> = clip_nodes
             .iter()
             .map(|(pos, tags)| {
@@ -626,16 +626,16 @@ impl App {
                 edit.add_node([pos[0] + dx, pos[1] + dy], tags)
             })
             .collect();
-        let mut new_selection: Vec<Prim> = Vec::new();
+        let mut new_selection: Vec<Primitive> = Vec::new();
         for (node_indices, tags) in &clip_ways {
             let tags = edit.intern_tags(tags);
-            new_selection.push(Prim::Way(edit.add_way(node_indices.iter().map(|&i| new_node_ids[i]).collect(), tags)));
+            new_selection.push(Primitive::Way(edit.add_way(node_indices.iter().map(|&i| new_node_ids[i]).collect(), tags)));
         }
         if new_selection.is_empty() {
-            new_selection = new_node_ids.iter().map(|&node| Prim::Node(node)).collect();
+            new_selection = new_node_ids.iter().map(|&node| Primitive::Node(node)).collect();
         }
         edit.commit(tr!("Paste"));
-        layer.sel = new_selection;
+        layer.selection = new_selection;
     }
 
     fn paste_tags(&mut self, ctx: &egui::Context) {
@@ -688,9 +688,9 @@ impl App {
             Undo | Redo => {
                 self.map.finish_draw();
                 let Some(layer) = self.layer_mut() else { return };
-                let undone_or_redone = if action == Undo { layer.ds.undo() } else { layer.ds.redo() };
-                let ds = &layer.ds;
-                layer.sel.retain(|&prim| ds.is_live(prim));
+                let undone_or_redone = if action == Undo { layer.dataset.undo() } else { layer.dataset.redo() };
+                let dataset = &layer.dataset;
+                layer.selection.retain(|&prim| dataset.is_live(prim));
                 match undone_or_redone {
                     Some(name) if action == Undo => self.info(tr!("Undone: {action}", action = name)),
                     Some(name) => self.info(tr!("Redone: {action}", action = name)),
@@ -703,7 +703,7 @@ impl App {
             Delete => self.op(tr!("Delete"), ops::delete),
             SelectAll => {
                 if let Some(layer) = self.layer_mut() {
-                    layer.sel = layer.ds.live_prims().collect();
+                    layer.selection = layer.dataset.live_prims().collect();
                 }
             }
             SelectNone => {
@@ -712,7 +712,7 @@ impl App {
                 } else if self.mode == Mode::Draw && self.map.drawing() {
                     self.map.finish_draw();
                 } else if let Some(layer) = self.layer_mut() {
-                    layer.sel.clear();
+                    layer.selection.clear();
                 }
             }
             ModeSelect => self.set_mode(Mode::Select),
@@ -731,7 +731,7 @@ impl App {
             MergeNodes => self.op(tr!("Merge Nodes"), ops::merge_nodes),
             JoinNode => {
                 // 6 screen pixels, in projected metres
-                let snap_tolerance = 6.0 * self.view.mpp();
+                let snap_tolerance = 6.0 * self.view.mercator_metres_per_point();
                 self.op(tr!("Join Node to Way"), |edit, selection| ops::join_node_to_way(edit, selection, snap_tolerance));
             }
             Unglue => self.op(tr!("Unglue Ways"), ops::unglue),
@@ -772,7 +772,7 @@ impl App {
                 for field in &item.fields {
                     match field {
                         presets::Field::Key { key, value } => edit.set_tag(prim, key, Some(value)),
-                        presets::Field::Check { key, on, default_on: true, .. } if edit.ds().tag(prim, key).is_none() => edit.set_tag(prim, key, Some(on)),
+                        presets::Field::Check { key, on, default_on: true, .. } if edit.dataset().tag(prim, key).is_none() => edit.set_tag(prim, key, Some(on)),
                         _ => {}
                     }
                 }
@@ -783,7 +783,7 @@ impl App {
     }
 
     fn menu_item(&mut self, ui: &mut Ui, action: Action) {
-        let shortcut = self.km.text(ui.ctx(), action);
+        let shortcut = self.keymap.text(ui.ctx(), action);
         if ui.add(Button::new(action.label()).shortcut_text(shortcut)).clicked() {
             self.pending.push(action);
             ui.close();
@@ -981,19 +981,19 @@ impl App {
     }
 
     fn imagery_dialogs(&mut self, ctx: &egui::Context) {
-        use crate::dialog::{self as d, Head, Kind};
+        use crate::dialog::{self as dialog, DialogHeader, ButtonKind};
         if self.imagery_offset_dialog_open {
             let mut open = true;
             match self.imagery.active.and_then(|i| self.imagery.sources.get(i)).map(|source| (source.id.clone(), source.name.clone())) {
                 Some((source_id, source_name)) => {
-                    d::window(ctx, "imagery_offset", 300.0, Head::new(tr!("Imagery offset")), &mut open, |ui| {
+                    dialog::window(ctx, "imagery_offset", 300.0, DialogHeader::new(tr!("Imagery offset")), &mut open, |ui| {
                         // east and north offset in metres
                         let offset = self.imagery.offsets.entry(source_id).or_insert([0.0, 0.0]);
-                        d::body(ui, |ui| {
-                            d::hint(ui, tr!("{source}, in metres", source = source_name));
+                        dialog::body(ui, |ui| {
+                            dialog::hint(ui, tr!("{source}, in metres", source = source_name));
                             egui::Grid::new("offset").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                                 for (label, metres) in [tr!("East"), tr!("North")].into_iter().zip(offset.iter_mut()) {
-                                    d::label(ui, label);
+                                    dialog::label(ui, label);
                                     ui.add_sized(
                                         [96.0, 22.0],
                                         egui::DragValue::new(metres).speed(0.05).max_decimals(2).suffix(" m").custom_formatter(|value, _| i18n::format_decimal(value, 2).replace('-', "−")),
@@ -1001,11 +1001,11 @@ impl App {
                                     ui.end_row();
                                 }
                             });
-                            d::hint(ui, tr!("Drag a value to adjust it, double-click to type it."));
+                            dialog::hint(ui, tr!("Drag a value to adjust it, double-click to type it."));
                         });
-                        d::footer(ui, |ui| {
+                        dialog::footer(ui, |ui| {
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                if d::button(ui, tr!("Reset"), Kind::Plain, true).clicked() {
+                                if dialog::button(ui, tr!("Reset"), ButtonKind::Plain, true).clicked() {
                                     *offset = [0.0, 0.0];
                                 }
                             });
@@ -1018,40 +1018,40 @@ impl App {
         }
         if let Some(form) = &mut self.custom_source_form {
             let (mut add_clicked, mut cancel_clicked) = (false, false);
-            let (_, close_clicked) = d::modal(ctx, "custom_source", 400.0, Head::new(tr!("Add tile source")), |ui| {
-                let form_valid = d::body(ui, |ui| {
-                    d::label(ui, tr!("Name"));
+            let (_, close_clicked) = dialog::modal(ctx, "custom_source", 400.0, DialogHeader::new(tr!("Add tile source")), |ui| {
+                let form_valid = dialog::body(ui, |ui| {
+                    dialog::label(ui, tr!("Name"));
                     ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(f32::INFINITY));
                     ui.add_space(4.0);
-                    d::label(ui, tr!("Tile URL"));
+                    dialog::label(ui, tr!("Tile URL"));
                     ui.add(egui::TextEdit::singleline(&mut form.url).font(egui::TextStyle::Monospace).hint_text("https://example.org/{z}/{x}/{y}.png").desired_width(f32::INFINITY));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        d::hint(ui, tr!("Variables:"));
-                        ui.label(RichText::new("{z} {x} {y}").monospace().color(d::HINT));
-                        d::hint(ui, ",");
-                        ui.label(RichText::new("{-y}").monospace().color(d::HINT));
-                        d::hint(ui, tr!("in TMS,"));
-                        ui.label(RichText::new("{switch:a,b,c}").monospace().color(d::HINT));
+                        dialog::hint(ui, tr!("Variables:"));
+                        ui.label(RichText::new("{z} {x} {y}").monospace().color(dialog::HINT));
+                        dialog::hint(ui, ",");
+                        ui.label(RichText::new("{-y}").monospace().color(dialog::HINT));
+                        dialog::hint(ui, tr!("in TMS,"));
+                        ui.label(RichText::new("{switch:a,b,c}").monospace().color(dialog::HINT));
                     });
                     ui.add_space(4.0);
                     let max_zoom_valid = form.max_zoom.trim().parse::<u8>().is_ok_and(|zoom| zoom <= 24);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        d::label(ui, tr!("Maximum zoom"));
+                        dialog::label(ui, tr!("Maximum zoom"));
                         let response = ui.add(egui::TextEdit::singleline(&mut form.max_zoom).desired_width(44.0));
                         if !max_zoom_valid {
-                            d::mark_invalid(ui, &response);
+                            dialog::mark_invalid(ui, &response);
                         }
                     });
                     ui.add_space(4.0);
-                    d::hint(ui, tr!("Only add sources whose licence allows mapping for OSM."));
+                    dialog::hint(ui, tr!("Only add sources whose licence allows mapping for OSM."));
                     let url = &form.url;
                     !form.name.trim().is_empty() && url.starts_with("http") && url.contains("{z}") && url.contains("{x}") && (url.contains("{y}") || url.contains("{-y}")) && max_zoom_valid
                 });
-                d::footer(ui, |ui| {
-                    cancel_clicked = d::button(ui, tr!("Cancel"), Kind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape));
-                    add_clicked = d::button(ui, tr!("Add"), Kind::Primary, form_valid).clicked();
+                dialog::footer(ui, |ui| {
+                    cancel_clicked = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape));
+                    add_clicked = dialog::button(ui, tr!("Add"), ButtonKind::Primary, form_valid).clicked();
                 });
             });
             if add_clicked {
@@ -1089,8 +1089,8 @@ impl App {
 
     fn enabled(&self, action: Action) -> bool {
         match action {
-            Action::Undo => self.layer().is_some_and(|layer| !layer.ds.undo_stack.is_empty()),
-            Action::Redo => self.layer().is_some_and(|layer| !layer.ds.redo_stack.is_empty()),
+            Action::Undo => self.layer().is_some_and(|layer| !layer.dataset.undo_stack.is_empty()),
+            Action::Redo => self.layer().is_some_and(|layer| !layer.dataset.redo_stack.is_empty()),
             Action::Save => self.layer().is_some(),
             _ => true,
         }
@@ -1098,7 +1098,7 @@ impl App {
 
     /// Icon button that queues an action; the tooltip gives its name and shortcut.
     fn tool_button(&mut self, ui: &mut Ui, icon_source: egui::ImageSource<'static>, action: Action, pressed: bool) {
-        let tooltip = format!("{}  {}", action.label(), self.km.text(ui.ctx(), action));
+        let tooltip = format!("{}  {}", action.label(), self.keymap.text(ui.ctx(), action));
         if crate::icons::button(ui, 28.0, icon_source, tooltip.trim_end(), self.enabled(action), pressed).clicked() {
             self.pending.push(action);
         }
@@ -1166,7 +1166,7 @@ impl App {
 
     /// Fixed cells like JOSM's status bar, so nothing jumps when the pointer leaves the map.
     fn status_bar(&mut self, ui: &mut Ui) {
-        use crate::theme as t;
+        use crate::theme;
         let font = egui::FontId::proportional(11.0);
         let mut cell_left = ui.max_rect().left();
         let bar_y_range = ui.max_rect().y_range();
@@ -1174,34 +1174,34 @@ impl App {
             let cell_rect = egui::Rect::from_x_y_ranges(cell_left..=cell_left + width, bar_y_range);
             ui.painter().with_clip_rect(cell_rect.shrink2(egui::vec2(10.0, 0.0))).text(cell_rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, text, font.clone(), color);
             if right_border {
-                ui.painter().vline(cell_rect.right() - 0.5, bar_y_range.clone(), egui::Stroke::new(1.0, t::BORDER));
+                ui.painter().vline(cell_rect.right() - 0.5, bar_y_range.clone(), egui::Stroke::new(1.0, theme::BORDER));
             }
             cell_left += width;
         };
-        let (latitude_text, longitude_text) = match self.map.mouse.map(osm::to_latlon) {
+        let (latitude_text, longitude_text) = match self.map.mouse.map(osm::mercator_to_latlon) {
             Some((latitude, longitude)) => (format!("lat {}", format_coordinate(latitude)), format!("lon {}", format_coordinate(longitude))),
             None => ("lat —".into(), "lon —".into()),
         };
-        cell(ui, 104.0, &latitude_text, t::STATUS_TEXT, true);
-        cell(ui, 104.0, &longitude_text, t::STATUS_TEXT, true);
+        cell(ui, 104.0, &latitude_text, theme::STATUS_TEXT, true);
+        cell(ui, 104.0, &longitude_text, theme::STATUS_TEXT, true);
         let heading_text = self.map.heading.map(|heading| tr!("heading {degrees}°", degrees = format!("{heading:.0}"))).unwrap_or_else(|| tr!("heading —").into());
-        cell(ui, 84.0, &heading_text, t::STATUS_TEXT, true);
+        cell(ui, 84.0, &heading_text, theme::STATUS_TEXT, true);
         let distance_text = self.map.measure.clone().unwrap_or_else(|| tr!("dist. —").into());
-        cell(ui, 132.0, &distance_text, t::STATUS_TEXT, true);
+        cell(ui, 132.0, &distance_text, theme::STATUS_TEXT, true);
         let hovered_name = match (self.map.hover, self.layer()) {
-            (Some(prim), Some(layer)) => layer.ds.tag(prim, "name").map(str::to_string).unwrap_or_else(|| self.map.hover_text.clone().unwrap_or_default()),
+            (Some(prim), Some(layer)) => layer.dataset.tag(prim, "name").map(str::to_string).unwrap_or_else(|| self.map.hover_text.clone().unwrap_or_default()),
             _ => String::new(),
         };
-        cell(ui, 190.0, &hovered_name, t::MENU_TEXT, true);
+        cell(ui, 190.0, &hovered_name, theme::MENU_TEXT, true);
         let busy = !self.loading_files.is_empty() || self.net.busy.is_some();
         let (text, color) = if let Some(busy_text) = &self.net.busy {
-            (busy_text.clone(), t::TEXT)
+            (busy_text.clone(), theme::TEXT)
         } else if !self.loading_files.is_empty() {
-            (tr!("Loading {files}…", files = self.loading_files.join(", ")), t::TEXT)
+            (tr!("Loading {files}…", files = self.loading_files.join(", ")), theme::TEXT)
         } else if let Some((message, is_error)) = &self.status_message {
-            (message.clone(), if *is_error { t::ERROR } else { t::MENU_TEXT })
+            (message.clone(), if *is_error { theme::ERROR } else { theme::MENU_TEXT })
         } else {
-            (self.mode.help().to_string(), t::STATUS_TEXT)
+            (self.mode.help().to_string(), theme::STATUS_TEXT)
         };
         if busy {
             ui.put(egui::Rect::from_center_size(egui::pos2(cell_left + 14.0, ui.max_rect().center().y), egui::vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
@@ -1224,7 +1224,7 @@ impl App {
         let mut hits: Vec<(String, String, Option<Action>, Option<usize>)> = ALL
             .iter()
             .filter(|action| action.label().to_lowercase().contains(&query))
-            .map(|&action| (action.label().to_string(), self.km.text(ctx, action), Some(action), None))
+            .map(|&action| (action.label().to_string(), self.keymap.text(ctx, action), Some(action), None))
             .collect();
         if query.len() >= 2 {
             hits.extend(self.presets.search(&query, None).into_iter().take(30).map(|i| (self.presets.items[i].name.clone(), crate::panels::group_path(&self.presets.items[i].group), None, Some(i))));
@@ -1272,8 +1272,8 @@ impl App {
 
     fn selection_target(&self) -> Option<presets::Target> {
         let layer = self.layer()?;
-        let first_selected = *layer.sel.first()?;
-        Some(crate::panels::target(&layer.ds, first_selected))
+        let first_selected = *layer.selection.first()?;
+        Some(crate::panels::target(&layer.dataset, first_selected))
     }
 
     fn preset_search_ui(&mut self, ctx: &egui::Context) {
@@ -1324,14 +1324,14 @@ impl App {
             return;
         }
         let mut open = true;
-        let keymap = &self.km;
-        crate::dialog::window(ctx, "keyboard_shortcuts", 380.0, crate::dialog::Head::new(tr!("Keyboard Shortcuts")), &mut open, |ui| {
+        let keymap = &self.keymap;
+        crate::dialog::window(ctx, "keyboard_shortcuts", 380.0, crate::dialog::DialogHeader::new(tr!("Keyboard Shortcuts")), &mut open, |ui| {
             crate::dialog::body(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
                     let rows: Vec<[crate::dialog::Cell; 2]> = ALL
                         .iter()
                         .map(|&action| {
-                            let shortcuts: Vec<String> = keymap.binds.iter().filter(|bind| bind.1 == action).map(|bind| ctx.format_shortcut(&bind.0)).collect();
+                            let shortcuts: Vec<String> = keymap.bindings.iter().filter(|bind| bind.1 == action).map(|bind| ctx.format_shortcut(&bind.0)).collect();
                             [crate::dialog::Cell::plain(action.label()), crate::dialog::Cell::mono(&shortcuts.join(", "))]
                         })
                         .collect();
@@ -1351,27 +1351,27 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
-        use crate::dialog::{self as d, Head, Kind};
+        use crate::dialog::{self as dialog, DialogHeader, ButtonKind};
         if !self.autosaves_to_recover.is_empty() {
             let mut restore_chosen = None;
             let autosave_count = self.autosaves_to_recover.len();
-            d::modal(ctx, "recover", 380.0, Head::new(tr!("Recover data?")).no_close(), |ui| {
-                d::body(ui, |ui| {
+            dialog::modal(ctx, "recover", 380.0, DialogHeader::new(tr!("Recover data?")).no_close(), |ui| {
+                dialog::body(ui, |ui| {
                     let unsaved_layers = if autosave_count == 1 { tr!("1 unsaved layer").to_string() } else { tr!("{count} unsaved layers", count = autosave_count) };
                     ui.label(tr!("The previous session ended with {layers}. An autosave exists.", layers = unsaved_layers));
-                    d::list_box(ui, |ui| {
+                    dialog::list_box(ui, |ui| {
                         for (i, path) in self.autosaves_to_recover.iter().enumerate() {
                             let age = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().and_then(|modified| modified.elapsed().ok()).map(|elapsed| time_ago(elapsed.as_secs())).unwrap_or_default();
-                            d::row(ui, i == 0, None, &file_name(path), true, &age);
+                            dialog::row(ui, i == 0, None, &file_name(path), true, &age);
                         }
                     });
                 });
-                d::footer(ui, |ui| {
-                    if d::button(ui, tr!("Restore"), Kind::Primary, true).clicked() {
+                dialog::footer(ui, |ui| {
+                    if dialog::button(ui, tr!("Restore"), ButtonKind::Primary, true).clicked() {
                         restore_chosen = Some(true);
                     }
-                    d::spacer(ui, 80.0);
-                    if d::button(ui, tr!("Delete"), Kind::Danger, true).on_hover_text(tr!("Erases these backups: the changes are lost")).clicked() {
+                    dialog::spacer(ui, 80.0);
+                    if dialog::button(ui, tr!("Delete"), ButtonKind::Danger, true).on_hover_text(tr!("Erases these backups: the changes are lost")).clicked() {
                         restore_chosen = Some(false);
                     }
                 });
@@ -1397,8 +1397,8 @@ impl App {
         const CANCEL: u8 = 2;
         if let Some(layer_index) = self.close_layer_dialog {
             let mut choice = None;
-            let (_, close_clicked) = d::modal(ctx, "close_layer", 380.0, Head::new(tr!("Unsaved changes")), |ui| {
-                d::body(ui, |ui| {
+            let (_, close_clicked) = dialog::modal(ctx, "close_layer", 380.0, DialogHeader::new(tr!("Unsaved changes")), |ui| {
+                dialog::body(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
@@ -1406,20 +1406,20 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             ui.label(tr!("The layer "));
-                            ui.label(RichText::new(&self.layers[layer_index].name).color(d::STRONG));
+                            ui.label(RichText::new(&self.layers[layer_index].name).color(dialog::STRONG));
                             ui.label(tr!(" has unsaved changes. Save them before closing it?"));
                         });
                     });
                 });
-                d::footer(ui, |ui| {
-                    if d::button(ui, tr!("Cancel"), Kind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape)) {
+                dialog::footer(ui, |ui| {
+                    if dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape)) {
                         choice = Some(CANCEL);
                     }
-                    if d::button(ui, tr!("Save"), Kind::Primary, true).clicked() {
+                    if dialog::button(ui, tr!("Save"), ButtonKind::Primary, true).clicked() {
                         choice = Some(SAVE);
                     }
-                    d::spacer(ui, 130.0);
-                    if d::button(ui, tr!("Don't save"), Kind::Danger, true).clicked() {
+                    dialog::spacer(ui, 130.0);
+                    if dialog::button(ui, tr!("Don't save"), ButtonKind::Danger, true).clicked() {
                         choice = Some(DISCARD);
                     }
                 });
@@ -1444,27 +1444,27 @@ impl App {
         }
         if self.quit_dialog_open {
             let mut choice = None;
-            let (_, close_clicked) = d::modal(ctx, "quit", 420.0, Head::new(tr!("Quit rosm?")), |ui| {
-                d::body(ui, |ui| {
+            let (_, close_clicked) = dialog::modal(ctx, "quit", 420.0, DialogHeader::new(tr!("Quit rosm?")), |ui| {
+                dialog::body(ui, |ui| {
                     ui.label(tr!("These layers have unsaved changes:"));
-                    d::list_box(ui, |ui| {
+                    dialog::list_box(ui, |ui| {
                         for (row_index, layer) in self.layers.iter().filter(|layer| layer.unsaved()).enumerate() {
-                            let changes = layer.ds.changes();
+                            let changes = layer.dataset.changes();
                             let change_count = changes.create + changes.modify + changes.delete;
                             let note = if change_count > 0 { tr!("{count} to upload", count = change_count) } else { String::new() };
-                            d::row(ui, row_index == 0, Some(crate::icons::icon!("layers")), &layer.name, false, &note);
+                            dialog::row(ui, row_index == 0, Some(crate::icons::icon!("layers")), &layer.name, false, &note);
                         }
                     });
                 });
-                d::footer(ui, |ui| {
-                    if d::button(ui, tr!("Cancel"), Kind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape)) {
+                dialog::footer(ui, |ui| {
+                    if dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape)) {
                         choice = Some(CANCEL);
                     }
-                    if d::button(ui, tr!("Save all"), Kind::Primary, true).clicked() {
+                    if dialog::button(ui, tr!("Save all"), ButtonKind::Primary, true).clicked() {
                         choice = Some(SAVE);
                     }
-                    d::spacer(ui, 150.0);
-                    if d::button(ui, tr!("Quit without saving"), Kind::Danger, true).clicked() {
+                    dialog::spacer(ui, 150.0);
+                    if dialog::button(ui, tr!("Quit without saving"), ButtonKind::Danger, true).clicked() {
                         choice = Some(DISCARD);
                     }
                 });
@@ -1511,16 +1511,16 @@ impl App {
                 let kind = match kind_letter {
                     "n" => Kind::Node,
                     "w" => Kind::Way,
-                    _ => Kind::Rel,
+                    _ => Kind::Relation,
                 };
-                if let Some(prim) = id.parse().ok().and_then(|id| layer.ds.by_id(kind, id)) {
-                    layer.sel.push(prim);
+                if let Some(prim) = id.parse().ok().and_then(|id| layer.dataset.by_id(kind, id)) {
+                    layer.selection.push(prim);
                 }
             }
         }
         if let Some((lat, lon, zoom)) = self.args.view {
-            self.view.center = osm::to_merc(lat, lon);
-            self.view.step = zoom * crate::view::STEPS_PER_LEVEL;
+            self.view.center = osm::latlon_to_mercator(lat, lon);
+            self.view.zoom_step = zoom * crate::view::STEPS_PER_LEVEL;
         }
         if let Some(source_id) = self.args.imagery.clone() {
             self.imagery.active = self.imagery.sources.iter().position(|source| source.id == source_id);
@@ -1541,12 +1541,12 @@ impl App {
         let message = self.status_message.as_ref().map(|(message, _)| message.as_str()).unwrap_or("");
         match self.layer() {
             Some(layer) => {
-                let selection: Vec<String> = layer.sel.iter().map(|&prim| format!("{}{}", &prim.kind().name()[..1], layer.ds.meta(prim).id)).collect();
-                let undo_names: Vec<&str> = layer.ds.undo_stack.iter().map(|change| change.name.as_str()).collect();
-                let live_count = layer.ds.live_prims().count();
-                let changes = layer.ds.changes();
+                let selection: Vec<String> = layer.selection.iter().map(|&prim| format!("{}{}", &prim.kind().name()[..1], layer.dataset.meta(prim).id)).collect();
+                let undo_names: Vec<&str> = layer.dataset.undo_stack.iter().map(|change| change.name.as_str()).collect();
+                let live_count = layer.dataset.live_prims().count();
+                let changes = layer.dataset.changes();
                 println!(
-                    "DUMP mode={:?} layers={} sel=[{}] undo={:?} live={live_count} changes={}/{}/{} user={:?} recover={} msg={message:?}",
+                    "DUMP mode={:?} layers={} selection=[{}] undo={:?} live={live_count} changes={}/{}/{} user={:?} recover={} msg={message:?}",
                     self.mode,
                     self.layers.len(),
                     selection.join(","),
@@ -1557,8 +1557,8 @@ impl App {
                     self.net.user,
                     self.autosaves_to_recover.len()
                 );
-                for &prim in layer.sel.iter().take(3) {
-                    println!("  {} {:?}", crate::map::describe(&layer.ds, &self.presets, prim), layer.ds.tag_pairs(prim));
+                for &prim in layer.selection.iter().take(3) {
+                    println!("  {} {:?}", crate::map::describe(&layer.dataset, &self.presets, prim), layer.dataset.tag_pairs(prim));
                 }
             }
             None => println!("DUMP no layer, recover={} msg={message:?}", self.autosaves_to_recover.len()),
@@ -1605,13 +1605,13 @@ impl eframe::App for App {
             }
         }
         let modal_open = self.net.modal_open()
-            || self.dl.is_some()
+            || self.download_dialog_state.is_some()
             || self.tool_dialog.is_some()
             || self.quit_dialog_open
             || self.close_layer_dialog.is_some()
             || !self.autosaves_to_recover.is_empty();
         if !modal_open && !ctx.egui_wants_keyboard_input() && self.command_palette.is_none() && self.preset_search.is_none() {
-            if let Some(action) = self.km.pressed(&ctx) {
+            if let Some(action) = self.keymap.pressed(&ctx) {
                 self.pending.push(action);
             }
             if self.mode == Mode::Draw && ctx.input(|input| input.key_pressed(Key::Enter)) {
@@ -1620,7 +1620,7 @@ impl eframe::App for App {
         }
         if let Some(render_state) = frame.wgpu_render_state() {
             for layer in &mut self.layers {
-                layer.gpu.sync(&mut layer.ds, &render_state.device);
+                layer.gpu.sync(&mut layer.dataset, &render_state.device);
             }
         }
         let window_title = match self.layer() {
@@ -1631,21 +1631,21 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
             self.window_title = window_title;
         }
-        use crate::theme as t;
+        use crate::theme;
         let bar_frame = |fill, margin_x: i8, margin_y: i8| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(margin_x, margin_y));
-        egui::Panel::top("menu").exact_size(24.0).show_separator_line(false).frame(bar_frame(t::BAR, 4, 1)).show_inside(ui, |ui| self.menus(ui));
-        egui::Panel::top("toolbar").exact_size(36.0).frame(bar_frame(t::BAR, 6, 0)).show_inside(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").exact_size(24.0).frame(bar_frame(t::STATUS, 0, 0)).show_inside(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("modes").resizable(false).exact_size(36.0).frame(bar_frame(t::BAR, 0, 0)).show_inside(ui, |ui| self.mode_palette(ui));
+        egui::Panel::top("menu").exact_size(24.0).show_separator_line(false).frame(bar_frame(theme::BAR, 4, 1)).show_inside(ui, |ui| self.menus(ui));
+        egui::Panel::top("toolbar").exact_size(36.0).frame(bar_frame(theme::BAR, 6, 0)).show_inside(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("status").exact_size(24.0).frame(bar_frame(theme::STATUS, 0, 0)).show_inside(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("modes").resizable(false).exact_size(36.0).frame(bar_frame(theme::BAR, 0, 0)).show_inside(ui, |ui| self.mode_palette(ui));
         use crate::panels::Dock;
         if self.panels.any(Dock::Left) {
-            egui::Panel::left("panels-left").resizable(true).default_size(320.0).size_range(220.0..=600.0).frame(bar_frame(t::PANEL, 0, 0)).show_inside(ui, |ui| crate::panels::column(self, ui, Dock::Left));
+            egui::Panel::left("panels-left").resizable(true).default_size(320.0).size_range(220.0..=600.0).frame(bar_frame(theme::PANEL, 0, 0)).show_inside(ui, |ui| crate::panels::column(self, ui, Dock::Left));
         }
         if self.panels.any(Dock::Right) {
-            egui::Panel::right("panels").resizable(true).default_size(320.0).size_range(220.0..=600.0).frame(bar_frame(t::PANEL, 0, 0)).show_inside(ui, |ui| crate::panels::column(self, ui, Dock::Right));
+            egui::Panel::right("panels").resizable(true).default_size(320.0).size_range(220.0..=600.0).frame(bar_frame(theme::PANEL, 0, 0)).show_inside(ui, |ui| crate::panels::column(self, ui, Dock::Right));
         }
         if self.panels.any(Dock::Bottom) {
-            egui::Panel::bottom("panels-bottom").resizable(true).default_size(280.0).size_range(120.0..=900.0).frame(bar_frame(t::PANEL, 0, 0)).show_inside(ui, |ui| crate::panels::bottom_band(self, ui));
+            egui::Panel::bottom("panels-bottom").resizable(true).default_size(280.0).size_range(120.0..=900.0).frame(bar_frame(theme::PANEL, 0, 0)).show_inside(ui, |ui| crate::panels::bottom_band(self, ui));
         }
         crate::panels::detached(self, &ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| crate::map::map_ui(self, ui, frame));
@@ -1662,7 +1662,7 @@ impl eframe::App for App {
             // apply this frame's edits before the next paint
             let mut rebuilt_tiles = 0;
             for layer in &mut self.layers {
-                rebuilt_tiles += layer.gpu.sync(&mut layer.ds, &render_state.device);
+                rebuilt_tiles += layer.gpu.sync(&mut layer.dataset, &render_state.device);
             }
             if rebuilt_tiles > 0 {
                 ctx.request_repaint();
@@ -1689,7 +1689,7 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        storage.set_string("view", format!("{},{},{}", self.view.center[0], self.view.center[1], self.view.step));
+        storage.set_string("view", format!("{},{},{}", self.view.center[0], self.view.center[1], self.view.zoom_step));
         self.panels.store(storage);
         self.imagery.store(storage);
         storage.set_string("theme", if crate::style::theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());

@@ -18,38 +18,38 @@ pub use xml::{read_osm, write_osm};
 use ahash::{AHashMap, AHashSet};
 use rstar::{primitives::GeomWithData, primitives::Rectangle, RTree, AABB};
 
-pub type Sym = u32;
+pub type Symbol = u32;
 
 /// String interner: every key and value is stored once per data set.
 #[derive(Default, Clone)]
 pub struct Strings {
     text_by_symbol: Vec<Box<str>>,
-    symbol_by_text: AHashMap<Box<str>, Sym>,
+    symbol_by_text: AHashMap<Box<str>, Symbol>,
 }
 
 impl Strings {
-    pub fn intern(&mut self, text: &str) -> Sym {
+    pub fn intern(&mut self, text: &str) -> Symbol {
         if let Some(&symbol) = self.symbol_by_text.get(text) {
             return symbol;
         }
-        let symbol = self.text_by_symbol.len() as Sym;
+        let symbol = self.text_by_symbol.len() as Symbol;
         self.text_by_symbol.push(text.into());
         self.symbol_by_text.insert(text.into(), symbol);
         symbol
     }
-    pub fn get(&self, text: &str) -> Option<Sym> {
+    pub fn get(&self, text: &str) -> Option<Symbol> {
         self.symbol_by_text.get(text).copied()
     }
-    pub fn str(&self, symbol: Sym) -> &str {
+    pub fn str(&self, symbol: Symbol) -> &str {
         &self.text_by_symbol[symbol as usize]
     }
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Tags(pub Vec<(Sym, Sym)>);
+pub struct Tags(pub Vec<(Symbol, Symbol)>);
 
 impl Tags {
-    pub fn get(&self, key: Sym) -> Option<Sym> {
+    pub fn get(&self, key: Symbol) -> Option<Symbol> {
         self.0.iter().find(|tag| tag.0 == key).map(|tag| tag.1)
     }
     pub fn is_empty(&self) -> bool {
@@ -58,17 +58,17 @@ impl Tags {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub enum Prim {
+pub enum Primitive {
     Node(u32),
     Way(u32),
-    Rel(u32),
+    Relation(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum Kind {
     Node,
     Way,
-    Rel,
+    Relation,
 }
 
 impl Kind {
@@ -76,17 +76,17 @@ impl Kind {
         match self {
             Kind::Node => "node",
             Kind::Way => "way",
-            Kind::Rel => "relation",
+            Kind::Relation => "relation",
         }
     }
 }
 
-impl Prim {
+impl Primitive {
     pub fn kind(self) -> Kind {
         match self {
-            Prim::Node(_) => Kind::Node,
-            Prim::Way(_) => Kind::Way,
-            Prim::Rel(_) => Kind::Rel,
+            Primitive::Node(_) => Kind::Node,
+            Primitive::Way(_) => Kind::Way,
+            Primitive::Relation(_) => Kind::Relation,
         }
     }
 }
@@ -123,7 +123,7 @@ impl Way {
 pub struct Member {
     pub kind: Kind,
     pub id: i64,
-    pub role: Sym,
+    pub role: Symbol,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,7 +137,7 @@ pub struct Relation {
 pub enum State {
     Node(Node),
     Way(Way),
-    Rel(Relation),
+    Relation(Relation),
 }
 
 impl State {
@@ -145,13 +145,13 @@ impl State {
         match self {
             State::Node(node) => &mut node.meta,
             State::Way(way) => &mut way.meta,
-            State::Rel(relation) => &mut relation.meta,
+            State::Relation(relation) => &mut relation.meta,
         }
     }
 }
 
 struct Change {
-    prim: Prim,
+    prim: Primitive,
     before: State,
     after: State,
 }
@@ -167,25 +167,25 @@ impl Command {
     }
 }
 
-type IndexEntry = GeomWithData<Rectangle<[f64; 2]>, Prim>;
+type IndexEntry = GeomWithData<Rectangle<[f64; 2]>, Primitive>;
 
 /// Earth radius of the Web Mercator sphere, in metres.
-pub const R: f64 = 6378137.0;
+pub const EARTH_RADIUS_METRES: f64 = 6378137.0;
 
-pub fn to_merc(lat: f64, lon: f64) -> [f64; 2] {
+pub fn latlon_to_mercator(lat: f64, lon: f64) -> [f64; 2] {
     let lat = lat.clamp(-85.05112878, 85.05112878);
-    [lon.to_radians() * R, ((lat.to_radians() / 2.0) + std::f64::consts::FRAC_PI_4).tan().ln() * R]
+    [lon.to_radians() * EARTH_RADIUS_METRES, ((lat.to_radians() / 2.0) + std::f64::consts::FRAC_PI_4).tan().ln() * EARTH_RADIUS_METRES]
 }
 
-pub fn to_latlon(mercator: [f64; 2]) -> (f64, f64) {
-    let lon = (mercator[0] / R).to_degrees();
-    let lat = (2.0 * (mercator[1] / R).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
+pub fn mercator_to_latlon(mercator: [f64; 2]) -> (f64, f64) {
+    let lon = (mercator[0] / EARTH_RADIUS_METRES).to_degrees();
+    let lat = (2.0 * (mercator[1] / EARTH_RADIUS_METRES).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
     (lat, lon)
 }
 
 /// Mercator metres per real metre at this position (1/cos(lat)).
-pub fn merc_scale(mercator: [f64; 2]) -> f64 {
-    (mercator[1] / R).sinh().hypot(1.0)
+pub fn mercator_scale_factor(mercator: [f64; 2]) -> f64 {
+    (mercator[1] / EARTH_RADIUS_METRES).sinh().hypot(1.0)
 }
 
 #[derive(Default)]
@@ -193,7 +193,7 @@ pub struct DataSet {
     pub strings: Strings,
     pub nodes: Vec<Node>,
     pub ways: Vec<Way>,
-    pub rels: Vec<Relation>,
+    pub relations: Vec<Relation>,
     node_ids: AHashMap<i64, u32>,
     way_ids: AHashMap<i64, u32>,
     rel_ids: AHashMap<i64, u32>,
@@ -205,7 +205,7 @@ pub struct DataSet {
     indexed_way_bboxes: Vec<Option<[f64; 4]>>,
     /// Number of live ways using each node (junctions have 2+).
     way_count_per_node: Vec<u16>,
-    dirty: AHashSet<Prim>,
+    dirty: AHashSet<Primitive>,
     pub undo_stack: Vec<Command>,
     pub redo_stack: Vec<Command>,
     /// Bumped on every change; lets the UI and autosave notice edits.
@@ -227,28 +227,28 @@ impl DataSet {
 
     // ---------- reading ----------
 
-    pub fn tag(&self, prim: Prim, key: &str) -> Option<&str> {
+    pub fn tag(&self, prim: Primitive, key: &str) -> Option<&str> {
         let key = self.strings.get(key)?;
         self.tags(prim).get(key).map(|value| self.strings.str(value))
     }
 
-    pub fn tags(&self, prim: Prim) -> &Tags {
+    pub fn tags(&self, prim: Primitive) -> &Tags {
         match prim {
-            Prim::Node(i) => &self.nodes[i as usize].tags,
-            Prim::Way(i) => &self.ways[i as usize].tags,
-            Prim::Rel(i) => &self.rels[i as usize].tags,
+            Primitive::Node(i) => &self.nodes[i as usize].tags,
+            Primitive::Way(i) => &self.ways[i as usize].tags,
+            Primitive::Relation(i) => &self.relations[i as usize].tags,
         }
     }
 
-    pub fn tag_pairs(&self, prim: Prim) -> Vec<(String, String)> {
+    pub fn tag_pairs(&self, prim: Primitive) -> Vec<(String, String)> {
         self.tags(prim).0.iter().map(|&(k, v)| (self.strings.str(k).to_string(), self.strings.str(v).to_string())).collect()
     }
 
-    pub fn meta(&self, prim: Prim) -> &Meta {
+    pub fn meta(&self, prim: Primitive) -> &Meta {
         match prim {
-            Prim::Node(i) => &self.nodes[i as usize].meta,
-            Prim::Way(i) => &self.ways[i as usize].meta,
-            Prim::Rel(i) => &self.rels[i as usize].meta,
+            Primitive::Node(i) => &self.nodes[i as usize].meta,
+            Primitive::Way(i) => &self.ways[i as usize].meta,
+            Primitive::Relation(i) => &self.relations[i as usize].meta,
         }
     }
 
@@ -257,30 +257,30 @@ impl DataSet {
         self.way_count_per_node[node as usize]
     }
 
-    pub fn is_live(&self, prim: Prim) -> bool {
+    pub fn is_live(&self, prim: Primitive) -> bool {
         !self.meta(prim).deleted
     }
 
-    pub fn state(&self, prim: Prim) -> State {
+    pub fn state(&self, prim: Primitive) -> State {
         match prim {
-            Prim::Node(i) => State::Node(self.nodes[i as usize].clone()),
-            Prim::Way(i) => State::Way(self.ways[i as usize].clone()),
-            Prim::Rel(i) => State::Rel(self.rels[i as usize].clone()),
+            Primitive::Node(i) => State::Node(self.nodes[i as usize].clone()),
+            Primitive::Way(i) => State::Way(self.ways[i as usize].clone()),
+            Primitive::Relation(i) => State::Relation(self.relations[i as usize].clone()),
         }
     }
 
-    pub fn by_id(&self, kind: Kind, id: i64) -> Option<Prim> {
+    pub fn by_id(&self, kind: Kind, id: i64) -> Option<Primitive> {
         match kind {
-            Kind::Node => self.node_ids.get(&id).map(|&i| Prim::Node(i)),
-            Kind::Way => self.way_ids.get(&id).map(|&i| Prim::Way(i)),
-            Kind::Rel => self.rel_ids.get(&id).map(|&i| Prim::Rel(i)),
+            Kind::Node => self.node_ids.get(&id).map(|&i| Primitive::Node(i)),
+            Kind::Way => self.way_ids.get(&id).map(|&i| Primitive::Way(i)),
+            Kind::Relation => self.rel_ids.get(&id).map(|&i| Primitive::Relation(i)),
         }
     }
 
-    pub fn live_prims(&self) -> impl Iterator<Item = Prim> + '_ {
-        let live_nodes = self.nodes.iter().enumerate().filter(|(_, node)| !node.meta.deleted).map(|(i, _)| Prim::Node(i as u32));
-        let live_ways = self.ways.iter().enumerate().filter(|(_, way)| !way.meta.deleted).map(|(i, _)| Prim::Way(i as u32));
-        let live_rels = self.rels.iter().enumerate().filter(|(_, rel)| !rel.meta.deleted).map(|(i, _)| Prim::Rel(i as u32));
+    pub fn live_prims(&self) -> impl Iterator<Item = Primitive> + '_ {
+        let live_nodes = self.nodes.iter().enumerate().filter(|(_, node)| !node.meta.deleted).map(|(i, _)| Primitive::Node(i as u32));
+        let live_ways = self.ways.iter().enumerate().filter(|(_, way)| !way.meta.deleted).map(|(i, _)| Primitive::Way(i as u32));
+        let live_rels = self.relations.iter().enumerate().filter(|(_, rel)| !rel.meta.deleted).map(|(i, _)| Primitive::Relation(i as u32));
         live_nodes.chain(live_ways).chain(live_rels)
     }
 
@@ -289,7 +289,7 @@ impl DataSet {
         let has_pending_change = |meta: &Meta| meta.modified && !(meta.id < 0 && meta.deleted);
         self.nodes.iter().any(|node| has_pending_change(&node.meta))
             || self.ways.iter().any(|way| has_pending_change(&way.meta))
-            || self.rels.iter().any(|rel| has_pending_change(&rel.meta))
+            || self.relations.iter().any(|rel| has_pending_change(&rel.meta))
     }
 
     pub fn way_bbox(&self, way: u32) -> Option<[f64; 4]> {
@@ -297,17 +297,17 @@ impl DataSet {
     }
 
     /// Bounding box of a primitive; a relation's box covers its node and way members (not sub-relations).
-    pub fn prim_bbox(&self, prim: Prim) -> Option<[f64; 4]> {
+    pub fn prim_bbox(&self, prim: Primitive) -> Option<[f64; 4]> {
         match prim {
-            Prim::Node(node) => {
+            Primitive::Node(node) => {
                 let pos = self.nodes[node as usize].pos;
                 Some([pos[0], pos[1], pos[0], pos[1]])
             }
-            Prim::Way(way) => self.way_bbox(way),
-            Prim::Rel(rel) => {
+            Primitive::Way(way) => self.way_bbox(way),
+            Primitive::Relation(rel) => {
                 let mut relation_bbox: Option<[f64; 4]> = None;
-                for member in &self.rels[rel as usize].members {
-                    if let Some(member_prim) = self.by_id(member.kind, member.id).filter(|found| found.kind() != Kind::Rel) {
+                for member in &self.relations[rel as usize].members {
+                    if let Some(member_prim) = self.by_id(member.kind, member.id).filter(|found| found.kind() != Kind::Relation) {
                         if let Some(member_bbox) = self.prim_bbox(member_prim) {
                             relation_bbox = Some(relation_bbox.map_or(member_bbox, |so_far| union(so_far, member_bbox)));
                         }
@@ -325,7 +325,7 @@ impl DataSet {
             .spatial_index
             .locate_in_envelope_intersecting(AABB::from_point(pos))
             .filter_map(|entry| match entry.data {
-                Prim::Way(way) if self.ways[way as usize].nodes.contains(&node) => Some(way),
+                Primitive::Way(way) if self.ways[way as usize].nodes.contains(&node) => Some(way),
                 _ => None,
             })
             .collect();
@@ -334,25 +334,25 @@ impl DataSet {
     }
 
     /// Live relations that have `prim` as a member.
-    pub fn parent_rels(&self, prim: Prim) -> Vec<u32> {
+    pub fn parent_relations(&self, prim: Primitive) -> Vec<u32> {
         let (kind, id) = (prim.kind(), self.meta(prim).id);
-        (0..self.rels.len() as u32)
+        (0..self.relations.len() as u32)
             .filter(|&rel_index| {
-                let rel = &self.rels[rel_index as usize];
+                let rel = &self.relations[rel_index as usize];
                 !rel.meta.deleted && rel.members.iter().any(|member| member.kind == kind && member.id == id)
             })
             .collect()
     }
 
     /// Primitives (nodes and ways) whose index box intersects `envelope` [minx,miny,maxx,maxy].
-    pub fn query(&self, envelope: [f64; 4]) -> impl Iterator<Item = Prim> + '_ {
+    pub fn query(&self, envelope: [f64; 4]) -> impl Iterator<Item = Primitive> + '_ {
         self.spatial_index
             .locate_in_envelope_intersecting(AABB::from_corners([envelope[0], envelope[1]], [envelope[2], envelope[3]]))
             .map(|entry| entry.data)
     }
 
     /// Primitives changed since the last call (for renderers and caches).
-    pub fn take_dirty(&mut self) -> AHashSet<Prim> {
+    pub fn take_dirty(&mut self) -> AHashSet<Primitive> {
         std::mem::take(&mut self.dirty)
     }
 
@@ -386,11 +386,11 @@ impl DataSet {
         index
     }
 
-    pub(crate) fn push_rel(&mut self, rel: Relation) -> u32 {
-        let index = self.rels.len() as u32;
+    pub(crate) fn push_relation(&mut self, rel: Relation) -> u32 {
+        let index = self.relations.len() as u32;
         self.next_id = self.next_id.min(rel.meta.id);
         self.rel_ids.insert(rel.meta.id, index);
-        self.rels.push(rel);
+        self.relations.push(rel);
         index
     }
 
@@ -400,7 +400,7 @@ impl DataSet {
         let mut entries = Vec::with_capacity(self.nodes.len() + self.ways.len());
         for (i, node) in self.nodes.iter().enumerate() {
             if !node.meta.deleted {
-                entries.push(IndexEntry::new(Rectangle::from_corners(node.pos, node.pos), Prim::Node(i as u32)));
+                entries.push(IndexEntry::new(Rectangle::from_corners(node.pos, node.pos), Primitive::Node(i as u32)));
             }
         }
         self.indexed_way_bboxes = vec![None; self.ways.len()];
@@ -410,7 +410,7 @@ impl DataSet {
             }
             if let Some(way_bbox) = self.way_bbox(i as u32) {
                 self.indexed_way_bboxes[i] = Some(way_bbox);
-                entries.push(IndexEntry::new(bbox_rectangle(way_bbox), Prim::Way(i as u32)));
+                entries.push(IndexEntry::new(bbox_rectangle(way_bbox), Primitive::Way(i as u32)));
             }
         }
         self.spatial_index = RTree::bulk_load(entries);
@@ -426,22 +426,22 @@ impl DataSet {
 
     fn reindex_way(&mut self, way: u32) {
         if let Some(old_bbox) = self.indexed_way_bboxes[way as usize].take() {
-            self.spatial_index.remove(&IndexEntry::new(bbox_rectangle(old_bbox), Prim::Way(way)));
+            self.spatial_index.remove(&IndexEntry::new(bbox_rectangle(old_bbox), Primitive::Way(way)));
         }
         if !self.ways[way as usize].meta.deleted {
             if let Some(new_bbox) = self.way_bbox(way) {
-                self.spatial_index.insert(IndexEntry::new(bbox_rectangle(new_bbox), Prim::Way(way)));
+                self.spatial_index.insert(IndexEntry::new(bbox_rectangle(new_bbox), Primitive::Way(way)));
                 self.indexed_way_bboxes[way as usize] = Some(new_bbox);
             }
         }
     }
 
     /// Writes a state and keeps the index, the way count per node and the dirty set in step.
-    fn write_state(&mut self, prim: Prim, state: State) {
+    fn write_state(&mut self, prim: Primitive, state: State) {
         self.version += 1;
         self.dirty.insert(prim);
         match (prim, state) {
-            (Prim::Node(i), State::Node(new_node)) => {
+            (Primitive::Node(i), State::Node(new_node)) => {
                 let old_node = &self.nodes[i as usize];
                 let (old_pos, was_deleted) = (old_node.pos, old_node.meta.deleted);
                 let index_changes = old_pos != new_node.pos || was_deleted != new_node.meta.deleted;
@@ -455,26 +455,26 @@ impl DataSet {
                 self.nodes[i as usize] = new_node;
                 for way in parent_ways {
                     self.reindex_way(way);
-                    self.dirty.insert(Prim::Way(way));
+                    self.dirty.insert(Primitive::Way(way));
                 }
             }
-            (Prim::Way(i), State::Way(new_way)) => {
+            (Primitive::Way(i), State::Way(new_way)) => {
                 let old_way = std::mem::replace(&mut self.ways[i as usize], new_way);
                 if !old_way.meta.deleted {
                     for &node in distinct_nodes(&old_way.nodes) {
                         self.way_count_per_node[node as usize] = self.way_count_per_node[node as usize].saturating_sub(1);
-                        self.dirty.insert(Prim::Node(node));
+                        self.dirty.insert(Primitive::Node(node));
                     }
                 }
                 if !self.ways[i as usize].meta.deleted {
                     for &node in distinct_nodes(&self.ways[i as usize].nodes) {
                         self.way_count_per_node[node as usize] = self.way_count_per_node[node as usize].saturating_add(1);
-                        self.dirty.insert(Prim::Node(node));
+                        self.dirty.insert(Primitive::Node(node));
                     }
                 }
                 self.reindex_way(i);
             }
-            (Prim::Rel(i), State::Rel(new_rel)) => self.rels[i as usize] = new_rel,
+            (Primitive::Relation(i), State::Relation(new_rel)) => self.relations[i as usize] = new_rel,
             _ => unreachable!("state kind does not match primitive"),
         }
     }
@@ -482,7 +482,7 @@ impl DataSet {
     // ---------- editing ----------
 
     pub fn edit(&mut self) -> Edit<'_> {
-        Edit { ds: self, states_before: Vec::new(), touched: AHashSet::new() }
+        Edit { dataset: self, states_before: Vec::new(), touched: AHashSet::new() }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -519,56 +519,56 @@ fn bbox_rectangle(bbox: [f64; 4]) -> Rectangle<[f64; 2]> {
 /// One undoable change set. Every mutation goes through here; `commit` records it on the undo stack.
 pub struct Edit<'a> {
     /// Also read directly by `ops` (same crate).
-    ds: &'a mut DataSet,
+    dataset: &'a mut DataSet,
     /// State of each touched primitive before this edit, in the order they were first touched.
-    states_before: Vec<(Prim, State)>,
-    touched: AHashSet<Prim>,
+    states_before: Vec<(Primitive, State)>,
+    touched: AHashSet<Primitive>,
 }
 
 impl Edit<'_> {
-    pub fn ds(&self) -> &DataSet {
-        self.ds
+    pub fn dataset(&self) -> &DataSet {
+        self.dataset
     }
 
-    fn remember_state_before(&mut self, prim: Prim) {
+    fn remember_state_before(&mut self, prim: Primitive) {
         if self.touched.insert(prim) {
-            self.states_before.push((prim, self.ds.state(prim)));
+            self.states_before.push((prim, self.dataset.state(prim)));
         }
     }
 
     /// Applies `change` to the state of `prim` and flags it modified.
-    pub fn update(&mut self, prim: Prim, change: impl FnOnce(&mut State)) {
+    pub fn update(&mut self, prim: Primitive, change: impl FnOnce(&mut State)) {
         self.remember_state_before(prim);
-        let mut state = self.ds.state(prim);
+        let mut state = self.dataset.state(prim);
         change(&mut state);
         state.meta_mut().modified = true;
-        self.ds.write_state(prim, state);
+        self.dataset.write_state(prim, state);
     }
 
     // New primitives are pushed deleted, then undeleted through `update` so the undo stack records their creation.
     pub fn add_node(&mut self, pos: [f64; 2], tags: Tags) -> u32 {
-        let id = self.ds.allocate_new_id();
-        let index = self.ds.push_node(Node { meta: Meta { id, version: 0, deleted: true, modified: true }, pos, tags });
-        self.update(Prim::Node(index), |state| state.meta_mut().deleted = false);
+        let id = self.dataset.allocate_new_id();
+        let index = self.dataset.push_node(Node { meta: Meta { id, version: 0, deleted: true, modified: true }, pos, tags });
+        self.update(Primitive::Node(index), |state| state.meta_mut().deleted = false);
         index
     }
 
     pub fn add_way(&mut self, nodes: Vec<u32>, tags: Tags) -> u32 {
-        let id = self.ds.allocate_new_id();
-        let index = self.ds.push_way(Way { meta: Meta { id, version: 0, deleted: true, modified: true }, nodes, tags });
-        self.update(Prim::Way(index), |state| state.meta_mut().deleted = false);
+        let id = self.dataset.allocate_new_id();
+        let index = self.dataset.push_way(Way { meta: Meta { id, version: 0, deleted: true, modified: true }, nodes, tags });
+        self.update(Primitive::Way(index), |state| state.meta_mut().deleted = false);
         index
     }
 
-    pub fn add_rel(&mut self, members: Vec<Member>, tags: Tags) -> u32 {
-        let id = self.ds.allocate_new_id();
-        let index = self.ds.push_rel(Relation { meta: Meta { id, version: 0, deleted: true, modified: true }, members, tags });
-        self.update(Prim::Rel(index), |state| state.meta_mut().deleted = false);
+    pub fn add_relation(&mut self, members: Vec<Member>, tags: Tags) -> u32 {
+        let id = self.dataset.allocate_new_id();
+        let index = self.dataset.push_relation(Relation { meta: Meta { id, version: 0, deleted: true, modified: true }, members, tags });
+        self.update(Primitive::Relation(index), |state| state.meta_mut().deleted = false);
         index
     }
 
     pub fn move_node(&mut self, node: u32, pos: [f64; 2]) {
-        self.update(Prim::Node(node), |state| {
+        self.update(Primitive::Node(node), |state| {
             if let State::Node(node) = state {
                 node.pos = pos
             }
@@ -576,7 +576,7 @@ impl Edit<'_> {
     }
 
     pub fn set_way_nodes(&mut self, way: u32, nodes: Vec<u32>) {
-        self.update(Prim::Way(way), |state| {
+        self.update(Primitive::Way(way), |state| {
             if let State::Way(way) = state {
                 way.nodes = nodes
             }
@@ -584,31 +584,31 @@ impl Edit<'_> {
     }
 
     pub fn set_members(&mut self, rel: u32, members: Vec<Member>) {
-        self.update(Prim::Rel(rel), |state| {
-            if let State::Rel(rel) = state {
+        self.update(Primitive::Relation(rel), |state| {
+            if let State::Relation(rel) = state {
                 rel.members = members
             }
         });
     }
 
-    pub fn set_tags(&mut self, prim: Prim, tags: Tags) {
-        if *self.ds.tags(prim) == tags {
+    pub fn set_tags(&mut self, prim: Primitive, tags: Tags) {
+        if *self.dataset.tags(prim) == tags {
             return;
         }
         self.update(prim, |state| match state {
             State::Node(node) => node.tags = tags,
             State::Way(way) => way.tags = tags,
-            State::Rel(rel) => rel.tags = tags,
+            State::Relation(rel) => rel.tags = tags,
         });
     }
 
     /// Sets (Some) or removes (None) one tag.
-    pub fn set_tag(&mut self, prim: Prim, key: &str, value: Option<&str>) {
-        let key = self.ds.strings.intern(key);
-        let mut tags = self.ds.tags(prim).clone();
+    pub fn set_tag(&mut self, prim: Primitive, key: &str, value: Option<&str>) {
+        let key = self.dataset.strings.intern(key);
+        let mut tags = self.dataset.tags(prim).clone();
         match (tags.0.iter().position(|tag| tag.0 == key), value) {
-            (Some(i), Some(value)) => tags.0[i].1 = self.ds.strings.intern(value),
-            (None, Some(value)) => tags.0.push((key, self.ds.strings.intern(value))),
+            (Some(i), Some(value)) => tags.0[i].1 = self.dataset.strings.intern(value),
+            (None, Some(value)) => tags.0.push((key, self.dataset.strings.intern(value))),
             (Some(i), None) => {
                 tags.0.remove(i);
             }
@@ -618,18 +618,18 @@ impl Edit<'_> {
     }
 
     /// Interns one string (a member role).
-    pub fn intern(&mut self, text: &str) -> Sym {
-        self.ds.strings.intern(text)
+    pub fn intern(&mut self, text: &str) -> Symbol {
+        self.dataset.strings.intern(text)
     }
 
     /// Interns key/value pairs, skipping pairs with an empty key.
     pub fn intern_tags(&mut self, pairs: &[(String, String)]) -> Tags {
-        Tags(pairs.iter().filter(|(key, _)| !key.is_empty()).map(|(k, v)| (self.ds.strings.intern(k), self.ds.strings.intern(v))).collect())
+        Tags(pairs.iter().filter(|(key, _)| !key.is_empty()).map(|(k, v)| (self.dataset.strings.intern(k), self.dataset.strings.intern(v))).collect())
     }
 
     /// Flags `prim` deleted. Callers remove references to it first (see `ops::delete`).
-    pub fn delete(&mut self, prim: Prim) {
-        if self.ds.is_live(prim) {
+    pub fn delete(&mut self, prim: Primitive) {
+        if self.dataset.is_live(prim) {
             self.update(prim, |state| state.meta_mut().deleted = true);
         }
     }
@@ -637,7 +637,7 @@ impl Edit<'_> {
     /// Undoes everything this edit did (an action that failed half-way leaves no trace).
     pub fn rollback(self) {
         for (prim, state) in self.states_before.into_iter().rev() {
-            self.ds.write_state(prim, state);
+            self.dataset.write_state(prim, state);
         }
     }
 
@@ -648,19 +648,19 @@ impl Edit<'_> {
     /// `merge`: fold into the previous command of the same name (a drag that spans many frames).
     /// Returns false when nothing changed (no command recorded).
     pub fn commit_with(self, name: &str, merge: bool) -> bool {
-        let ds = self.ds;
+        let dataset = self.dataset;
         let mut changes: Vec<Change> = self
             .states_before
             .into_iter()
-            .map(|(prim, before)| Change { prim, after: ds.state(prim), before })
+            .map(|(prim, before)| Change { prim, after: dataset.state(prim), before })
             .filter(|change| change.before != change.after)
             .collect();
         if changes.is_empty() {
             return false;
         }
-        ds.redo_stack.clear();
+        dataset.redo_stack.clear();
         if merge {
-            if let Some(last_command) = ds.undo_stack.last_mut().filter(|command| command.name == name) {
+            if let Some(last_command) = dataset.undo_stack.last_mut().filter(|command| command.name == name) {
                 for change in changes.drain(..) {
                     match last_command.changes.iter_mut().find(|earlier| earlier.prim == change.prim) {
                         Some(earlier) => earlier.after = change.after,
@@ -670,7 +670,7 @@ impl Edit<'_> {
                 return true;
             }
         }
-        ds.undo_stack.push(Command { name: name.to_string(), changes });
+        dataset.undo_stack.push(Command { name: name.to_string(), changes });
         true
     }
 }
@@ -682,19 +682,19 @@ fn distinct_nodes(nodes: &[u32]) -> &[u32] {
 
 /// Closed rings of multipolygon `rel`, joined from its member ways by their ends: (nodes without the closing
 /// repeat, is outer). Open leftovers are dropped.
-pub fn mp_rings(ds: &DataSet, rel: u32) -> Vec<(Vec<u32>, bool)> {
+pub fn multipolygon_rings(dataset: &DataSet, rel: u32) -> Vec<(Vec<u32>, bool)> {
     // [outer pieces, inner pieces]
     let mut pieces_by_role: [Vec<Vec<u32>>; 2] = [Vec::new(), Vec::new()];
-    for member in &ds.rels[rel as usize].members {
+    for member in &dataset.relations[rel as usize].members {
         if member.kind != Kind::Way {
             continue;
         }
-        let Some(Prim::Way(way_index)) = ds.by_id(Kind::Way, member.id) else { continue };
-        let way = &ds.ways[way_index as usize];
+        let Some(Primitive::Way(way_index)) = dataset.by_id(Kind::Way, member.id) else { continue };
+        let way = &dataset.ways[way_index as usize];
         if way.meta.deleted || way.nodes.len() < 2 {
             continue;
         }
-        let is_inner = ds.strings.str(member.role) == "inner";
+        let is_inner = dataset.strings.str(member.role) == "inner";
         pieces_by_role[is_inner as usize].push(way.nodes.clone());
     }
     let mut rings = Vec::new();
@@ -750,7 +750,7 @@ pub fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 }
 
 /// Distance from `point` to segment ab and the parameter t (0 at a, 1 at b) of the closest point.
-pub fn seg_dist(point: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
+pub fn distance_to_segment(point: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length_squared = dx * dx + dy * dy;
     let t = if length_squared == 0.0 { 0.0 } else { (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_squared).clamp(0.0, 1.0) };
@@ -763,54 +763,54 @@ mod tests {
     use super::*;
 
     fn two_node_way() -> DataSet {
-        let mut ds = DataSet::new();
-        let mut edit = ds.edit();
+        let mut dataset = DataSet::new();
+        let mut edit = dataset.edit();
         let first = edit.add_node([0.0, 0.0], Tags::default());
         let second = edit.add_node([10.0, 0.0], Tags::default());
         edit.add_way(vec![first, second], Tags::default());
         edit.commit("add");
-        ds
+        dataset
     }
 
     #[test]
     fn undo_redo_and_index() {
-        let mut ds = two_node_way();
-        assert_eq!(ds.parent_ways(0), vec![0]);
-        assert_eq!(ds.node_use(0), 1);
-        let mut edit = ds.edit();
+        let mut dataset = two_node_way();
+        assert_eq!(dataset.parent_ways(0), vec![0]);
+        assert_eq!(dataset.node_use(0), 1);
+        let mut edit = dataset.edit();
         edit.move_node(1, [100.0, 50.0]);
         edit.commit("move");
-        assert_eq!(ds.way_bbox(0), Some([0.0, 0.0, 100.0, 50.0]));
-        assert_eq!(ds.query([90.0, 40.0, 110.0, 60.0]).count(), 2); // node + way
-        ds.undo();
-        assert_eq!(ds.nodes[1].pos, [10.0, 0.0]);
-        assert_eq!(ds.query([90.0, 40.0, 110.0, 60.0]).count(), 0);
-        ds.undo();
-        assert!(ds.nodes.iter().all(|n| n.meta.deleted));
-        assert_eq!(ds.node_use(0), 0);
-        assert!(!ds.is_modified());
-        ds.redo();
-        ds.redo();
-        assert_eq!(ds.nodes[1].pos, [100.0, 50.0]);
+        assert_eq!(dataset.way_bbox(0), Some([0.0, 0.0, 100.0, 50.0]));
+        assert_eq!(dataset.query([90.0, 40.0, 110.0, 60.0]).count(), 2); // node + way
+        dataset.undo();
+        assert_eq!(dataset.nodes[1].pos, [10.0, 0.0]);
+        assert_eq!(dataset.query([90.0, 40.0, 110.0, 60.0]).count(), 0);
+        dataset.undo();
+        assert!(dataset.nodes.iter().all(|n| n.meta.deleted));
+        assert_eq!(dataset.node_use(0), 0);
+        assert!(!dataset.is_modified());
+        dataset.redo();
+        dataset.redo();
+        assert_eq!(dataset.nodes[1].pos, [100.0, 50.0]);
     }
 
     #[test]
     fn merge_drag() {
-        let mut ds = two_node_way();
+        let mut dataset = two_node_way();
         for x in 1..5 {
-            let mut edit = ds.edit();
+            let mut edit = dataset.edit();
             edit.move_node(0, [x as f64, 0.0]);
             edit.commit_with("Move", true);
         }
-        assert_eq!(ds.undo_stack.len(), 2);
-        ds.undo();
-        assert_eq!(ds.nodes[0].pos, [0.0, 0.0]);
+        assert_eq!(dataset.undo_stack.len(), 2);
+        dataset.undo();
+        assert_eq!(dataset.nodes[0].pos, [0.0, 0.0]);
     }
 
     #[test]
     fn merc_roundtrip() {
-        let mercator = to_merc(43.6001514, 3.8964726);
-        let (lat, lon) = to_latlon(mercator);
+        let mercator = latlon_to_mercator(43.6001514, 3.8964726);
+        let (lat, lon) = mercator_to_latlon(mercator);
         assert!((lat - 43.6001514).abs() < 1e-9 && (lon - 3.8964726).abs() < 1e-9);
     }
 }

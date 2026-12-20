@@ -8,7 +8,7 @@ pub mod roofs;
 pub mod s3db;
 
 use ahash::{AHashMap, AHashSet};
-use osm::{DataSet, Prim};
+use osm::{DataSet, Primitive};
 use std::hash::{Hash, Hasher};
 
 /// Geometry in local metres (x east, y north, z up). Triangles: 9 floats per vertex (position, normal, rgb).
@@ -107,13 +107,13 @@ pub struct Scene {
     /// More buildings than MAX_PRIMITIVES in the area: some are left out.
     pub capped: bool,
     /// Triangle ranges per building, for picking: owner[i] owns triangles start[i]..start[i+1].
-    pub owner: Vec<Prim>,
+    pub owner: Vec<Primitive>,
     pub start: Vec<u32>,
 }
 
 impl Scene {
     /// Building that owns triangle `triangle` (None for the ground).
-    pub fn owner_of(&self, triangle: u32) -> Option<Prim> {
+    pub fn owner_of(&self, triangle: u32) -> Option<Primitive> {
         let index = self.start.partition_point(|&start| start <= triangle).checked_sub(1)?;
         self.owner.get(index).copied()
     }
@@ -128,7 +128,7 @@ struct CachedBuilding {
 /// Builds scenes and keeps each building's geometry until what it depends on changes.
 #[derive(Default)]
 pub struct SceneBuilder {
-    cache: AHashMap<Prim, CachedBuilding>,
+    cache: AHashMap<Primitive, CachedBuilding>,
     /// Local frame origin (lat, lon), kept while the view stays near it.
     pub local: Option<mesher::Local>,
     layer: Option<String>,
@@ -137,20 +137,20 @@ pub struct SceneBuilder {
 impl SceneBuilder {
     /// Buildings whose box touches `area` (Mercator), plus the selection's buildings. `preview` shows tag
     /// changes on some buildings before they are written.
-    pub fn build(&mut self, layer: &str, dataset: &DataSet, area: [f64; 4], selection: &[Prim], preview: Option<(&[Prim], &[(String, Option<String>)])>) -> Scene {
+    pub fn build(&mut self, layer: &str, dataset: &DataSet, area: [f64; 4], selection: &[Primitive], preview: Option<(&[Primitive], &[(String, Option<String>)])>) -> Scene {
         if self.layer.as_deref() != Some(layer) {
             self.cache.clear();
             self.local = None;
             self.layer = Some(layer.to_string());
         }
-        let centre = osm::to_latlon([(area[0] + area[2]) / 2.0, (area[1] + area[3]) / 2.0]);
+        let centre = osm::mercator_to_latlon([(area[0] + area[2]) / 2.0, (area[1] + area[3]) / 2.0]);
         // far from the origin, f32 positions lose precision: start a new frame
         if self.local.is_none_or(|frame| ((frame.lat0 - centre.0).powi(2) + (frame.lon0 - centre.1).powi(2)).sqrt() > 0.2) {
             self.local = Some(mesher::Local::new(centre.0, centre.1));
             self.cache.clear();
         }
         let local = self.local.unwrap();
-        let selected_set: AHashSet<Prim> = selection.iter().copied().collect();
+        let selected_set: AHashSet<Primitive> = selection.iter().copied().collect();
         let mut candidates = mesher::areas_in(dataset, area, |prim| mesher::is_candidate(dataset, prim));
         let mut scene = Scene::default();
         if candidates.len() > MAX_PRIMITIVES {
@@ -196,7 +196,7 @@ impl SceneBuilder {
             }
             drawn.push(prim);
         }
-        let candidate_set: AHashSet<Prim> = candidates.iter().copied().collect();
+        let candidate_set: AHashSet<Primitive> = candidates.iter().copied().collect();
         self.cache.retain(|prim, _| candidate_set.contains(prim));
         let triangle_floats: usize = drawn.iter().map(|prim| self.cache[prim].mesh.tri.len()).sum();
         let line_floats: usize = drawn.iter().map(|prim| self.cache[prim].mesh.line.len()).sum();
@@ -217,25 +217,25 @@ impl SceneBuilder {
 }
 
 /// Selected itself, or one of its nodes or member ways is (editing a vertex highlights its building).
-fn is_selected(dataset: &DataSet, prim: Prim, selected_set: &AHashSet<Prim>) -> bool {
+fn is_selected(dataset: &DataSet, prim: Primitive, selected_set: &AHashSet<Primitive>) -> bool {
     if selected_set.is_empty() {
         return false;
     }
     if selected_set.contains(&prim) {
         return true;
     }
-    let way_or_node_selected = |way: u32| selected_set.contains(&Prim::Way(way)) || dataset.ways[way as usize].nodes.iter().any(|&node| selected_set.contains(&Prim::Node(node)));
+    let way_or_node_selected = |way: u32| selected_set.contains(&Primitive::Way(way)) || dataset.ways[way as usize].nodes.iter().any(|&node| selected_set.contains(&Primitive::Node(node)));
     match prim {
-        Prim::Way(way) => dataset.ways[way as usize].nodes.iter().any(|&node| selected_set.contains(&Prim::Node(node))),
-        Prim::Rel(relation) => mesher::is_way_member(dataset, relation).any(way_or_node_selected),
-        Prim::Node(_) => false,
+        Primitive::Way(way) => dataset.ways[way as usize].nodes.iter().any(|&node| selected_set.contains(&Primitive::Node(node))),
+        Primitive::Relation(relation) => mesher::is_way_member(dataset, relation).any(way_or_node_selected),
+        Primitive::Node(_) => false,
     }
 }
 
 /// Hash of what the geometry depends on: tags, node positions, selection, hidden, and the outline's tags for parts.
-fn signature(dataset: &DataSet, prim: Prim, selected: bool, hidden: bool) -> u64 {
+fn signature(dataset: &DataSet, prim: Primitive, selected: bool, hidden: bool) -> u64 {
     let mut hasher = ahash::AHasher::default();
-    let hash_tags = |hasher: &mut ahash::AHasher, tagged: Prim| {
+    let hash_tags = |hasher: &mut ahash::AHasher, tagged: Primitive| {
         for &(key, value) in &dataset.tags(tagged).0 {
             dataset.strings.str(key).hash(hasher);
             dataset.strings.str(value).hash(hasher);
@@ -250,16 +250,16 @@ fn signature(dataset: &DataSet, prim: Prim, selected: bool, hidden: bool) -> u64
     hash_tags(&mut hasher, prim);
     (selected, hidden).hash(&mut hasher);
     match prim {
-        Prim::Way(way) => hash_node_positions(&mut hasher, way),
-        Prim::Rel(relation) => {
-            for member in &dataset.rels[relation as usize].members {
+        Primitive::Way(way) => hash_node_positions(&mut hasher, way),
+        Primitive::Relation(relation) => {
+            for member in &dataset.relations[relation as usize].members {
                 dataset.strings.str(member.role).hash(&mut hasher);
             }
             for way in mesher::is_way_member(dataset, relation) {
                 hash_node_positions(&mut hasher, way);
             }
         }
-        Prim::Node(_) => {}
+        Primitive::Node(_) => {}
     }
     if mesher::is_part(dataset, prim) {
         if let Some(outline) = mesher::outline_of(dataset, prim) {
@@ -349,20 +349,20 @@ mod tests {
         let bounds = scene.bounds.unwrap();
         // 4 levels of walls (12 m) and a 3 m roof
         assert!((bounds[5] - 15.0).abs() < 1e-3, "{bounds:?}");
-        assert_eq!(scene.owner_of(0), Some(Prim::Way(0)));
+        assert_eq!(scene.owner_of(0), Some(Primitive::Way(0)));
         // a preview changes the mesh without touching the data, and goes away with it
         let flat_override = [("roof:shape".to_string(), Some("flat".to_string())), ("roof:height".to_string(), None)];
-        let flat = scene_builder.build("t", &dataset, area, &[], Some((&[Prim::Way(0)], &flat_override)));
+        let flat = scene_builder.build("t", &dataset, area, &[], Some((&[Primitive::Way(0)], &flat_override)));
         assert!((flat.bounds.unwrap()[5] - 12.0).abs() < 1e-3);
         assert!((scene_builder.build("t", &dataset, area, &[], None).bounds.unwrap()[5] - 15.0).abs() < 1e-3);
         // a 30° pitch on the 11.1 m wide house, as a gabled roof: tan 30° × 5.56 m
         let gabled = [("roof:shape".to_string(), Some("gabled".to_string()))];
-        let roof_height = mesher::roof_height_for(&dataset, Prim::Way(0), Some(&gabled), 30.0).unwrap();
+        let roof_height = mesher::roof_height_for(&dataset, Primitive::Way(0), Some(&gabled), 30.0).unwrap();
         assert!((roof_height - 30f64.to_radians().tan() * 5.56).abs() < 0.02, "{roof_height}");
         // 80° would be taller than a building tagged height=15: capped to the room
         let tall = [gabled[0].clone(), ("height".to_string(), Some("15".to_string()))];
-        assert!((mesher::roof_height_for(&dataset, Prim::Way(0), Some(&tall), 80.0).unwrap() - 15.0).abs() < 1e-6);
-        let hint = mesher::hint(&dataset, Prim::Way(0), None).unwrap();
+        assert!((mesher::roof_height_for(&dataset, Primitive::Way(0), Some(&tall), 80.0).unwrap() - 15.0).abs() < 1e-6);
+        let hint = mesher::hint(&dataset, Primitive::Way(0), None).unwrap();
         assert!((hint.top - 15.0).abs() < 1e-6 && hint.source == "levels");
         // the ridge runs along the long (east-west) side
         assert!(hint.frame[2].abs() > 0.99, "{:?}", hint.frame);

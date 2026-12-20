@@ -247,7 +247,7 @@ pub fn parse_shortcut(text: &str) -> Option<KeyboardShortcut> {
 }
 
 pub struct Keymap {
-    pub binds: Vec<(KeyboardShortcut, Action)>,
+    pub bindings: Vec<(KeyboardShortcut, Action)>,
     pub path: Option<std::path::PathBuf>,
     pub errors: Vec<String>,
 }
@@ -256,7 +256,7 @@ impl Keymap {
     /// Defaults, overridden by `<config>/rosm/keymap.txt` if it exists.
     pub fn load() -> Keymap {
         let path = dirs::config_dir().map(|config_dir| config_dir.join("rosm").join("keymap.txt"));
-        let mut keymap = Keymap { binds: defaults(), path: path.clone(), errors: Vec::new() };
+        let mut keymap = Keymap { bindings: defaults(), path: path.clone(), errors: Vec::new() };
         if let Some(text) = path.and_then(|path| std::fs::read_to_string(path).ok()) {
             keymap.apply(&text);
         }
@@ -279,12 +279,12 @@ impl Keymap {
                 self.errors.push(i18n::tr!("line {line}: unknown action “{action}”", line = line_number, action = action_id.trim()));
                 continue;
             };
-            self.binds.retain(|binding| binding.1 != action);
+            self.bindings.retain(|binding| binding.1 != action);
             for shortcut_text in shortcut_list.split(',').filter(|shortcut_text| !shortcut_text.trim().is_empty()) {
                 match parse_shortcut(shortcut_text) {
                     Some(shortcut) => {
-                        self.binds.retain(|binding| binding.0 != shortcut);
-                        self.binds.push((shortcut, action));
+                        self.bindings.retain(|binding| binding.0 != shortcut);
+                        self.bindings.push((shortcut, action));
                     }
                     None => self.errors.push(i18n::tr!("line {line}: unknown key “{key}”", line = line_number, key = shortcut_text.trim())),
                 }
@@ -294,14 +294,14 @@ impl Keymap {
 
     /// Most modifiers first, so Ctrl+Shift+V is not taken by Ctrl+V.
     fn sort(&mut self) {
-        self.binds.sort_by_key(|binding| {
+        self.bindings.sort_by_key(|binding| {
             let modifiers = binding.0.modifiers;
             std::cmp::Reverse(modifiers.ctrl as u8 + modifiers.command as u8 + modifiers.shift as u8 + modifiers.alt as u8)
         });
     }
 
     pub fn shortcut(&self, action: Action) -> Option<KeyboardShortcut> {
-        self.binds.iter().find(|binding| binding.1 == action).map(|binding| binding.0)
+        self.bindings.iter().find(|binding| binding.1 == action).map(|binding| binding.0)
     }
 
     /// The action's shortcut as shown in menus, or "" if it has none.
@@ -312,7 +312,7 @@ impl Keymap {
     /// The action whose shortcut was pressed this frame (consumed).
     pub fn pressed(&self, ctx: &egui::Context) -> Option<Action> {
         ctx.input_mut(|input| {
-            for (shortcut, action) in &self.binds {
+            for (shortcut, action) in &self.bindings {
                 // letters need exact modifiers ("M" must not fire on Shift+M); symbols like "+" often need Shift
                 let key_name = shortcut.logical_key.name();
                 let is_letter = key_name.len() == 1 && key_name.chars().all(|character| character.is_ascii_alphabetic());
@@ -334,7 +334,7 @@ mod tests {
     fn parses_and_overrides() {
         assert_eq!(parse_shortcut("Ctrl+Shift+V"), Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::V)));
         assert_eq!(parse_shortcut("F3"), Some(KeyboardShortcut::new(Modifiers::NONE, Key::F3)));
-        let mut keymap = Keymap { binds: defaults(), path: None, errors: vec![] };
+        let mut keymap = Keymap { bindings: defaults(), path: None, errors: vec![] };
         keymap.apply("Orthogonalize = Shift+Q\nnope = X\nSplit = Ctrl+Bogus");
         assert_eq!(keymap.shortcut(Orthogonalize), parse_shortcut("Shift+Q"));
         assert_eq!(keymap.errors.len(), 2);

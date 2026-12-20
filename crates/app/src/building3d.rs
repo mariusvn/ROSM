@@ -12,7 +12,7 @@ use b3d::quick::{self, SHAPES};
 use b3d::s3db::Roof;
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
 use i18n::tr;
-use osm::{DataSet, Prim};
+use osm::{DataSet, Primitive};
 
 /// Tag changes: a None value removes the tag.
 pub type Tags = Vec<(String, Option<String>)>;
@@ -34,23 +34,23 @@ pub struct Editor {
     compass_drag: Option<f64>,
     pitch_dial_drag: Option<f64>,
     /// Frame it was set in, buildings, tag changes.
-    preview: Option<(u64, Vec<Prim>, Tags)>,
+    preview: Option<(u64, Vec<Primitive>, Tags)>,
 }
 
 impl Editor {
     /// The preview, if the panel set one this frame or the previous one (a closed panel previews nothing).
-    pub fn live(&self, frame: u64) -> Option<(&[Prim], &[(String, Option<String>)])> {
+    pub fn live(&self, frame: u64) -> Option<(&[Primitive], &[(String, Option<String>)])> {
         self.preview.as_ref().filter(|preview| frame <= preview.0 + 1).map(|preview| (&preview.1[..], &preview.2[..]))
     }
 }
 
 /// Buildings and parts the panel acts on: selected ones, or those that own a selected node.
-pub fn targets(ds: &DataSet, sel: &[Prim]) -> Vec<Prim> {
-    let mut buildings: Vec<Prim> = Vec::new();
-    for &selected in sel {
+pub fn targets(dataset: &DataSet, selection: &[Primitive]) -> Vec<Primitive> {
+    let mut buildings: Vec<Primitive> = Vec::new();
+    for &selected in selection {
         let found = match selected {
-            _ if mesher::is_candidate(ds, selected) => vec![selected],
-            Prim::Node(node) => ds.parent_ways(node).into_iter().map(Prim::Way).filter(|&way| mesher::is_candidate(ds, way)).collect(),
+            _ if mesher::is_candidate(dataset, selected) => vec![selected],
+            Primitive::Node(node) => dataset.parent_ways(node).into_iter().map(Primitive::Way).filter(|&way| mesher::is_candidate(dataset, way)).collect(),
             _ => vec![],
         };
         for building in found {
@@ -66,9 +66,9 @@ pub fn targets(ds: &DataSet, sel: &[Prim]) -> Vec<Prim> {
 }
 
 /// The value all buildings share: Some(value or None when absent), None when they differ.
-fn shared_tag_value<'a>(ds: &'a DataSet, buildings: &[Prim], key: &str) -> Option<Option<&'a str>> {
-    let first = ds.tag(buildings[0], key);
-    buildings.iter().all(|&building| ds.tag(building, key) == first).then_some(first)
+fn shared_tag_value<'a>(dataset: &'a DataSet, buildings: &[Primitive], key: &str) -> Option<Option<&'a str>> {
+    let first = dataset.tag(buildings[0], key);
+    buildings.iter().all(|&building| dataset.tag(building, key) == first).then_some(first)
 }
 
 fn single_tag(key: &str, value: Option<&str>) -> Tags {
@@ -80,14 +80,14 @@ enum PendingWrite {
     /// The same changes on every building; the pitch (degrees) becomes roof:height per building.
     SameForAll(Tags, Option<f64>, &'static str),
     /// Changes computed per building.
-    PerBuilding(Vec<(Prim, Tags)>, &'static str),
+    PerBuilding(Vec<(Primitive, Tags)>, &'static str),
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {
     let frame = ui.ctx().cumulative_frame_nr();
     let Some(layer_index) = app.active else { return crate::panels::message(ui, tr!("No layer")) };
-    let ds = &app.layers[layer_index].ds;
-    let buildings = targets(ds, &app.layers[layer_index].sel);
+    let dataset = &app.layers[layer_index].dataset;
+    let buildings = targets(dataset, &app.layers[layer_index].selection);
     if buildings.is_empty() {
         app.editor3d.preview = None;
         return crate::panels::message(ui, tr!("Select a building or a building part (map or 3D)"));
@@ -102,8 +102,8 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         // what is selected, as a renderer sees it
         let summary = if buildings.len() == 1 {
-            let description = crate::map::describe(ds, presets, buildings[0]);
-            match mesher::hint(ds, buildings[0], None) {
+            let description = crate::map::describe(dataset, presets, buildings[0]);
+            match mesher::hint(dataset, buildings[0], None) {
                 Some(hint) => format!("{description} · {} m ({}) · {}", quick::fmt(hint.top), i18n::translate(hint.source), shape_label(hint.shape)),
                 None => description,
             }
@@ -136,20 +136,20 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
 
         // volume: the gauge shows what the preview would give
         section_title(ui, tr!("Volume"));
-        let shown = mesher::hint(ds, buildings[0], editor.live(frame).filter(|live| live.0.contains(&buildings[0])).map(|live| live.1));
+        let shown = mesher::hint(dataset, buildings[0], editor.live(frame).filter(|live| live.0.contains(&buildings[0])).map(|live| live.1));
         ui.horizontal(|ui| {
             height_gauge(ui, editor, shown.as_ref(), &mut preview_tags, &mut pending);
             ui.vertical(|ui| {
                 for (label, key) in [(tr!("Height"), "height"), (tr!("Levels"), "building:levels"), (tr!("Base"), "min_height")] {
                     ui.horizontal(|ui| {
                         ui.add_sized([52.0, 18.0], egui::Label::new(egui::RichText::new(label).color(theme::WEAK)));
-                        tag_field(ui, editor, ds, &buildings, key, 46.0, &mut preview_tags, &mut pending);
+                        tag_field(ui, editor, dataset, &buildings, key, 46.0, &mut preview_tags, &mut pending);
                         if let Some(hint) = &shown {
                             // the height renderers will use, and where it comes from when it is not tagged
                             let note = match key {
                                 "height" if hint.source != "height" => Some((format!("= {} m · {}", quick::fmt(hint.top), i18n::translate(hint.source)), hint.source == "default")),
                                 "height" => Some((format!("= {} m", quick::fmt(hint.top)), false)),
-                                "min_height" if shared_tag_value(ds, &buildings, "min_height").flatten().is_none() => Some((format!("= {} m · {}", quick::fmt(hint.min_height), tr!("default")), false)),
+                                "min_height" if shared_tag_value(dataset, &buildings, "min_height").flatten().is_none() => Some((format!("= {} m · {}", quick::fmt(hint.min_height), tr!("default")), false)),
                                 _ => None,
                             };
                             if let Some((text, is_warning)) = note {
@@ -162,7 +162,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                     ui.add_space(56.0);
                     for (label, level_delta) in [(tr!("− level"), -1.0), (tr!("+ level"), 1.0)] {
                         if ui.small_button(label).on_hover_text(tr!("One level more or less (levels, and height when it is tagged)")).clicked() {
-                            pending = Some(PendingWrite::PerBuilding(buildings.iter().map(|&building| (building, level_change(ds, building, level_delta))).collect(), tr!("3D level")));
+                            pending = Some(PendingWrite::PerBuilding(buildings.iter().map(|&building| (building, level_change(dataset, building, level_delta))).collect(), tr!("3D level")));
                         }
                     }
                 });
@@ -171,13 +171,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
 
         // roof
         section_title(ui, tr!("Roof"));
-        let current_shape = shared_tag_value(ds, &buildings, "roof:shape").map(|value| b3d::s3db::shape(value));
-        roof_tiles(ui, editor, view3d, render_state.as_ref(), ds, buildings[0], current_shape, &mut preview_tags, &mut pending);
+        let current_shape = shared_tag_value(dataset, &buildings, "roof:shape").map(|value| b3d::s3db::shape(value));
+        roof_tiles(ui, editor, view3d, render_state.as_ref(), dataset, buildings[0], current_shape, &mut preview_tags, &mut pending);
         let pitched = shown.as_ref().is_some_and(|hint| hint.shape != Roof::Flat);
         if pitched {
             let hint = shown.as_ref().unwrap();
-            let direction = shared_tag_value(ds, &buildings, "roof:direction").flatten();
-            let orientation = shared_tag_value(ds, &buildings, "roof:orientation").flatten();
+            let direction = shared_tag_value(dataset, &buildings, "roof:direction").flatten();
+            let orientation = shared_tag_value(dataset, &buildings, "roof:orientation").flatten();
             section_title(ui, tr!("Direction"));
             ui.horizontal(|ui| {
                 direction_compass(ui, editor, hint, &mut preview_tags, &mut pending);
@@ -224,17 +224,17 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                         if skillion && direction.is_none() {
                             let response = ui.small_button(tr!("Write the guessed slope")).on_hover_text(tr!("A skillion roof always needs roof:direction"));
                             if response.hovered() {
-                                preview_tags = guessed_slope(ds, buildings[0], None).map(|degrees| single_tag("roof:direction", Some(&direction_tag_value(degrees))));
+                                preview_tags = guessed_slope(dataset, buildings[0], None).map(|degrees| single_tag("roof:direction", Some(&direction_tag_value(degrees))));
                             }
                             if response.clicked() {
-                                let changes = buildings.iter().filter_map(|&building| guessed_slope(ds, building, None).map(|degrees| (building, single_tag("roof:direction", Some(&direction_tag_value(degrees)))))).collect();
+                                let changes = buildings.iter().filter_map(|&building| guessed_slope(dataset, building, None).map(|degrees| (building, single_tag("roof:direction", Some(&direction_tag_value(degrees)))))).collect();
                                 pending = Some(PendingWrite::PerBuilding(changes, tr!("Roof direction")));
                             }
                         }
                         // turning the slope around only means something once it has a direction (or for a lean-to)
                         let can_reverse = direction.is_some() || hint.shape == Roof::Skillion;
                         if ui.add_enabled(can_reverse, egui::Button::new(tr!("Reverse")).small()).on_hover_text(tr!("Reverse the slope (roof:direction + 180°)")).clicked() {
-                            let changes = buildings.iter().filter_map(|&building| reversed_direction(ds, building).map(|value| (building, vec![("roof:direction".to_string(), Some(value))]))).collect();
+                            let changes = buildings.iter().filter_map(|&building| reversed_direction(dataset, building).map(|value| (building, vec![("roof:direction".to_string(), Some(value))]))).collect();
                             pending = Some(PendingWrite::PerBuilding(changes, tr!("Reverse roof slope")));
                         }
                     });
@@ -260,7 +260,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                     });
                     ui.horizontal(|ui| {
                         ui.add_sized([52.0, 18.0], egui::Label::new(egui::RichText::new(tr!("Height")).color(theme::WEAK)));
-                        tag_field(ui, editor, ds, &buildings, "roof:height", 46.0, &mut preview_tags, &mut pending);
+                        tag_field(ui, editor, dataset, &buildings, "roof:height", 46.0, &mut preview_tags, &mut pending);
                         ui.label(egui::RichText::new(format!("m · = {}", quick::fmt(hint.top - hint.wall_top))).size(11.0).color(theme::WEAK));
                     });
                 });
@@ -280,8 +280,8 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
 
         section_title(ui, tr!("Appearance"));
-        appearance_row(ui, ds, &buildings, tr!("Walls"), "building:material", "building:colour", WALL_MATERIALS, WALL_COLOURS, &mut preview_tags, &mut pending);
-        appearance_row(ui, ds, &buildings, tr!("Roof"), "roof:material", "roof:colour", ROOF_MATERIALS, ROOF_COLOURS, &mut preview_tags, &mut pending);
+        appearance_row(ui, dataset, &buildings, tr!("Walls"), "building:material", "building:colour", WALL_MATERIALS, WALL_COLOURS, &mut preview_tags, &mut pending);
+        appearance_row(ui, dataset, &buildings, tr!("Roof"), "roof:material", "roof:colour", ROOF_MATERIALS, ROOF_COLOURS, &mut preview_tags, &mut pending);
     });
 
     let editor = &mut app.editor3d;
@@ -293,16 +293,16 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     editor.preview = new_preview;
     match pending {
         Some(PendingWrite::SameForAll(tags, pitch, undo_name)) => {
-            let ds = &app.layers[layer_index].ds;
+            let dataset = &app.layers[layer_index].dataset;
             let changes = buildings
                 .iter()
                 .map(|&building| {
                     let mut building_tags = tags.clone();
                     if let Some(pitch) = pitch {
-                        if let Some(roof_height) = mesher::roof_height_for(ds, building, Some(&tags), pitch) {
+                        if let Some(roof_height) = mesher::roof_height_for(dataset, building, Some(&tags), pitch) {
                             building_tags.retain(|tag| tag.0 != "roof:height" && tag.0 != "roof:angle");
                             building_tags.push(("roof:height".into(), Some(quick::fmt(roof_height))));
-                            if ds.tag(building, "roof:angle").is_some() {
+                            if dataset.tag(building, "roof:angle").is_some() {
                                 building_tags.push(("roof:angle".into(), None));
                             }
                         }
@@ -318,12 +318,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
 }
 
 /// Writes the changes that change something, as one undo step.
-fn write_changes(app: &mut App, layer_index: usize, changes: Vec<(Prim, Tags)>, undo_name: &str) {
-    let ds = &app.layers[layer_index].ds;
-    let changes: Vec<(Prim, Tags)> = changes.into_iter().map(|(building, tags)| (building, with_skillion_direction(ds, building, tags))).collect();
-    let changes: Vec<(Prim, Tags)> = changes
+fn write_changes(app: &mut App, layer_index: usize, changes: Vec<(Primitive, Tags)>, undo_name: &str) {
+    let dataset = &app.layers[layer_index].dataset;
+    let changes: Vec<(Primitive, Tags)> = changes.into_iter().map(|(building, tags)| (building, with_skillion_direction(dataset, building, tags))).collect();
+    let changes: Vec<(Primitive, Tags)> = changes
         .into_iter()
-        .map(|(building, tags)| (building, tags.into_iter().filter(|tag| ds.tag(building, &tag.0) != tag.1.as_deref()).collect::<Tags>()))
+        .map(|(building, tags)| (building, tags.into_iter().filter(|tag| dataset.tag(building, &tag.0) != tag.1.as_deref()).collect::<Tags>()))
         .filter(|change| !change.1.is_empty())
         .collect();
     if changes.is_empty() {
@@ -341,10 +341,10 @@ fn write_changes(app: &mut App, layer_index: usize, changes: Vec<(Prim, Tags)>, 
 }
 
 /// One level more or less: building:levels, and height by 3 m when it is tagged.
-fn level_change(ds: &DataSet, building: Prim, level_delta: f64) -> Tags {
+fn level_change(dataset: &DataSet, building: Primitive, level_delta: f64) -> Tags {
     let mut tags = Tags::new();
-    let levels = b3d::s3db::number(ds.tag(building, "building:levels"));
-    let height = b3d::s3db::length(ds.tag(building, "height"));
+    let levels = b3d::s3db::number(dataset.tag(building, "building:levels"));
+    let height = b3d::s3db::length(dataset.tag(building, "height"));
     if !levels.is_nan() || height.is_nan() {
         let base_levels = if levels.is_nan() { b3d::s3db::DEFAULT_WALLS / b3d::s3db::LEVEL } else { levels };
         tags.push(("building:levels".into(), Some(quick::fmt((base_levels + level_delta).max(1.0)))));
@@ -392,8 +392,8 @@ fn text_field(ui: &mut Ui, editor: &mut Editor, id: &'static str, shown: &str, h
 
 /// A text field for one tag; empty removes the tag.
 #[allow(clippy::too_many_arguments)]
-fn tag_field(ui: &mut Ui, editor: &mut Editor, ds: &DataSet, buildings: &[Prim], key: &'static str, width: f32, preview_tags: &mut Option<Tags>, pending: &mut Option<PendingWrite>) {
-    let shared_value = shared_tag_value(ds, buildings, key);
+fn tag_field(ui: &mut Ui, editor: &mut Editor, dataset: &DataSet, buildings: &[Primitive], key: &'static str, width: f32, preview_tags: &mut Option<Tags>, pending: &mut Option<PendingWrite>) {
+    let shared_value = shared_tag_value(dataset, buildings, key);
     let shown = shared_value.flatten().unwrap_or("").to_string();
     // "≠": the buildings have different values
     let input = text_field(ui, editor, key, &shown, if shared_value.is_none() { "≠" } else { "" }, width);
@@ -407,14 +407,14 @@ fn tag_field(ui: &mut Ui, editor: &mut Editor, ds: &DataSet, buildings: &[Prim],
 
 /// A lean-to always needs roof:direction (renderers only guess it): when the change leaves one without, the
 /// slope renderers would guess is written with it.
-fn with_skillion_direction(ds: &DataSet, building: Prim, mut tags: Tags) -> Tags {
+fn with_skillion_direction(dataset: &DataSet, building: Primitive, mut tags: Tags) -> Tags {
     let value_after_change = |key: &str| match tags.iter().find(|tag| tag.0 == key) {
         Some(tag) => tag.1.clone(),
-        None => ds.tag(building, key).map(str::to_string),
+        None => dataset.tag(building, key).map(str::to_string),
     };
     let becomes_skillion = value_after_change("roof:shape").as_deref().is_some_and(|shape| b3d::s3db::shape(Some(shape)) == Roof::Skillion);
     if becomes_skillion && value_after_change("roof:direction").is_none() {
-        if let Some(degrees) = guessed_slope(ds, building, Some(&tags)) {
+        if let Some(degrees) = guessed_slope(dataset, building, Some(&tags)) {
             tags.retain(|tag| tag.0 != "roof:orientation");
             tags.push(("roof:direction".into(), Some(direction_tag_value(degrees))));
         }
@@ -423,15 +423,15 @@ fn with_skillion_direction(ds: &DataSet, building: Prim, mut tags: Tags) -> Tags
 }
 
 /// Where a lean-to without roof:direction slopes down, in degrees: across the long side (renderers' default).
-fn guessed_slope(ds: &DataSet, building: Prim, overrides: mesher::Over) -> Option<f64> {
-    let hint = mesher::hint(ds, building, overrides)?;
+fn guessed_slope(dataset: &DataSet, building: Primitive, overrides: mesher::Over) -> Option<f64> {
+    let hint = mesher::hint(dataset, building, overrides)?;
     Some((-hint.frame[3]).atan2(hint.frame[2]).to_degrees().rem_euclid(360.0))
 }
 
 /// roof:direction turned around: the tagged one, or for a lean-to without one, the slope it has.
-fn reversed_direction(ds: &DataSet, building: Prim) -> Option<String> {
-    let tagged = b3d::s3db::direction(ds.tag(building, "roof:direction"));
-    let degrees = if tagged.is_nan() { guessed_slope(ds, building, None)? } else { tagged };
+fn reversed_direction(dataset: &DataSet, building: Primitive) -> Option<String> {
+    let tagged = b3d::s3db::direction(dataset.tag(building, "roof:direction"));
+    let degrees = if tagged.is_nan() { guessed_slope(dataset, building, None)? } else { tagged };
     Some(direction_tag_value(degrees + 180.0))
 }
 
@@ -480,8 +480,8 @@ const ROOF_COLOURS: &[u32] = &[0xC8643B, 0xA0522D, 0x5E6570, 0x808080, 0x3A3A3A,
 #[allow(clippy::too_many_arguments)]
 fn appearance_row(
     ui: &mut Ui,
-    ds: &DataSet,
-    buildings: &[Prim],
+    dataset: &DataSet,
+    buildings: &[Primitive],
     title: &str,
     material_key: &str,
     colour_key: &str,
@@ -491,8 +491,8 @@ fn appearance_row(
     pending: &mut Option<PendingWrite>,
 ) {
     let undo_name = if material_key == "building:material" { tr!("Wall appearance") } else { tr!("Roof appearance") };
-    let shared_material = shared_tag_value(ds, buildings, material_key).flatten();
-    let shared_colour = shared_tag_value(ds, buildings, colour_key).flatten();
+    let shared_material = shared_tag_value(dataset, buildings, material_key).flatten();
+    let shared_colour = shared_tag_value(dataset, buildings, colour_key).flatten();
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(title).color(theme::WEAK));
         for &(label, value) in materials {
@@ -536,8 +536,8 @@ fn roof_tiles(
     editor: &mut Editor,
     view3d: &mut crate::view3d::View3d,
     render_state: Option<&egui_wgpu::RenderState>,
-    ds: &DataSet,
-    building: Prim,
+    dataset: &DataSet,
+    building: Primitive,
     current_shape: Option<Roof>,
     preview_tags: &mut Option<Tags>,
     pending: &mut Option<PendingWrite>,
@@ -551,11 +551,11 @@ fn roof_tiles(
     let thumbnail_key = {
         use std::hash::{Hash, Hasher};
         let mut hasher = ahash::AHasher::default();
-        (building, ds.generation).hash(&mut hasher);
+        (building, dataset.generation).hash(&mut hasher);
         hasher.finish()
     };
     let texture_ids = render_state
-        .map(|render_state| view3d.thumbnails(render_state, thumbnail_key, picture_pixels, || SHAPE_DISPLAY_ORDER.iter().map(|&i| roof_thumbnail_mesh(ds, building, SHAPES[i].0)).collect()))
+        .map(|render_state| view3d.thumbnails(render_state, thumbnail_key, picture_pixels, || SHAPE_DISPLAY_ORDER.iter().map(|&i| roof_thumbnail_mesh(dataset, building, SHAPES[i].0)).collect()))
         .unwrap_or_default();
     let current_is_uncommon = current_shape.is_some_and(|current| SHAPE_DISPLAY_ORDER[COMMON_SHAPE_COUNT..].iter().any(|&i| SHAPES[i].1 == current));
     let tile_count = if editor.show_all_shapes || current_is_uncommon { SHAPE_DISPLAY_ORDER.len() } else { COMMON_SHAPE_COUNT };
@@ -593,11 +593,11 @@ fn roof_tiles(
 
 /// The building with this roof shape at the shape's own default height (with the building's roof:height they
 /// would all look alike).
-fn roof_thumbnail_mesh(ds: &DataSet, building: Prim, shape: &str) -> b3d::Mesh {
+fn roof_thumbnail_mesh(dataset: &DataSet, building: Primitive, shape: &str) -> b3d::Mesh {
     let mut mesh = b3d::Mesh::default();
     let overrides: Tags = vec![("roof:shape".into(), Some(shape.into())), ("roof:height".into(), None), ("roof:angle".into(), None), ("roof:levels".into(), None)];
-    if let Some(local) = mesher::local_for(ds, building) {
-        mesher::build(ds, building, false, Some(&overrides), &local, &mut mesh);
+    if let Some(local) = mesher::local_for(dataset, building) {
+        mesher::build(dataset, building, false, Some(&overrides), &local, &mut mesh);
     }
     mesh
 }
@@ -814,15 +814,15 @@ const RIDGE: Color32 = Color32::from_rgb(0xC8, 0x64, 0x3B);
 /// can be checked while drawing in 2D.
 pub fn hints(app: &App, painter: &egui::Painter) {
     let Some(layer) = app.layer() else { return };
-    let ds = &layer.ds;
+    let dataset = &layer.dataset;
     let live = app.editor3d.live(painter.ctx().cumulative_frame_nr());
     let view = &app.view;
-    for building in targets(ds, &layer.sel).into_iter().take(12) {
-        if mesher::hidden(ds, building) {
+    for building in targets(dataset, &layer.selection).into_iter().take(12) {
+        if mesher::hidden(dataset, building) {
             continue;
         }
         let overrides = live.filter(|live| live.0.contains(&building)).map(|live| live.1);
-        let Some(hint) = mesher::hint(ds, building, overrides) else { continue };
+        let Some(hint) = mesher::hint(dataset, building, overrides) else { continue };
         let to_screen = |x: f64, y: f64| view.to_screen(hint.local.merc([x, y]));
         // roof frame in local metres: centre, ridge unit vector u, half length along u and half width across
         let [center_x, center_y, ridge_x, ridge_y, half_length, half_width] = hint.frame;

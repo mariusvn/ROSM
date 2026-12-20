@@ -5,7 +5,7 @@ use crate::app::{App, Mode};
 use crate::keymap::Action;
 use egui::{Key, Pos2, Stroke};
 use i18n::tr;
-use osm::{ops, tools, Prim};
+use osm::{ops, tools, Primitive};
 
 pub enum ToolDialog {
     /// Add node, move node or lat/lon tool: coordinates typed or pasted.
@@ -28,7 +28,7 @@ pub fn parse_coords(text: &str) -> Result<Vec<[f64; 2]>, String> {
         .map(|pair| {
             let (lat, lon) = (pair[0], pair[1]);
             if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
-                Ok(osm::to_merc(lat, lon))
+                Ok(osm::latlon_to_mercator(lat, lon))
             } else {
                 Err(tr!("out of range: {lat} {lon}", lat = lat, lon = lon))
             }
@@ -40,7 +40,7 @@ impl App {
     /// Runs an action from the "Tools" / "More tools" menus. Returns false for any other action.
     pub fn run_tool(&mut self, action: Action) -> bool {
         use Action::*;
-        let snap_tolerance = 8.0 * self.view.mpp();
+        let snap_tolerance = 8.0 * self.view.mercator_metres_per_point();
         match action {
             Distribute => self.op(tr!("Distribute Nodes"), tools::distribute),
             Mirror => self.op(tr!("Mirror"), tools::mirror),
@@ -68,13 +68,13 @@ impl App {
             }
             AddNode | LatLonTool => self.tool_dialog = Some(ToolDialog::Coords { action, text: String::new() }),
             MoveNode => {
-                let single_node_position = self.layer().and_then(|layer| match layer.sel[..] {
-                    [Prim::Node(node)] => Some(layer.ds.nodes[node as usize].pos),
+                let single_node_position = self.layer().and_then(|layer| match layer.selection[..] {
+                    [Primitive::Node(node)] => Some(layer.dataset.nodes[node as usize].pos),
                     _ => None,
                 });
                 match single_node_position {
                     Some(position) => {
-                        let (lat, lon) = osm::to_latlon(position);
+                        let (lat, lon) = osm::mercator_to_latlon(position);
                         self.tool_dialog = Some(ToolDialog::Coords { action, text: format!("{lat:.7} {lon:.7}") });
                     }
                     None => self.error(tr!("Move Node: select a single node")),
@@ -87,22 +87,22 @@ impl App {
     }
 
     /// Like `op`, then selects what the action created (the newest relation, else way, else node).
-    pub fn op_select_new(&mut self, name: &str, edit_fn: impl FnOnce(&mut osm::Edit, &[Prim]) -> ops::R) {
+    pub fn op_select_new(&mut self, name: &str, edit_fn: impl FnOnce(&mut osm::Edit, &[Primitive]) -> ops::EditResult) {
         let Some(layer) = self.layer() else { return self.op(name, edit_fn) };
-        let (nodes_before, ways_before, relations_before) = (layer.ds.nodes.len(), layer.ds.ways.len(), layer.ds.rels.len());
+        let (nodes_before, ways_before, relations_before) = (layer.dataset.nodes.len(), layer.dataset.ways.len(), layer.dataset.relations.len());
         self.op(name, edit_fn);
         let Some(layer) = self.layer_mut() else { return };
-        let created = if layer.ds.rels.len() > relations_before {
-            Some(Prim::Rel(layer.ds.rels.len() as u32 - 1))
-        } else if layer.ds.ways.len() > ways_before {
-            Some(Prim::Way(layer.ds.ways.len() as u32 - 1))
-        } else if layer.ds.nodes.len() > nodes_before {
-            Some(Prim::Node(layer.ds.nodes.len() as u32 - 1))
+        let created = if layer.dataset.relations.len() > relations_before {
+            Some(Primitive::Relation(layer.dataset.relations.len() as u32 - 1))
+        } else if layer.dataset.ways.len() > ways_before {
+            Some(Primitive::Way(layer.dataset.ways.len() as u32 - 1))
+        } else if layer.dataset.nodes.len() > nodes_before {
+            Some(Primitive::Node(layer.dataset.nodes.len() as u32 - 1))
         } else {
             None
         };
-        if let Some(created) = created.filter(|&prim| layer.ds.is_live(prim)) {
-            layer.sel = vec![created];
+        if let Some(created) = created.filter(|&prim| layer.dataset.is_live(prim)) {
+            layer.selection = vec![created];
         }
     }
 
@@ -110,7 +110,7 @@ impl App {
     fn follow_line(&mut self) {
         let Some(drawn_way) = self.map.draw_way_last() else { return self.error(tr!("Follow Line: first draw two nodes along a way (draw mode)")) };
         let Some(layer) = self.layer() else { return };
-        let data = &layer.ds;
+        let data = &layer.dataset;
         let drawn_nodes = &data.ways[drawn_way as usize].nodes;
         let (before_last, last) = (drawn_nodes[drawn_nodes.len() - 2], drawn_nodes[drawn_nodes.len() - 1]);
         let next = data.parent_ways(last).into_iter().filter(|&other_way| other_way != drawn_way).find_map(|other_way| {
@@ -136,7 +136,7 @@ impl App {
             return self.error(tr!("Follow Line: the last two nodes follow no way"));
         };
         self.op(tr!("Follow Line"), |edit, _| {
-            let mut way_nodes = edit.ds().ways[drawn_way as usize].nodes.clone();
+            let mut way_nodes = edit.dataset().ways[drawn_way as usize].nodes.clone();
             way_nodes.push(next);
             edit.set_way_nodes(drawn_way, way_nodes);
             Ok(())
@@ -146,7 +146,7 @@ impl App {
 
     /// Remembers the last non-empty selection, for Shift+R.
     pub fn track_selection(&mut self) {
-        let current = self.layer().map(|layer| (layer.uid.clone(), layer.sel.clone()));
+        let current = self.layer().map(|layer| (layer.uid.clone(), layer.selection.clone()));
         if let Some(current) = current.filter(|(_, selection)| !selection.is_empty()) {
             if self.sel_now.as_ref() != Some(&current) {
                 self.sel_prev = self.sel_now.replace(current);
@@ -158,8 +158,8 @@ impl App {
         let Some((layer_uid, previous_selection)) = self.sel_prev.clone() else { return self.error(tr!("No previous selection")) };
         let Some(layer) = self.layer().filter(|layer| layer.uid == layer_uid) else { return self.error(tr!("The previous selection is in another layer")) };
         let mut tags: Vec<(String, String)> = Vec::new();
-        for prim in previous_selection.into_iter().filter(|&prim| layer.ds.is_live(prim)) {
-            for (key, value) in layer.ds.tag_pairs(prim) {
+        for prim in previous_selection.into_iter().filter(|&prim| layer.dataset.is_live(prim)) {
+            for (key, value) in layer.dataset.tag_pairs(prim) {
                 if !tags.iter().any(|tag| tag.0 == key) {
                     tags.push((key, value));
                 }
@@ -185,7 +185,7 @@ impl App {
                 return Err(tr!("nothing selected").into());
             }
             for &prim in selection {
-                let source_value = match edit.ds().tag(prim, "source") {
+                let source_value = match edit.dataset().tag(prim, "source") {
                     Some(old) if old.split(';').any(|part| part.trim() == imagery_name) => continue,
                     Some(old) => format!("{old};{imagery_name}"),
                     None => imagery_name.clone(),
@@ -197,14 +197,14 @@ impl App {
     }
 
     pub fn tool_dialogs(&mut self, ctx: &egui::Context) {
-        use crate::dialog::{self as dialog, Head, Kind};
+        use crate::dialog::{self as dialog, DialogHeader, ButtonKind};
         let Some(dialog_state) = &mut self.tool_dialog else { return };
         let (mut apply, mut close) = (false, false);
         let title = match dialog_state {
             ToolDialog::Coords { action, .. } => action.label().trim_end_matches('…').to_string(),
             ToolDialog::Terrace { .. } => tr!("Terrace a Building").to_string(),
         };
-        let (_, close_clicked) = dialog::modal(ctx, "tool_dialog", 400.0, Head::new(&title), |ui| {
+        let (_, close_clicked) = dialog::modal(ctx, "tool_dialog", 400.0, DialogHeader::new(&title), |ui| {
             let error = dialog::body(ui, |ui| {
                 let mut error = None;
                 match dialog_state {
@@ -264,8 +264,8 @@ impl App {
                 error
             });
             dialog::footer(ui, |ui| {
-                close = dialog::button(ui, tr!("Cancel"), Kind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
-                apply = dialog::button(ui, tr!("Apply"), Kind::Primary, error.is_none()).clicked() || (error.is_none() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift));
+                close = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+                apply = dialog::button(ui, tr!("Apply"), ButtonKind::Primary, error.is_none()).clicked() || (error.is_none() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift));
             });
         });
         if close || close_clicked {
@@ -280,7 +280,7 @@ impl App {
                 let Ok(points) = parse_coords(&text) else { return };
                 match action {
                     Action::MoveNode => self.op(tr!("Move Node"), |edit, selection| match selection {
-                        [Prim::Node(node)] => {
+                        [Primitive::Node(node)] => {
                             edit.move_node(*node, points[0]);
                             Ok(())
                         }
@@ -323,7 +323,7 @@ impl App {
             return;
         }
         let Some(pointer) = response.interact_pointer_pos() else { return };
-        let clicked_point = self.view.to_merc(pointer);
+        let clicked_point = self.view.latlon_to_mercator(pointer);
         self.map.building.push(clicked_point);
         if self.map.building.len() < 3 {
             return;
@@ -343,7 +343,7 @@ impl App {
     pub fn building_preview(&self, painter: &egui::Painter, hover: Option<Pos2>) {
         let (Some(hover_pos), false) = (hover, self.map.building.is_empty()) else { return };
         let stroke = Stroke::new(1.5, crate::style::SEL);
-        let pointer_mercator = self.view.to_merc(hover_pos);
+        let pointer_mercator = self.view.latlon_to_mercator(hover_pos);
         let outline: Vec<Pos2> = match self.map.building[..] {
             [first_corner] => vec![self.view.to_screen(first_corner), hover_pos],
             [first_corner, second_corner] => {

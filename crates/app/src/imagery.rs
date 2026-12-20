@@ -46,7 +46,7 @@ pub fn builtin() -> Vec<Source> {
 type TileKey = (Arc<str>, u8, u32, u32);
 
 /// Width of the Mercator world square, metres.
-const WORLD_WIDTH: f64 = 2.0 * std::f64::consts::PI * osm::R;
+const WORLD_WIDTH: f64 = 2.0 * std::f64::consts::PI * osm::EARTH_RADIUS_METRES;
 const CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Seconds before a failed tile is requested again.
 const RETRY_DELAY: f64 = 30.0;
@@ -271,10 +271,10 @@ impl Imagery {
         let Some(source) = self.sources.get(source_index).cloned() else { return };
         let source_id: Arc<str> = source.id.as_str().into();
         let offset_metres = self.offset(&source.id);
-        let mercator_scale = osm::merc_scale(view.center);
+        let mercator_scale = osm::mercator_scale_factor(view.center);
         let offset = [offset_metres[0] * mercator_scale, offset_metres[1] * mercator_scale];
         // tile level: pixels of the tile match physical pixels (rounded so a 125 % display does not double the tiles)
-        let level = view.step as f32 / crate::view::STEPS_PER_LEVEL as f32 + view.ppp.log2();
+        let level = view.zoom_step as f32 / crate::view::STEPS_PER_LEVEL as f32 + view.pixels_per_point.log2();
         let z = ((level - 0.35).ceil().max(0.0) as u8).min(source.max_zoom);
         let visible = view.visible();
         let (visible, tiles_per_side) = ([visible[0] - offset[0], visible[1] - offset[1], visible[2] - offset[0], visible[3] - offset[1]], 1u32 << z);
@@ -403,7 +403,7 @@ mod tests {
         let world_tile = tile_box(0, 0, 0);
         assert!((world_tile[0] + WORLD_WIDTH / 2.0).abs() < 1e-6 && (world_tile[3] - WORLD_WIDTH / 2.0).abs() < 1e-6);
         // Montpellier at z17
-        let montpellier = osm::to_merc(43.6119, 3.8772);
+        let montpellier = osm::latlon_to_mercator(43.6119, 3.8772);
         let tile_width = WORLD_WIDTH / (1u64 << 17) as f64;
         assert_eq!((((montpellier[0] + WORLD_WIDTH / 2.0) / tile_width) as u32, ((WORLD_WIDTH / 2.0 - montpellier[1]) / tile_width) as u32), (66947, 47856));
     }

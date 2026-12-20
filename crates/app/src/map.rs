@@ -6,7 +6,7 @@ use crate::style::{self, HOVER, SEL};
 use crate::view::View;
 use egui::{Color32, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui};
 use i18n::tr;
-use osm::{DataSet, Prim, Tags};
+use osm::{DataSet, Primitive, Tags};
 
 /// Drag in progress. Positions are Mercator metres unless typed `Pos2` (screen points).
 #[derive(Default)]
@@ -34,7 +34,7 @@ pub struct MapState {
     pub measure: Option<String>,
     /// Heading of the segment being drawn, degrees from north.
     pub heading: Option<f64>,
-    pub hover: Option<Prim>,
+    pub hover: Option<Primitive>,
     drag: Drag,
     last_drawn_node: Option<u32>,
     drawn_way: Option<u32>,
@@ -74,18 +74,18 @@ const NODE_PICK_RADIUS: f32 = 7.0;
 const WAY_PICK_RADIUS: f32 = 5.0;
 
 /// Is this node drawn at the current zoom (or part of the selection)?
-fn node_visible(ds: &DataSet, node: u32, mercator_metres_per_point: f64, selection: &[Prim]) -> bool {
-    let node_style = style::node_style(&ds.nodes[node as usize], ds.node_use(node));
-    node_style.max_mpp as f64 >= mercator_metres_per_point
-        || selection.contains(&Prim::Node(node))
-        || selection.iter().any(|prim| matches!(prim, Prim::Way(way) if ds.ways[*way as usize].nodes.contains(&node)))
+fn node_visible(dataset: &DataSet, node: u32, mercator_metres_per_point: f64, selection: &[Primitive]) -> bool {
+    let node_style = style::node_style(&dataset.nodes[node as usize], dataset.node_use(node));
+    node_style.max_mercator_metres_per_point as f64 >= mercator_metres_per_point
+        || selection.contains(&Primitive::Node(node))
+        || selection.iter().any(|prim| matches!(prim, Primitive::Way(way) if dataset.ways[*way as usize].nodes.contains(&node)))
 }
 
-fn point_in_closed_way(ds: &DataSet, way: u32, point: [f64; 2]) -> bool {
-    let nodes = &ds.ways[way as usize].nodes;
+fn point_in_closed_way(dataset: &DataSet, way: u32, point: [f64; 2]) -> bool {
+    let nodes = &dataset.ways[way as usize].nodes;
     let mut inside = false;
     for segment in nodes.windows(2) {
-        let (a, b) = (ds.nodes[segment[0] as usize].pos, ds.nodes[segment[1] as usize].pos);
+        let (a, b) = (dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
         if (a[1] > point[1]) != (b[1] > point[1]) && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0] {
             inside = !inside;
         }
@@ -96,14 +96,14 @@ fn point_in_closed_way(ds: &DataSet, way: u32, point: [f64; 2]) -> bool {
 /// Is `point` on the drawn part of area `way`? Same rule as the renderer: a thick area shows only its inner
 /// band (so a big landuse is not picked from its middle), a thin one is filled completely.
 /// `outline_distance`: distance from `point` to the outline, in points.
-fn in_visible_fill(ds: &DataSet, way: u32, point: [f64; 2], outline_distance: f64, mercator_metres_per_point: f64) -> bool {
-    if !point_in_closed_way(ds, way, point) {
+fn in_visible_fill(dataset: &DataSet, way: u32, point: [f64; 2], outline_distance: f64, mercator_metres_per_point: f64) -> bool {
+    if !point_in_closed_way(dataset, way, point) {
         return false;
     }
-    let nodes = &ds.ways[way as usize].nodes;
+    let nodes = &dataset.ways[way as usize].nodes;
     let (mut twice_area, mut perimeter) = (0.0, 0.0);
     for segment in nodes.windows(2) {
-        let (p, q) = (ds.nodes[segment[0] as usize].pos, ds.nodes[segment[1] as usize].pos);
+        let (p, q) = (dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
         twice_area += p[0] * q[1] - q[0] * p[1];
         perimeter += (q[0] - p[0]).hypot(q[1] - p[1]);
     }
@@ -113,45 +113,45 @@ fn in_visible_fill(ds: &DataSet, way: u32, point: [f64; 2], outline_distance: f6
 }
 
 /// Objects under the pointer, best first: nodes, then ways by outline distance, then filled areas.
-pub fn pick(ds: &DataSet, view: &View, at: Pos2, selection: &[Prim]) -> Vec<Prim> {
-    pick_with(ds, view, at, selection, true)
+pub fn pick(dataset: &DataSet, view: &View, at: Pos2, selection: &[Primitive]) -> Vec<Primitive> {
+    pick_with(dataset, view, at, selection, true)
 }
 
 /// `areas_too`: also the interior of filled areas. Never for starting a drag, so a rubber band drawn over
 /// a park does not move the park.
-pub fn pick_with(ds: &DataSet, view: &View, at: Pos2, selection: &[Prim], areas_too: bool) -> Vec<Prim> {
-    let mercator_metres_per_point = view.mpp();
-    let pointer = view.to_merc(at);
+pub fn pick_with(dataset: &DataSet, view: &View, at: Pos2, selection: &[Primitive], areas_too: bool) -> Vec<Primitive> {
+    let mercator_metres_per_point = view.mercator_metres_per_point();
+    let pointer = view.latlon_to_mercator(at);
     let tolerance = NODE_PICK_RADIUS as f64 * mercator_metres_per_point;
     // (distance in points, or bbox area for filled areas; object)
-    let mut nodes: Vec<(f64, Prim)> = Vec::new();
-    let mut ways: Vec<(f64, Prim)> = Vec::new();
-    let mut areas: Vec<(f64, Prim)> = Vec::new();
-    for prim in ds.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]) {
+    let mut nodes: Vec<(f64, Primitive)> = Vec::new();
+    let mut ways: Vec<(f64, Primitive)> = Vec::new();
+    let mut areas: Vec<(f64, Primitive)> = Vec::new();
+    for prim in dataset.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]) {
         match prim {
-            Prim::Node(node) => {
-                let position = ds.nodes[node as usize].pos;
+            Primitive::Node(node) => {
+                let position = dataset.nodes[node as usize].pos;
                 let distance = (position[0] - pointer[0]).hypot(position[1] - pointer[1]) / mercator_metres_per_point;
-                if distance <= NODE_PICK_RADIUS as f64 && node_visible(ds, node, mercator_metres_per_point, selection) {
+                if distance <= NODE_PICK_RADIUS as f64 && node_visible(dataset, node, mercator_metres_per_point, selection) {
                     nodes.push((distance, prim));
                 }
             }
-            Prim::Way(way_index) => {
-                let way = &ds.ways[way_index as usize];
+            Primitive::Way(way_index) => {
+                let way = &dataset.ways[way_index as usize];
                 let distance = way
                     .nodes
                     .windows(2)
-                    .map(|segment| osm::seg_dist(pointer, ds.nodes[segment[0] as usize].pos, ds.nodes[segment[1] as usize].pos).0)
+                    .map(|segment| osm::distance_to_segment(pointer, dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos).0)
                     .fold(f64::MAX, f64::min)
                     / mercator_metres_per_point;
                 if distance <= WAY_PICK_RADIUS as f64 {
                     ways.push((distance, prim));
-                } else if areas_too && way.is_closed() && style::way_style(ds, way).fill.is_some() && in_visible_fill(ds, way_index, pointer, distance, mercator_metres_per_point) {
-                    let bbox = ds.way_bbox(way_index).unwrap();
+                } else if areas_too && way.is_closed() && style::way_style(dataset, way).fill.is_some() && in_visible_fill(dataset, way_index, pointer, distance, mercator_metres_per_point) {
+                    let bbox = dataset.way_bbox(way_index).unwrap();
                     areas.push(((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]), prim));
                 }
             }
-            Prim::Rel(_) => {}
+            Primitive::Relation(_) => {}
         }
     }
     for candidates in [&mut nodes, &mut ways, &mut areas] {
@@ -161,15 +161,15 @@ pub fn pick_with(ds: &DataSet, view: &View, at: Pos2, selection: &[Prim], areas_
 }
 
 /// One-line description of an object: name or preset, then kind and id.
-pub fn describe(ds: &DataSet, presets: &presets::Presets, prim: Prim) -> String {
-    let id = ds.meta(prim).id;
+pub fn describe(dataset: &DataSet, presets: &presets::Presets, prim: Primitive) -> String {
+    let id = dataset.meta(prim).id;
     let kind = match prim {
-        Prim::Node(_) => tr!("node"),
-        Prim::Way(_) => tr!("way"),
-        Prim::Rel(_) => tr!("relation"),
+        Primitive::Node(_) => tr!("node"),
+        Primitive::Way(_) => tr!("way"),
+        Primitive::Relation(_) => tr!("relation"),
     };
-    let name = ds.tag(prim, "name").or_else(|| ds.tag(prim, "ref")).or_else(|| ds.tag(prim, "addr:housenumber"));
-    let preset_name = presets.best(crate::panels::target(ds, prim), &|key| ds.tag(prim, key).map(str::to_string)).map(|index| presets.items[index].name.as_str());
+    let name = dataset.tag(prim, "name").or_else(|| dataset.tag(prim, "ref")).or_else(|| dataset.tag(prim, "addr:housenumber"));
+    let preset_name = presets.best(crate::panels::target(dataset, prim), &|key| dataset.tag(prim, key).map(str::to_string)).map(|index| presets.items[index].name.as_str());
     match (name, preset_name) {
         (Some(name), Some(preset_name)) => format!("{name} ({preset_name}, {kind} {id})"),
         (Some(name), None) => format!("{name} ({kind} {id})"),
@@ -179,18 +179,18 @@ pub fn describe(ds: &DataSet, presets: &presets::Presets, prim: Prim) -> String 
 }
 
 /// Nodes moved by dragging the selection, with their current position.
-fn selection_nodes(ds: &DataSet, selection: &[Prim]) -> Vec<(u32, [f64; 2])> {
+fn selection_nodes(dataset: &DataSet, selection: &[Primitive]) -> Vec<(u32, [f64; 2])> {
     let mut nodes: Vec<u32> = Vec::new();
     for &prim in selection {
         match prim {
-            Prim::Node(node) => nodes.push(node),
-            Prim::Way(way) => nodes.extend(&ds.ways[way as usize].nodes),
-            Prim::Rel(_) => {}
+            Primitive::Node(node) => nodes.push(node),
+            Primitive::Way(way) => nodes.extend(&dataset.ways[way as usize].nodes),
+            Primitive::Relation(_) => {}
         }
     }
     nodes.sort_unstable();
     nodes.dedup();
-    nodes.into_iter().map(|node| (node, ds.nodes[node as usize].pos)).collect()
+    nodes.into_iter().map(|node| (node, dataset.nodes[node as usize].pos)).collect()
 }
 
 fn centroid(nodes: &[(u32, [f64; 2])]) -> [f64; 2] {
@@ -199,12 +199,12 @@ fn centroid(nodes: &[(u32, [f64; 2])]) -> [f64; 2] {
 }
 
 /// Midpoint handle of a selected way segment under the pointer: (way, insert index, position).
-fn virtual_node_under(ds: &DataSet, view: &View, selection: &[Prim], at: Pos2) -> Option<(u32, usize, [f64; 2])> {
+fn virtual_node_under(dataset: &DataSet, view: &View, selection: &[Primitive], at: Pos2) -> Option<(u32, usize, [f64; 2])> {
     for &prim in selection {
-        let Prim::Way(way) = prim else { continue };
-        let nodes = &ds.ways[way as usize].nodes;
+        let Primitive::Way(way) = prim else { continue };
+        let nodes = &dataset.ways[way as usize].nodes;
         for (i, segment) in nodes.windows(2).enumerate() {
-            let (a, b) = (ds.nodes[segment[0] as usize].pos, ds.nodes[segment[1] as usize].pos);
+            let (a, b) = (dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
             let (screen_a, screen_b) = (view.to_screen(a), view.to_screen(b));
             if (screen_b - screen_a).length() < 4.0 * NODE_PICK_RADIUS {
                 continue;
@@ -249,28 +249,28 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
 
     if response.clicked_by(PointerButton::Primary) {
         let at = response.interact_pointer_pos().unwrap();
-        let under = pick(&layer.ds, &view, at, &layer.sel);
+        let under = pick(&layer.dataset, &view, at, &layer.selection);
         if modifiers.alt && !under.is_empty() {
             // cycle through the objects stacked under the pointer
-            let selected_position = under.iter().position(|prim| layer.sel.contains(prim));
+            let selected_position = under.iter().position(|prim| layer.selection.contains(prim));
             let next = under[selected_position.map_or(0, |position| (position + 1) % under.len())];
-            layer.sel = vec![next];
+            layer.selection = vec![next];
         } else {
             match (under.first(), modifiers.command, modifiers.shift) {
                 (Some(&prim), true, _) => {
-                    if let Some(index) = layer.sel.iter().position(|&selected| selected == prim) {
-                        layer.sel.remove(index);
+                    if let Some(index) = layer.selection.iter().position(|&selected| selected == prim) {
+                        layer.selection.remove(index);
                     } else {
-                        layer.sel.push(prim);
+                        layer.selection.push(prim);
                     }
                 }
                 (Some(&prim), false, true) => {
-                    if !layer.sel.contains(&prim) {
-                        layer.sel.push(prim);
+                    if !layer.selection.contains(&prim) {
+                        layer.selection.push(prim);
                     }
                 }
-                (Some(&prim), false, false) => layer.sel = vec![prim],
-                (None, false, false) => layer.sel.clear(),
+                (Some(&prim), false, false) => layer.selection = vec![prim],
+                (None, false, false) => layer.selection.clear(),
                 (None, ..) => {}
             }
         }
@@ -278,32 +278,32 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
 
     if response.drag_started_by(PointerButton::Primary) {
         let at = ui.input(|input| input.pointer.press_origin()).unwrap_or_default();
-        let pointer = view.to_merc(at);
-        app.map.drag = if modifiers.command && modifiers.shift && !layer.sel.is_empty() {
-            let nodes = selection_nodes(&layer.ds, &layer.sel);
+        let pointer = view.latlon_to_mercator(at);
+        app.map.drag = if modifiers.command && modifiers.shift && !layer.selection.is_empty() {
+            let nodes = selection_nodes(&layer.dataset, &layer.selection);
             let center = centroid(&nodes);
             Drag::Rotate { nodes, center, start_angle: (pointer[1] - center[1]).atan2(pointer[0] - center[0]), first_frame: true }
-        } else if modifiers.command && modifiers.alt && !layer.sel.is_empty() {
-            let nodes = selection_nodes(&layer.ds, &layer.sel);
+        } else if modifiers.command && modifiers.alt && !layer.selection.is_empty() {
+            let nodes = selection_nodes(&layer.dataset, &layer.selection);
             let center = centroid(&nodes);
             Drag::Scale { nodes, center, start_distance: (pointer[0] - center[0]).hypot(pointer[1] - center[1]).max(1e-6), first_frame: true }
-        } else if let Some((way, insert_index, position)) = virtual_node_under(&layer.ds, &view, &layer.sel, at) {
+        } else if let Some((way, insert_index, position)) = virtual_node_under(&layer.dataset, &view, &layer.selection, at) {
             // dragging a segment midpoint inserts a node there
-            let mut edit = layer.ds.edit();
+            let mut edit = layer.dataset.edit();
             let node = edit.add_node(position, Tags::default());
-            let mut way_nodes = edit.ds().ways[way as usize].nodes.clone();
+            let mut way_nodes = edit.dataset().ways[way as usize].nodes.clone();
             way_nodes.insert(insert_index, node);
             edit.set_way_nodes(way, way_nodes);
             edit.commit(tr!("Add node"));
             Drag::Move { nodes: vec![(node, position)], start: pointer, first_frame: false }
         } else {
-            let under = pick_with(&layer.ds, &view, at, &layer.sel, false);
+            let under = pick_with(&layer.dataset, &view, at, &layer.selection, false);
             match under.first() {
                 Some(&prim) if !modifiers.shift && !modifiers.command => {
-                    if !layer.sel.contains(&prim) {
-                        layer.sel = vec![prim];
+                    if !layer.selection.contains(&prim) {
+                        layer.selection = vec![prim];
                     }
-                    Drag::Move { nodes: selection_nodes(&layer.ds, &layer.sel), start: pointer, first_frame: true }
+                    Drag::Move { nodes: selection_nodes(&layer.dataset, &layer.selection), start: pointer, first_frame: true }
                 }
                 _ => Drag::RubberBand { start: at },
             }
@@ -312,11 +312,11 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
 
     if response.dragged_by(PointerButton::Primary) {
         if let Some(current) = response.interact_pointer_pos() {
-            let pointer = view.to_merc(current);
+            let pointer = view.latlon_to_mercator(current);
             let (command_name, moves): (&str, Vec<(u32, [f64; 2])>) = match &mut app.map.drag {
                 Drag::Move { nodes, start, .. } => {
                     let (dx, dy) = (pointer[0] - start[0], pointer[1] - start[1]);
-                    let metres = dx.hypot(dy) / osm::merc_scale(*start);
+                    let metres = dx.hypot(dy) / osm::mercator_scale_factor(*start);
                     app.map.measure = Some(tr!("move {distance} m", distance = i18n::format_decimal(metres, 2)));
                     (tr!("Move"), nodes.iter().map(|&(node, position)| (node, [position[0] + dx, position[1] + dy])).collect())
                 }
@@ -346,7 +346,7 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
                     Drag::Move { first_frame, .. } | Drag::Rotate { first_frame, .. } | Drag::Scale { first_frame, .. } => std::mem::replace(first_frame, false),
                     _ => false,
                 };
-                let mut edit = layer.ds.edit();
+                let mut edit = layer.dataset.edit();
                 for (node, position) in moves {
                     edit.move_node(node, position);
                 }
@@ -360,25 +360,25 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
         if let Drag::RubberBand { start } = app.map.drag {
             if let Some(end) = response.interact_pointer_pos() {
                 let screen_rect = Rect::from_two_pos(start, end);
-                let (min, max) = (view.to_merc(screen_rect.left_bottom()), view.to_merc(screen_rect.right_top()));
+                let (min, max) = (view.latlon_to_mercator(screen_rect.left_bottom()), view.latlon_to_mercator(screen_rect.right_top()));
                 let inside = |p: [f64; 2]| p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1];
-                let ds = &layer.ds;
-                let mercator_metres_per_point = view.mpp();
-                let mut found: Vec<Prim> = ds
+                let dataset = &layer.dataset;
+                let mercator_metres_per_point = view.mercator_metres_per_point();
+                let mut found: Vec<Primitive> = dataset
                     .query([min[0], min[1], max[0], max[1]])
                     .filter(|&prim| match prim {
-                        Prim::Node(node) => inside(ds.nodes[node as usize].pos) && node_visible(ds, node, mercator_metres_per_point, &[]),
-                        Prim::Way(way) => ds.ways[way as usize].nodes.iter().all(|&node| inside(ds.nodes[node as usize].pos)),
-                        Prim::Rel(_) => false,
+                        Primitive::Node(node) => inside(dataset.nodes[node as usize].pos) && node_visible(dataset, node, mercator_metres_per_point, &[]),
+                        Primitive::Way(way) => dataset.ways[way as usize].nodes.iter().all(|&node| inside(dataset.nodes[node as usize].pos)),
+                        Primitive::Relation(_) => false,
                     })
                     .collect();
                 found.sort();
                 if !(modifiers.shift || modifiers.command) {
-                    layer.sel.clear();
+                    layer.selection.clear();
                 }
                 for prim in found {
-                    if !layer.sel.contains(&prim) {
-                        layer.sel.push(prim);
+                    if !layer.selection.contains(&prim) {
+                        layer.selection.push(prim);
                     }
                 }
             }
@@ -397,32 +397,32 @@ enum DrawTarget {
     Empty([f64; 2]),
 }
 
-fn draw_target(ds: &DataSet, view: &View, at: Pos2, selection: &[Prim]) -> DrawTarget {
-    let pointer = view.to_merc(at);
-    let mercator_metres_per_point = view.mpp();
+fn draw_target(dataset: &DataSet, view: &View, at: Pos2, selection: &[Primitive]) -> DrawTarget {
+    let pointer = view.latlon_to_mercator(at);
+    let mercator_metres_per_point = view.mercator_metres_per_point();
     let tolerance = NODE_PICK_RADIUS as f64 * mercator_metres_per_point;
     let mut best_node: Option<(f64, u32)> = None;
     let mut best_segment: Option<(f64, u32, usize, [f64; 2])> = None;
-    for prim in ds.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]) {
+    for prim in dataset.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]) {
         match prim {
-            Prim::Node(node) => {
-                let position = ds.nodes[node as usize].pos;
+            Primitive::Node(node) => {
+                let position = dataset.nodes[node as usize].pos;
                 let distance = (position[0] - pointer[0]).hypot(position[1] - pointer[1]) / mercator_metres_per_point;
-                if distance <= NODE_PICK_RADIUS as f64 && best_node.is_none_or(|best| distance < best.0) && (node_visible(ds, node, mercator_metres_per_point, selection) || distance <= 4.0) {
+                if distance <= NODE_PICK_RADIUS as f64 && best_node.is_none_or(|best| distance < best.0) && (node_visible(dataset, node, mercator_metres_per_point, selection) || distance <= 4.0) {
                     best_node = Some((distance, node));
                 }
             }
-            Prim::Way(way) => {
-                for (i, segment) in ds.ways[way as usize].nodes.windows(2).enumerate() {
-                    let (a, b) = (ds.nodes[segment[0] as usize].pos, ds.nodes[segment[1] as usize].pos);
-                    let (distance, along) = osm::seg_dist(pointer, a, b);
+            Primitive::Way(way) => {
+                for (i, segment) in dataset.ways[way as usize].nodes.windows(2).enumerate() {
+                    let (a, b) = (dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
+                    let (distance, along) = osm::distance_to_segment(pointer, a, b);
                     let distance = distance / mercator_metres_per_point;
                     if distance <= WAY_PICK_RADIUS as f64 && best_segment.is_none_or(|best| distance < best.0) {
                         best_segment = Some((distance, way, i + 1, [a[0] + along * (b[0] - a[0]), a[1] + along * (b[1] - a[1])]));
                     }
                 }
             }
-            Prim::Rel(_) => {}
+            Primitive::Relation(_) => {}
         }
     }
     match (best_node, best_segment) {
@@ -441,14 +441,14 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
     let view = app.view.clone();
     let layer = &mut app.layers[layer_index];
     // the way being drawn may have been undone or deleted
-    if app.map.drawn_way.is_some_and(|way| !layer.ds.is_live(Prim::Way(way))) || app.map.last_drawn_node.is_some_and(|node| !layer.ds.is_live(Prim::Node(node))) {
+    if app.map.drawn_way.is_some_and(|way| !layer.dataset.is_live(Primitive::Way(way))) || app.map.last_drawn_node.is_some_and(|node| !layer.dataset.is_live(Primitive::Node(node))) {
         app.map.finish_draw();
     }
     if let (Some(last), Some(at)) = (app.map.last_drawn_node, response.hover_pos()) {
-        let from = layer.ds.nodes[last as usize].pos;
-        let to = view.to_merc(at);
+        let from = layer.dataset.nodes[last as usize].pos;
+        let to = view.latlon_to_mercator(at);
         let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
-        let length_metres = dx.hypot(dy) / osm::merc_scale(from);
+        let length_metres = dx.hypot(dy) / osm::mercator_scale_factor(from);
         let heading = (90.0 - dy.atan2(dx).to_degrees()).rem_euclid(360.0);
         app.map.measure = Some(tr!("dist. {length} m", length = i18n::format_decimal(length_metres, 1)));
         app.map.heading = Some(heading);
@@ -457,13 +457,13 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
         return;
     }
     let at = response.interact_pointer_pos().unwrap();
-    let target = draw_target(&layer.ds, &view, at, &layer.sel);
-    let mut edit = layer.ds.edit();
+    let target = draw_target(&layer.dataset, &view, at, &layer.selection);
+    let mut edit = layer.dataset.edit();
     let node = match target {
         DrawTarget::Node(node) => node,
         DrawTarget::Segment(way, insert_index, position) => {
             let node = edit.add_node(position, Tags::default());
-            let mut way_nodes = edit.ds().ways[way as usize].nodes.clone();
+            let mut way_nodes = edit.dataset().ways[way as usize].nodes.clone();
             way_nodes.insert(insert_index, node);
             edit.set_way_nodes(way, way_nodes);
             node
@@ -474,10 +474,10 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
     match (app.map.last_drawn_node, app.map.drawn_way) {
         (None, _) => {
             // continue a selected way when starting from one of its ends
-            let continued_way = layer.sel.iter().find_map(|&prim| match prim {
-                Prim::Way(way) => {
-                    let way_nodes = &edit.ds().ways[way as usize].nodes;
-                    (!edit.ds().ways[way as usize].is_closed() && (way_nodes.first() == Some(&node) || way_nodes.last() == Some(&node))).then_some(way)
+            let continued_way = layer.selection.iter().find_map(|&prim| match prim {
+                Primitive::Way(way) => {
+                    let way_nodes = &edit.dataset().ways[way as usize].nodes;
+                    (!edit.dataset().ways[way as usize].is_closed() && (way_nodes.first() == Some(&node) || way_nodes.last() == Some(&node))).then_some(way)
                 }
                 _ => None,
             });
@@ -486,7 +486,7 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
         }
         (Some(last), _) if last == node => finished = true,
         (Some(last), Some(way)) => {
-            let mut way_nodes = edit.ds().ways[way as usize].nodes.clone();
+            let mut way_nodes = edit.dataset().ways[way as usize].nodes.clone();
             let closes = way_nodes.first() == Some(&node) || way_nodes.last() == Some(&node);
             if way_nodes.first() == Some(&last) {
                 way_nodes.insert(0, node);
@@ -504,9 +504,9 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
         }
     }
     edit.commit(tr!("Draw"));
-    layer.sel = match app.map.drawn_way {
-        Some(way) => vec![Prim::Way(way)],
-        None => vec![Prim::Node(node)],
+    layer.selection = match app.map.drawn_way {
+        Some(way) => vec![Primitive::Way(way)],
+        None => vec![Primitive::Node(node)],
     };
     if finished {
         app.map.finish_draw();
@@ -527,7 +527,7 @@ fn zoom_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
         if let (Drag::ZoomBox { start }, Some(end)) = (&app.map.drag, response.interact_pointer_pos()) {
             let screen_rect = Rect::from_two_pos(*start, end);
             if screen_rect.width() > 4.0 && screen_rect.height() > 4.0 {
-                let (min, max) = (app.view.to_merc(screen_rect.left_bottom()), app.view.to_merc(screen_rect.right_top()));
+                let (min, max) = (app.view.latlon_to_mercator(screen_rect.left_bottom()), app.view.latlon_to_mercator(screen_rect.right_top()));
                 app.view.fit([min[0], min[1], max[0], max[1]]);
             }
         }
@@ -563,34 +563,34 @@ fn attribution(painter: &egui::Painter, rect: Rect, text: String) {
     painter.galley(box_rect.min + egui::vec2(8.0, 3.0), galley, crate::theme::WEAK);
 }
 
-fn way_screen_points(ds: &DataSet, view: &View, way: u32) -> Vec<Pos2> {
-    ds.ways[way as usize].nodes.iter().map(|&node| view.to_screen(ds.nodes[node as usize].pos)).collect()
+fn way_screen_points(dataset: &DataSet, view: &View, way: u32) -> Vec<Pos2> {
+    dataset.ways[way as usize].nodes.iter().map(|&node| view.to_screen(dataset.nodes[node as usize].pos)).collect()
 }
 
 fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     let Some(layer) = app.layer() else { return };
-    let (ds, view) = (&layer.ds, &app.view);
+    let (dataset, view) = (&layer.dataset, &app.view);
     let visible_bbox = view.visible();
-    let on_screen = |prim: Prim| ds.prim_bbox(prim).is_some_and(|b| !(b[2] < visible_bbox[0] || b[0] > visible_bbox[2] || b[3] < visible_bbox[1] || b[1] > visible_bbox[3]));
-    if let Some(hovered) = app.map.hover.filter(|hovered| !layer.sel.contains(hovered)) {
+    let on_screen = |prim: Primitive| dataset.prim_bbox(prim).is_some_and(|b| !(b[2] < visible_bbox[0] || b[0] > visible_bbox[2] || b[3] < visible_bbox[1] || b[1] > visible_bbox[3]));
+    if let Some(hovered) = app.map.hover.filter(|hovered| !layer.selection.contains(hovered)) {
         match hovered {
-            Prim::Way(way) => {
-                painter.add(Shape::line(way_screen_points(ds, view, way), Stroke::new(1.0, HOVER)));
+            Primitive::Way(way) => {
+                painter.add(Shape::line(way_screen_points(dataset, view, way), Stroke::new(1.0, HOVER)));
             }
-            Prim::Node(node) => {
-                painter.rect_stroke(Rect::from_center_size(view.to_screen(ds.nodes[node as usize].pos), egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.0, HOVER), egui::StrokeKind::Middle);
+            Primitive::Node(node) => {
+                painter.rect_stroke(Rect::from_center_size(view.to_screen(dataset.nodes[node as usize].pos), egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.0, HOVER), egui::StrokeKind::Middle);
             }
-            Prim::Rel(_) => {}
+            Primitive::Relation(_) => {}
         }
     }
     let mut selected_way_nodes: Vec<u32> = Vec::new();
-    for &prim in layer.sel.iter().filter(|&&prim| on_screen(prim)) {
+    for &prim in layer.selection.iter().filter(|&&prim| on_screen(prim)) {
         match prim {
-            Prim::Way(way) => {
-                let points = way_screen_points(ds, view, way);
+            Primitive::Way(way) => {
+                let points = way_screen_points(dataset, view, way);
                 painter.add(Shape::line(points.clone(), Stroke::new(4.5, Color32::WHITE)));
                 painter.add(Shape::line(points.clone(), Stroke::new(2.5, SEL)));
-                selected_way_nodes.extend(&ds.ways[way as usize].nodes);
+                selected_way_nodes.extend(&dataset.ways[way as usize].nodes);
                 // "+" on each segment midpoint long enough to drag a new node from
                 for segment in points.windows(2) {
                     if (segment[1] - segment[0]).length() >= 4.0 * NODE_PICK_RADIUS {
@@ -601,15 +601,15 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
                     }
                 }
             }
-            Prim::Node(node) => {
-                painter.rect_filled(Rect::from_center_size(view.to_screen(ds.nodes[node as usize].pos), egui::vec2(8.0, 8.0)), 0.0, SEL);
+            Primitive::Node(node) => {
+                painter.rect_filled(Rect::from_center_size(view.to_screen(dataset.nodes[node as usize].pos), egui::vec2(8.0, 8.0)), 0.0, SEL);
             }
-            Prim::Rel(_) => {}
+            Primitive::Relation(_) => {}
         }
     }
-    if view.mpp() < 4.0 {
+    if view.mercator_metres_per_point() < 4.0 {
         for node in selected_way_nodes {
-            painter.rect_filled(Rect::from_center_size(view.to_screen(ds.nodes[node as usize].pos), egui::vec2(5.0, 5.0)), 0.0, SEL);
+            painter.rect_filled(Rect::from_center_size(view.to_screen(dataset.nodes[node as usize].pos), egui::vec2(5.0, 5.0)), 0.0, SEL);
         }
     }
     if let (Drag::RubberBand { start } | Drag::ZoomBox { start }, Some(hover)) = (&app.map.drag, hover_pos) {
@@ -617,7 +617,7 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
         painter.rect(box_rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Middle);
     }
     if let (Mode::Draw, Some(last), Some(hover)) = (app.mode, app.map.last_drawn_node, hover_pos) {
-        let from = view.to_screen(ds.nodes[last as usize].pos);
+        let from = view.to_screen(dataset.nodes[last as usize].pos);
         painter.add(Shape::dashed_line(&[from, hover], Stroke::new(1.5, Color32::from_rgb(255, 230, 120)), 6.0, 4.0));
     }
     crate::building3d::hints(app, painter);
@@ -626,7 +626,7 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
 pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     app.view.rect = rect;
-    app.view.ppp = ui.ctx().pixels_per_point();
+    app.view.pixels_per_point = ui.ctx().pixels_per_point();
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, style::background());
     if let (Some(source_index), true) = (app.imagery.active, app.imagery.visible) {
@@ -635,7 +635,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     }
 
     let hover_pos = response.hover_pos();
-    app.map.mouse = hover_pos.map(|pos| app.view.to_merc(pos));
+    app.map.mouse = hover_pos.map(|pos| app.view.latlon_to_mercator(pos));
     if let Some(at) = hover_pos {
         zoom_with_wheel(app, ui, at);
     }
@@ -652,8 +652,8 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     app.map.hover_text = None;
     if let (Some(at), Some(layer_index), Drag::None) = (hover_pos, app.active, &app.map.drag) {
         let layer = &app.layers[layer_index];
-        if let Some(&prim) = pick(&layer.ds, &app.view, at, &layer.sel).first() {
-            app.map.hover_text = Some(describe(&layer.ds, &app.presets, prim));
+        if let Some(&prim) = pick(&layer.dataset, &app.view, at, &layer.selection).first() {
+            app.map.hover_text = Some(describe(&layer.dataset, &app.presets, prim));
             app.map.hover = Some(prim);
         }
     }
@@ -672,7 +672,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         painter.add(map2d.frame(render_state, &app.view, &layers));
     }
     if let Some(layer) = app.layer().filter(|layer| layer.visible) {
-        crate::labels::draw(&painter, &app.view, &layer.ds);
+        crate::labels::draw(&painter, &app.view, &layer.dataset);
     }
     overlays(app, &painter, hover_pos);
     if app.mode == Mode::Building {
@@ -690,7 +690,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         attribution(&painter, rect, credits.join("   "));
     }
     if app.show_perf {
-        let (node_count, way_count): (usize, usize) = app.layers.iter().map(|layer| (layer.ds.nodes.len(), layer.ds.ways.len())).fold((0, 0), |sum, counts| (sum.0 + counts.0, sum.1 + counts.1));
+        let (node_count, way_count): (usize, usize) = app.layers.iter().map(|layer| (layer.dataset.nodes.len(), layer.dataset.ways.len())).fold((0, 0), |sum, counts| (sum.0 + counts.0, sum.1 + counts.1));
         let (frame_cpu_milliseconds, tiles_rebuilt) = app.perf;
         let lines = [
             tr!("previous frame: {milliseconds} ms CPU", milliseconds = i18n::format_decimal(frame_cpu_milliseconds as f64, 1)),

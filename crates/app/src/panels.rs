@@ -10,7 +10,7 @@ use crate::map::describe;
 use crate::theme;
 use egui::{Align2, FontId, ImageSource, Key, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2};
 use i18n::tr;
-use osm::{DataSet, Kind, Prim};
+use osm::{DataSet, Kind, Primitive};
 use presets::{Field, Target};
 use std::collections::BTreeMap;
 
@@ -190,13 +190,13 @@ impl Panels {
     }
 }
 
-pub fn target(ds: &DataSet, prim: Prim) -> Target {
+pub fn target(dataset: &DataSet, prim: Primitive) -> Target {
     match prim {
-        Prim::Node(_) => Target::Node,
-        Prim::Way(way) if ds.ways[way as usize].is_closed() => Target::ClosedWay,
-        Prim::Way(_) => Target::Way,
-        Prim::Rel(_) if ds.tag(prim, "type") == Some("multipolygon") => Target::Multipolygon,
-        Prim::Rel(_) => Target::Relation,
+        Primitive::Node(_) => Target::Node,
+        Primitive::Way(way) if dataset.ways[way as usize].is_closed() => Target::ClosedWay,
+        Primitive::Way(_) => Target::Way,
+        Primitive::Relation(_) if dataset.tag(prim, "type") == Some("multipolygon") => Target::Multipolygon,
+        Primitive::Relation(_) => Target::Relation,
     }
 }
 
@@ -214,8 +214,8 @@ fn kind_count_label(kind: Kind, count: usize) -> String {
         (Kind::Node, true) => tr!("{count} nodes", count = count_text),
         (Kind::Way, false) => tr!("{count} way", count = count_text),
         (Kind::Way, true) => tr!("{count} ways", count = count_text),
-        (Kind::Rel, false) => tr!("{count} relation", count = count_text),
-        (Kind::Rel, true) => tr!("{count} relations", count = count_text),
+        (Kind::Relation, false) => tr!("{count} relation", count = count_text),
+        (Kind::Relation, true) => tr!("{count} relations", count = count_text),
     }
 }
 
@@ -225,12 +225,12 @@ fn kind_with_id_label(kind: Kind, id: i64) -> String {
     match kind {
         Kind::Node => tr!("node {id}", id = id_text),
         Kind::Way => tr!("way {id}", id = id_text),
-        Kind::Rel => tr!("relation {id}", id = id_text),
+        Kind::Relation => tr!("relation {id}", id = id_text),
     }
 }
 
 /// "1 way", "3 nodes", "5 objects".
-fn selection_count_label(selection: &[Prim]) -> String {
+fn selection_count_label(selection: &[Primitive]) -> String {
     match selection.first() {
         None => String::new(),
         Some(first) if selection.iter().all(|prim| prim.kind() == first.kind()) => kind_count_label(first.kind(), selection.len()),
@@ -238,39 +238,39 @@ fn selection_count_label(selection: &[Prim]) -> String {
     }
 }
 
-fn prim_icon(ds: &DataSet, prim: Prim) -> ImageSource<'static> {
+fn prim_icon(dataset: &DataSet, prim: Primitive) -> ImageSource<'static> {
     match prim {
-        Prim::Node(_) if !ds.tags(prim).is_empty() => icon!("poi"),
-        Prim::Node(_) => icon!("node"),
-        Prim::Way(_) if ds.tag(prim, "building").is_some_and(|value| value != "no") => icon!("building"),
-        Prim::Way(way) if ds.ways[way as usize].is_closed() && !ds.tags(prim).is_empty() => icon!("area"),
-        Prim::Way(way) if ds.ways[way as usize].is_closed() => icon!("closed-way"),
-        Prim::Way(_) => icon!("way"),
-        Prim::Rel(_) if ds.tag(prim, "type") == Some("multipolygon") => icon!("multipolygon"),
-        Prim::Rel(_) => icon!("relation"),
+        Primitive::Node(_) if !dataset.tags(prim).is_empty() => icon!("poi"),
+        Primitive::Node(_) => icon!("node"),
+        Primitive::Way(_) if dataset.tag(prim, "building").is_some_and(|value| value != "no") => icon!("building"),
+        Primitive::Way(way) if dataset.ways[way as usize].is_closed() && !dataset.tags(prim).is_empty() => icon!("area"),
+        Primitive::Way(way) if dataset.ways[way as usize].is_closed() => icon!("closed-way"),
+        Primitive::Way(_) => icon!("way"),
+        Primitive::Relation(_) if dataset.tag(prim, "type") == Some("multipolygon") => icon!("multipolygon"),
+        Primitive::Relation(_) => icon!("relation"),
     }
 }
 
 /// "Résidence Port Royal (5 nodes)": name, else preset, else kind and id; then the size.
-fn prim_row_label(ds: &DataSet, presets: &presets::Presets, prim: Prim) -> String {
-    let base = ds
+fn prim_row_label(dataset: &DataSet, presets: &presets::Presets, prim: Primitive) -> String {
+    let base = dataset
         .tag(prim, "name")
-        .or_else(|| ds.tag(prim, "ref"))
+        .or_else(|| dataset.tag(prim, "ref"))
         .map(str::to_string)
-        .or_else(|| presets.best(target(ds, prim), &|key| ds.tag(prim, key).map(str::to_string)).map(|i| presets.items[i].name.clone()))
-        .unwrap_or_else(|| kind_with_id_label(prim.kind(), ds.meta(prim).id));
+        .or_else(|| presets.best(target(dataset, prim), &|key| dataset.tag(prim, key).map(str::to_string)).map(|i| presets.items[i].name.clone()))
+        .unwrap_or_else(|| kind_with_id_label(prim.kind(), dataset.meta(prim).id));
     match prim {
-        Prim::Way(way_index) => {
-            let way = &ds.ways[way_index as usize];
+        Primitive::Way(way_index) => {
+            let way = &dataset.ways[way_index as usize];
             let distinct_node_count = way.nodes.len() - usize::from(way.is_closed() && way.nodes.len() > 1);
             format!("{base} ({})", kind_count_label(Kind::Node, distinct_node_count))
         }
-        Prim::Rel(relation_index) => {
-            let member_count = ds.rels[relation_index as usize].members.len();
+        Primitive::Relation(relation_index) => {
+            let member_count = dataset.relations[relation_index as usize].members.len();
             let members = if i18n::is_plural(member_count) { tr!("{count} members", count = member_count) } else { tr!("{count} member", count = member_count) };
             format!("{base} ({members})")
         }
-        Prim::Node(_) => base,
+        Primitive::Node(_) => base,
     }
 }
 
@@ -334,13 +334,13 @@ fn button_bar(ui: &mut Ui, add_buttons: impl FnOnce(&mut Ui)) {
 fn title_detail(app: &App, id: PanelId) -> String {
     let Some(layer) = app.layer() else { return String::new() };
     match id {
-        PanelId::Tags => match layer.sel[..] {
+        PanelId::Tags => match layer.selection[..] {
             [] => String::new(),
-            [prim] => kind_with_id_label(prim.kind(), layer.ds.meta(prim).id),
-            _ => selection_count_label(&layer.sel),
+            [prim] => kind_with_id_label(prim.kind(), layer.dataset.meta(prim).id),
+            _ => selection_count_label(&layer.selection),
         },
-        PanelId::Selection => selection_count_label(&layer.sel),
-        PanelId::Relations => (0..layer.ds.rels.len() as u32).filter(|&relation| layer.ds.is_live(Prim::Rel(relation))).count().to_string(),
+        PanelId::Selection => selection_count_label(&layer.selection),
+        PanelId::Relations => (0..layer.dataset.relations.len() as u32).filter(|&relation| layer.dataset.is_live(Primitive::Relation(relation))).count().to_string(),
         PanelId::Preset => current_preset(app).map(|i| app.presets.items[i].name.clone()).unwrap_or_default(),
         PanelId::Validation => crate::validation::detail(app),
         _ => String::new(),
@@ -694,7 +694,7 @@ fn layers(app: &mut App, ui: &mut Ui) {
         paint_visibility_checkbox(ui, checkbox_rect, layer.visible, checkbox.hovered());
         let text_color = if active { theme::SEL_TEXT } else if layer.visible { theme::TEXT } else { theme::WEAK };
         icons::paint(ui, icon!("layers"), egui::pos2(rect.left() + 36.0, rect.center().y), 14.0, if active { theme::SEL_ICON } else { text_color });
-        let object_count = layer.ds.nodes.len() + layer.ds.ways.len() + layer.ds.rels.len();
+        let object_count = layer.dataset.nodes.len() + layer.dataset.ways.len() + layer.dataset.relations.len();
         let note = tr!("{count} obj.", count = i18n::group_digits(object_count as i64));
         let note_galley = ui.painter().layout_no_wrap(note, body_font(), if active { theme::SEL_NOTE } else { theme::WEAK });
         let note_left = rect.right() - 8.0 - note_galley.size().x;
@@ -702,7 +702,7 @@ fn layers(app: &mut App, ui: &mut Ui) {
         let name = format!("{}{}", layer.name, if layer.unsaved() { " *" } else { "" });
         let font = if active { theme::semibold(12.0) } else { body_font() };
         paint_text_fit(ui, egui::pos2(rect.left() + 51.0, rect.center().y), &name, font, text_color, note_left - rect.left() - 59.0);
-        let (nodes, ways, relations) = (layer.ds.nodes.len(), layer.ds.ways.len(), layer.ds.rels.len());
+        let (nodes, ways, relations) = (layer.dataset.nodes.len(), layer.dataset.ways.len(), layer.dataset.relations.len());
         let tooltip = if layer.unsaved() {
             tr!("{nodes} nodes, {ways} ways, {relations} relations — unsaved changes", nodes = nodes, ways = ways, relations = relations)
         } else {
@@ -757,21 +757,21 @@ fn layers_bar(app: &mut App, ui: &mut Ui) {
 const SELECTION_ROW_LIMIT: usize = 500;
 
 fn selection(app: &mut App, ui: &mut Ui) {
-    let Some(layer_index) = app.active.filter(|&i| !app.layers[i].sel.is_empty()) else {
+    let Some(layer_index) = app.active.filter(|&i| !app.layers[i].selection.is_empty()) else {
         return weak_message(ui, tr!("Nothing selected"));
     };
     let layer = &app.layers[layer_index];
     let mut picked = None;
-    for &prim in layer.sel.iter().take(SELECTION_ROW_LIMIT) {
-        if list_row(ui, true, prim_icon(&layer.ds, prim), &prim_row_label(&layer.ds, &app.presets, prim), "", false).on_hover_text(describe(&layer.ds, &app.presets, prim)).clicked() {
+    for &prim in layer.selection.iter().take(SELECTION_ROW_LIMIT) {
+        if list_row(ui, true, prim_icon(&layer.dataset, prim), &prim_row_label(&layer.dataset, &app.presets, prim), "", false).on_hover_text(describe(&layer.dataset, &app.presets, prim)).clicked() {
             picked = Some(prim);
         }
     }
-    if layer.sel.len() > SELECTION_ROW_LIMIT {
-        weak_message(ui, &tr!("… and {count} more", count = layer.sel.len() - SELECTION_ROW_LIMIT));
+    if layer.selection.len() > SELECTION_ROW_LIMIT {
+        weak_message(ui, &tr!("… and {count} more", count = layer.selection.len() - SELECTION_ROW_LIMIT));
     }
     if let Some(prim) = picked {
-        app.layers[layer_index].sel = vec![prim];
+        app.layers[layer_index].selection = vec![prim];
     }
 }
 
@@ -780,14 +780,14 @@ fn relations(app: &mut App, ui: &mut Ui) {
     let layer = &app.layers[layer_index];
     let mut picked = None;
     let mut live_count = 0;
-    for relation in 0..layer.ds.rels.len() as u32 {
-        let prim = Prim::Rel(relation);
-        if !layer.ds.is_live(prim) {
+    for relation in 0..layer.dataset.relations.len() as u32 {
+        let prim = Primitive::Relation(relation);
+        if !layer.dataset.is_live(prim) {
             continue;
         }
         live_count += 1;
-        let relation_type = layer.ds.tag(prim, "type").unwrap_or("");
-        if list_row(ui, layer.sel.contains(&prim), prim_icon(&layer.ds, prim), &prim_row_label(&layer.ds, &app.presets, prim), relation_type, false).clicked() {
+        let relation_type = layer.dataset.tag(prim, "type").unwrap_or("");
+        if list_row(ui, layer.selection.contains(&prim), prim_icon(&layer.dataset, prim), &prim_row_label(&layer.dataset, &app.presets, prim), relation_type, false).clicked() {
             picked = Some(prim);
         }
     }
@@ -795,7 +795,7 @@ fn relations(app: &mut App, ui: &mut Ui) {
         weak_message(ui, tr!("No relations"));
     }
     if let Some(prim) = picked {
-        app.layers[layer_index].sel = vec![prim];
+        app.layers[layer_index].selection = vec![prim];
     }
 }
 
@@ -814,7 +814,7 @@ struct TagRow {
 pub struct TagsState {
     rows: Vec<TagRow>,
     /// (layer index, selection, data version) the rows were built for.
-    built_for: Option<(usize, Vec<Prim>, u64)>,
+    built_for: Option<(usize, Vec<Primitive>, u64)>,
     new_key: String,
     new_value: String,
     /// Text being typed in the preset form's fields, by key.
@@ -836,21 +836,21 @@ fn cell_id(row: Option<usize>, column: &str) -> egui::Id {
 }
 
 /// Value of `key` across the selection: (common value, whether values differ).
-fn common_tag_value(ds: &DataSet, selection: &[Prim], key: &str) -> (Option<String>, bool) {
-    let mut values = selection.iter().map(|&prim| ds.tag(prim, key));
+fn common_tag_value(dataset: &DataSet, selection: &[Primitive], key: &str) -> (Option<String>, bool) {
+    let mut values = selection.iter().map(|&prim| dataset.tag(prim, key));
     let first = values.next().flatten();
     let mixed = values.any(|value| value != first);
     (first.map(str::to_string), mixed)
 }
 
-fn build_tag_vocabulary(ds: &DataSet) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+fn build_tag_vocabulary(dataset: &DataSet) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
     let mut usage: BTreeMap<&str, (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
-    let all_tags = ds.nodes.iter().map(|node| &node.tags).chain(ds.ways.iter().map(|way| &way.tags)).chain(ds.rels.iter().map(|relation| &relation.tags));
+    let all_tags = dataset.nodes.iter().map(|node| &node.tags).chain(dataset.ways.iter().map(|way| &way.tags)).chain(dataset.relations.iter().map(|relation| &relation.tags));
     for tags in all_tags {
         for &(key, value) in &tags.0 {
-            let key_usage = usage.entry(ds.strings.str(key)).or_default();
+            let key_usage = usage.entry(dataset.strings.str(key)).or_default();
             key_usage.0 += 1;
-            *key_usage.1.entry(ds.strings.str(value)).or_default() += 1;
+            *key_usage.1.entry(dataset.strings.str(value)).or_default() += 1;
         }
     }
     let mut keys: Vec<(&str, usize)> = usage.iter().map(|(key, key_usage)| (*key, key_usage.0)).collect();
@@ -933,30 +933,30 @@ enum TagChange {
 }
 
 /// Rebuilds the rows when the selection or the data changed. Returns the active layer and selection.
-fn sync_tags(app: &mut App) -> Option<(usize, Vec<Prim>)> {
+fn sync_tags(app: &mut App) -> Option<(usize, Vec<Primitive>)> {
     let layer_index = app.active?;
-    let selection = app.layers[layer_index].sel.clone();
-    let ds = &app.layers[layer_index].ds;
+    let selection = app.layers[layer_index].selection.clone();
+    let dataset = &app.layers[layer_index].dataset;
     let tags_state = &mut app.tags;
     if selection.is_empty() {
         tags_state.forced_preset = None;
         tags_state.built_for = None;
         return Some((layer_index, selection));
     }
-    let build_key = (layer_index, selection.clone(), ds.version);
+    let build_key = (layer_index, selection.clone(), dataset.version);
     if tags_state.built_for.as_ref() != Some(&build_key) {
         if tags_state.built_for.as_ref().is_none_or(|built| built.1 != selection) {
             tags_state.forced_preset = None;
             tags_state.selected_row = None;
             tags_state.adding_tag = false;
         }
-        let mut keys: Vec<String> = selection.iter().flat_map(|&prim| ds.tag_pairs(prim).into_iter().map(|pair| pair.0)).collect();
+        let mut keys: Vec<String> = selection.iter().flat_map(|&prim| dataset.tag_pairs(prim).into_iter().map(|pair| pair.0)).collect();
         keys.sort();
         keys.dedup();
         tags_state.rows = keys
             .into_iter()
             .map(|key| {
-                let (value, mixed) = common_tag_value(ds, &selection, &key);
+                let (value, mixed) = common_tag_value(dataset, &selection, &key);
                 TagRow { original_key: key.clone(), key, value: if mixed { String::new() } else { value.unwrap_or_default() }, mixed }
             })
             .collect();
@@ -978,7 +978,7 @@ fn apply_changes(app: &mut App, changes: Vec<TagChange>) {
                     TagChange::Set(key, value) => edit.set_tag(prim, key, Some(value)),
                     TagChange::Remove(key) => edit.set_tag(prim, key, None),
                     TagChange::Rename(old_key, new_key) => {
-                        if let Some(value) = edit.ds().tag(prim, old_key).map(str::to_string) {
+                        if let Some(value) = edit.dataset().tag(prim, old_key).map(str::to_string) {
                             edit.set_tag(prim, old_key, None);
                             edit.set_tag(prim, new_key, Some(&value));
                         }
@@ -995,12 +995,12 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     if selection.is_empty() {
         return weak_message(ui, tr!("Nothing selected"));
     }
-    let ds = &app.layers[layer_index].ds;
+    let dataset = &app.layers[layer_index].dataset;
     let tags_state = &mut app.tags;
     // rebuilt only while a text field has focus: it scans the whole layer
-    if tags_state.vocabulary.as_ref().is_none_or(|vocabulary| vocabulary.0 != ds.version) && ui.ctx().egui_wants_keyboard_input() {
-        let (keys, values_by_key) = build_tag_vocabulary(ds);
-        tags_state.vocabulary = Some((ds.version, keys, values_by_key));
+    if tags_state.vocabulary.as_ref().is_none_or(|vocabulary| vocabulary.0 != dataset.version) && ui.ctx().egui_wants_keyboard_input() {
+        let (keys, values_by_key) = build_tag_vocabulary(dataset);
+        tags_state.vocabulary = Some((dataset.version, keys, values_by_key));
     }
     let mut changes: Vec<TagChange> = Vec::new();
 
@@ -1080,15 +1080,15 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
         let (line_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
         paint_text_fit(ui, egui::pos2(line_rect.left() + 8.0, line_rect.center().y), text, body_font(), theme::WEAK, line_rect.width() - 16.0);
     };
-    let parent_relations = if let [prim] = selection[..] { ds.parent_rels(prim) } else { Vec::new() };
+    let parent_relations = if let [prim] = selection[..] { dataset.parent_relations(prim) } else { Vec::new() };
     if parent_relations.is_empty() {
         membership_line(ui, if selection.len() == 1 { tr!("Not a member of any relation") } else { tr!("Memberships: select a single object") });
     } else {
         let member = selection[0];
-        let (member_kind, member_id) = (member.kind(), ds.meta(member).id);
+        let (member_kind, member_id) = (member.kind(), dataset.meta(member).id);
         for relation in parent_relations {
-            let role = ds.rels[relation as usize].members.iter().find(|m| m.kind == member_kind && m.id == member_id).map(|m| ds.strings.str(m.role)).unwrap_or("");
-            let relation_label = prim_row_label(ds, &app.presets, Prim::Rel(relation));
+            let role = dataset.relations[relation as usize].members.iter().find(|m| m.kind == member_kind && m.id == member_id).map(|m| dataset.strings.str(m.role)).unwrap_or("");
+            let relation_label = prim_row_label(dataset, &app.presets, Primitive::Relation(relation));
             let text = if role.is_empty() { tr!("Member of {relation}", relation = relation_label) } else { tr!("Member of {relation}, role \"{role}\"", relation = relation_label, role = role) };
             membership_line(ui, &text);
         }
@@ -1097,7 +1097,7 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
 }
 
 fn tags_bar(app: &mut App, ui: &mut Ui) {
-    let has_selection = app.layer().is_some_and(|layer| !layer.sel.is_empty());
+    let has_selection = app.layer().is_some_and(|layer| !layer.selection.is_empty());
     let selected_row = app.tags.selected_row.filter(|&row| has_selection && row < app.tags.rows.len());
     let mut row_to_remove = None;
     button_bar(ui, |ui| {
@@ -1124,12 +1124,12 @@ fn tags_bar(app: &mut App, ui: &mut Ui) {
 /// The preset the user forced with "Change…", if it still applies, else the best match for the first selected object.
 fn current_preset(app: &App) -> Option<usize> {
     let layer = app.layer()?;
-    let &first = layer.sel.first()?;
-    let preset_target = target(&layer.ds, first);
+    let &first = layer.selection.first()?;
+    let preset_target = target(&layer.dataset, first);
     app.tags
         .forced_preset
         .filter(|&i| app.presets.items[i].applies_to(preset_target))
-        .or_else(|| app.presets.best(preset_target, &|key| layer.ds.tag(first, key).map(str::to_string)))
+        .or_else(|| app.presets.best(preset_target, &|key| layer.dataset.tag(first, key).map(str::to_string)))
 }
 
 fn preset_panel(app: &mut App, ui: &mut Ui) {
@@ -1178,11 +1178,11 @@ fn preset_panel(app: &mut App, ui: &mut Ui) {
     let Some(preset_index) = preset else { return };
     let mut changes = Vec::new();
     let mut linked_preset = None;
-    let ds = &app.layers[layer_index].ds;
+    let dataset = &app.layers[layer_index].dataset;
     egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 2, bottom: 6 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
         let field_width = (ui.available_width() - 120.0 - 8.0).max(100.0);
-        preset_form(ui, &app.presets.items[preset_index].fields, ds, &selection, &mut app.tags.form_buffers, &mut changes, &mut linked_preset, &app.presets, field_width);
+        preset_form(ui, &app.presets.items[preset_index].fields, dataset, &selection, &mut app.tags.form_buffers, &mut changes, &mut linked_preset, &app.presets, field_width);
     });
     if let Some(linked_index) = linked_preset {
         app.apply_preset(linked_index);
@@ -1203,8 +1203,8 @@ fn form_label(ui: &mut Ui, text: &str, key: &str) {
 fn preset_form(
     ui: &mut Ui,
     fields: &[Field],
-    ds: &DataSet,
-    selection: &[Prim],
+    dataset: &DataSet,
+    selection: &[Primitive],
     form_buffers: &mut BTreeMap<String, String>,
     changes: &mut Vec<TagChange>,
     linked_preset: &mut Option<usize>,
@@ -1223,7 +1223,7 @@ fn preset_form(
                     ui.weak(value);
                 }
                 Field::Text { key, label, .. } => {
-                    let (value, mixed) = common_tag_value(ds, selection, key);
+                    let (value, mixed) = common_tag_value(dataset, selection, key);
                     form_label(ui, label, key);
                     let buffer = form_buffers.entry(key.clone()).or_insert_with(|| if mixed { String::new() } else { value.clone().unwrap_or_default() });
                     let mut text_edit = egui::TextEdit::singleline(buffer).desired_width(field_width).clip_text(true);
@@ -1236,7 +1236,7 @@ fn preset_form(
                     }
                 }
                 Field::Combo { key, label, choices, .. } => {
-                    let (value, mixed) = common_tag_value(ds, selection, key);
+                    let (value, mixed) = common_tag_value(dataset, selection, key);
                     form_label(ui, label, key);
                     let shown = if mixed {
                         tr!("<different>").to_string()
@@ -1255,7 +1255,7 @@ fn preset_form(
                     });
                 }
                 Field::Multi { key, label, choices, delimiter } => {
-                    let (value, _) = common_tag_value(ds, selection, key);
+                    let (value, _) = common_tag_value(dataset, selection, key);
                     let current_values: Vec<String> = value.map(|value| value.split(*delimiter).map(str::to_string).collect()).unwrap_or_default();
                     form_label(ui, label, key);
                     ui.horizontal_wrapped(|ui| {
@@ -1273,7 +1273,7 @@ fn preset_form(
                     });
                 }
                 Field::Check { key, label, on, .. } => {
-                    let (value, mixed) = common_tag_value(ds, selection, key);
+                    let (value, mixed) = common_tag_value(dataset, selection, key);
                     let mut checked = value.as_deref() == Some(on.as_str());
                     ui.label("");
                     let text = if mixed { tr!("{label} (different)", label = label) } else { label.clone() };

@@ -7,7 +7,7 @@ use crate::view::View;
 use ahash::{AHashMap, AHashSet};
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
-use osm::{DataSet, Prim};
+use osm::{DataSet, Primitive};
 use rayon::prelude::*;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -109,7 +109,7 @@ struct TileUniforms {
 const UNIFORM_STRIDE: u64 = 512;
 
 const SHADER: &str = r#"
-struct U { off: vec2f, ppm: f32, mpp: f32, half: vec2f, ppp: f32, alpha: f32, band: f32, p0: f32, p1: f32, p2: f32, widths: array<vec4f, 16> };
+struct U { off: vec2f, ppm: f32, mercator_metres_per_point: f32, half: vec2f, pixels_per_point: f32, alpha: f32, band: f32, p0: f32, p1: f32, p2: f32, widths: array<vec4f, 16> };
 @group(0) @binding(0) var<uniform> u: U;
 
 fn px(p: vec2f) -> vec2f { return (p + u.off) * u.ppm; }
@@ -145,7 +145,7 @@ const NONE = FO(vec4f(2.0, 2.0, 2.0, 1.0), vec4f(0.0), 0.0, 0.0);
 }
 @fragment fn fs_fill(i: FO) -> @location(0) vec4f {
     if (i.pat > 1.5) {
-        let k = i.wy / u.ppp + 3.0;
+        let k = i.wy / u.pixels_per_point + 3.0;
         if (k - floor(k / 4.0) * 4.0 >= 2.0) { discard; }
     }
     return vec4f(i.c.rgb * i.c.a, i.c.a);
@@ -164,7 +164,7 @@ struct LO { @builtin(position) pos: vec4f, @location(0) c: vec4f, @location(1) q
     var wpt = w;
     if (w < 0.0) { let k = u32(-w - 0.5); wpt = u.widths[k / 4u][k % 4u]; }
     if (wpt <= 0.0) { var o: LO; o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
-    let hw = 0.5 * wpt * u.ppp;
+    let hw = 0.5 * wpt * u.pixels_per_point;
     let e = hw + 1.0;
     let corner = array<vec2f, 6>(vec2f(0.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
                                  vec2f(0.0, -1.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0))[vi];
@@ -173,8 +173,8 @@ struct LO { @builtin(position) pos: vec4f, @location(0) c: vec4f, @location(1) q
     let s = pa + d * along + n * across;
     var o: LO;
     o.pos = clip(s); o.c = col(c); o.q = vec2f(along, across); o.len_hw = vec2f(len, hw);
-    o.dash = vec2f(dash * u.ppp, d0 * u.ppm);
-    o.gap = gap * u.ppp;
+    o.dash = vec2f(dash * u.pixels_per_point, d0 * u.ppm);
+    o.gap = gap * u.pixels_per_point;
     return o;
 }
 @fragment fn fs_line(i: LO) -> @location(0) vec4f {
@@ -195,13 +195,13 @@ struct LO { @builtin(position) pos: vec4f, @location(0) c: vec4f, @location(1) q
 struct MO { @builtin(position) pos: vec4f, @location(0) c: vec4f, @location(1) q: vec2f,
             @location(2) @interpolate(flat) shape_r: vec2f };
 @vertex fn vs_mark(@builtin(vertex_index) vi: u32, @location(0) p: vec2f, @location(1) c: u32,
-                   @location(2) size: f32, @location(3) shape: u32, @location(4) max_mpp: f32) -> MO {
+                   @location(2) size: f32, @location(3) shape: u32, @location(4) max_mercator_metres_per_point: f32) -> MO {
     var o: MO;
     let corner = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
                                  vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0))[vi];
-    let r = 0.5 * size * u.ppp;
+    let r = 0.5 * size * u.pixels_per_point;
     let e = r + 1.0;
-    if (u.mpp > max_mpp) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+    if (u.mercator_metres_per_point > max_mercator_metres_per_point) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
     o.pos = clip(px(p) + corner * e);
     o.c = col(c); o.q = corner * e; o.shape_r = vec2f(f32(shape), r);
     return o;
@@ -432,34 +432,34 @@ fn carto_depth(z: i8, area: f64) -> f32 {
 }
 
 /// Bounding box of a relation's member ways.
-fn relation_bbox(ds: &DataSet, relation: u32) -> Option<[f64; 4]> {
-    ds.rels[relation as usize]
+fn relation_bbox(dataset: &DataSet, relation: u32) -> Option<[f64; 4]> {
+    dataset.relations[relation as usize]
         .members
         .iter()
         .filter(|member| member.kind == osm::Kind::Way)
-        .filter_map(|member| match ds.by_id(osm::Kind::Way, member.id) {
-            Some(Prim::Way(way)) => ds.way_bbox(way),
+        .filter_map(|member| match dataset.by_id(osm::Kind::Way, member.id) {
+            Some(Primitive::Way(way)) => dataset.way_bbox(way),
             _ => None,
         })
         .reduce(osm::union)
 }
 
-fn is_filled_multipolygon(ds: &DataSet, relation: u32) -> bool {
-    let rel = &ds.rels[relation as usize];
-    !rel.meta.deleted && ds.tag(Prim::Rel(relation), "type") == Some("multipolygon") && style::multipolygon_fill(ds, &rel.tags).is_some()
+fn is_filled_multipolygon(dataset: &DataSet, relation: u32) -> bool {
+    let rel = &dataset.relations[relation as usize];
+    !rel.meta.deleted && dataset.tag(Primitive::Relation(relation), "type") == Some("multipolygon") && style::multipolygon_fill(dataset, &rel.tags).is_some()
 }
 
-fn tessellate(ds: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
+fn tessellate(dataset: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
     let origin = tile_origin(key);
     let tile_relative = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
     let mut geometry = TileGeometry { fill: Vec::new(), line: Vec::new(), marker: Vec::new(), bbox: None };
     // ways, and multipolygons (marked with the high bit), in draw order
     const RELATION_BIT: u32 = 1 << 31;
-    let mut styled: Vec<(style::WayStyle, u32)> = tile.ways.iter().map(|&way| (way_style(ds, &ds.ways[way as usize]), way)).collect();
-    styled.extend(tile.multipolygons.iter().filter_map(|&relation| style::multipolygon_fill(ds, &ds.rels[relation as usize].tags).map(|way_style| (way_style, relation | RELATION_BIT))));
+    let mut styled: Vec<(style::WayStyle, u32)> = tile.ways.iter().map(|&way| (way_style(dataset, &dataset.ways[way as usize]), way)).collect();
+    styled.extend(tile.multipolygons.iter().filter_map(|&relation| style::multipolygon_fill(dataset, &dataset.relations[relation as usize].tags).map(|way_style| (way_style, relation | RELATION_BIT))));
     // same z: larger areas first, so smaller ones lie on top (as openstreetmap-carto orders by way_area)
     let bbox_area = |item: u32| -> f64 {
-        let bbox = if item & RELATION_BIT != 0 { relation_bbox(ds, item & !RELATION_BIT) } else { ds.way_bbox(item) };
+        let bbox = if item & RELATION_BIT != 0 { relation_bbox(dataset, item & !RELATION_BIT) } else { dataset.way_bbox(item) };
         bbox.map_or(0.0, |b| (b[2] - b[0]) * (b[3] - b[1]))
     };
     let mut sort_keyed: Vec<(i8, f64, style::WayStyle, u32)> = styled.into_iter().map(|(way_style, item)| (way_style.z, if way_style.fill.is_some() { -bbox_area(item) } else { 0.0 }, way_style, item)).collect();
@@ -474,11 +474,11 @@ fn tessellate(ds: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
     for (way_style, item) in &draw_order {
         if item & RELATION_BIT != 0 {
             let relation = item & !RELATION_BIT;
-            if let Some(bbox) = relation_bbox(ds, relation) {
+            if let Some(bbox) = relation_bbox(dataset, relation) {
                 extend_bbox(&mut geometry.bbox, bbox);
             }
-            let ring_points = |ring: &[u32]| -> Vec<[f64; 2]> { ring.iter().map(|&node| ds.nodes[node as usize].pos).map(|p| [p[0] - origin[0], p[1] - origin[1]]).collect() };
-            let rings: Vec<(Vec<[f64; 2]>, bool)> = osm::mp_rings(ds, relation).iter().map(|(ring, is_outer)| (ring_points(ring), *is_outer)).collect();
+            let ring_points = |ring: &[u32]| -> Vec<[f64; 2]> { ring.iter().map(|&node| dataset.nodes[node as usize].pos).map(|p| [p[0] - origin[0], p[1] - origin[1]]).collect() };
+            let rings: Vec<(Vec<[f64; 2]>, bool)> = osm::multipolygon_rings(dataset, relation).iter().map(|(ring, is_outer)| (ring_points(ring), *is_outer)).collect();
             for (outer, _) in rings.iter().filter(|(_, is_outer)| *is_outer) {
                 let mut outer_and_holes = vec![outer.clone()];
                 outer_and_holes.extend(rings.iter().filter(|(ring, is_outer)| !is_outer && osm::point_in_ring(ring[0], outer)).map(|(ring, _)| ring.clone()));
@@ -494,15 +494,15 @@ fn tessellate(ds: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
             continue;
         }
         let way_index = *item;
-        let way = &ds.ways[way_index as usize];
-        if let Some(bbox) = ds.way_bbox(way_index) {
+        let way = &dataset.ways[way_index as usize];
+        if let Some(bbox) = dataset.way_bbox(way_index) {
             extend_bbox(&mut geometry.bbox, bbox);
         }
         if let (Some(fill), true) = (way_style.fill, way.is_closed()) {
             let outline: Vec<[f64; 2]> = way.nodes[..way.nodes.len() - 1]
                 .iter()
                 .map(|&node| {
-                    let p = ds.nodes[node as usize].pos;
+                    let p = dataset.nodes[node as usize].pos;
                     [p[0] - origin[0], p[1] - origin[1]]
                 })
                 .collect();
@@ -517,7 +517,7 @@ fn tessellate(ds: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
         }
         let mut distance_along = 0.0f64;
         for segment in way.nodes.windows(2) {
-            let (a, b) = (ds.nodes[segment[0] as usize].pos, ds.nodes[segment[1] as usize].pos);
+            let (a, b) = (dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
             let gap = if way_style.gap > 0.0 { way_style.gap } else { way_style.dash };
             geometry.line.push(LineInstance { start: tile_relative(a), end: tile_relative(b), color: way_style.color, width: way_style.width, dash: way_style.dash, dash_offset: distance_along as f32, gap });
             distance_along += (b[0] - a[0]).hypot(b[1] - a[1]);
@@ -527,8 +527,8 @@ fn tessellate(ds: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
     let mut casing_lines: Vec<LineInstance> = Vec::new();
     for (way_index, width, color, dash) in casings {
         let mut distance_along = 0.0f64;
-        for segment in ds.ways[way_index as usize].nodes.windows(2) {
-            let (a, b) = (ds.nodes[segment[0] as usize].pos, ds.nodes[segment[1] as usize].pos);
+        for segment in dataset.ways[way_index as usize].nodes.windows(2) {
+            let (a, b) = (dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
             casing_lines.push(LineInstance { start: tile_relative(a), end: tile_relative(b), color, width, dash, dash_offset: distance_along as f32, gap: dash / 2.0 });
             distance_along += (b[0] - a[0]).hypot(b[1] - a[1]);
         }
@@ -538,10 +538,10 @@ fn tessellate(ds: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
         geometry.line = casing_lines;
     }
     for &node_index in &tile.nodes {
-        let node = &ds.nodes[node_index as usize];
-        let node_style = node_style(node, ds.node_use(node_index));
+        let node = &dataset.nodes[node_index as usize];
+        let node_style = node_style(node, dataset.node_use(node_index));
         extend_bbox(&mut geometry.bbox, [node.pos[0], node.pos[1], node.pos[0], node.pos[1]]);
-        geometry.marker.push(MarkerInstance { position: tile_relative(node.pos), color: node_style.color, size: node_style.size, shape: node_style.shape as u32, max_metres_per_point: node_style.max_mpp });
+        geometry.marker.push(MarkerInstance { position: tile_relative(node.pos), color: node_style.color, size: node_style.size, shape: node_style.shape as u32, max_metres_per_point: node_style.max_mercator_metres_per_point });
     }
     // tagged and junction nodes on top
     geometry.marker.sort_by(|a, b| a.max_metres_per_point.total_cmp(&b.max_metres_per_point));
@@ -556,7 +556,7 @@ fn extend_bbox(bbox: &mut Option<[f64; 4]>, added: [f64; 4]) {
 #[derive(Default)]
 pub struct LayerGpu {
     tiles: AHashMap<TileKey, Tile>,
-    tile_of_prim: AHashMap<Prim, TileKey>,
+    tile_of_prim: AHashMap<Primitive, TileKey>,
     /// Member way id → multipolygons drawn from it, so editing the way redraws their fill.
     multipolygons_of_way: AHashMap<i64, Vec<u32>>,
     /// `DataSet::generation` and theme the tiles were built for; another value means rebuild everything.
@@ -565,30 +565,30 @@ pub struct LayerGpu {
 
 impl LayerGpu {
     /// Moves `prim` to the tile of its current position (or drops it), marking the tiles involved dirty.
-    fn place(&mut self, ds: &DataSet, prim: Prim, dirty_tiles: &mut AHashSet<TileKey>) {
+    fn place(&mut self, dataset: &DataSet, prim: Primitive, dirty_tiles: &mut AHashSet<TileKey>) {
         if let Some(previous_key) = self.tile_of_prim.remove(&prim) {
             dirty_tiles.insert(previous_key);
             if let Some(tile) = self.tiles.get_mut(&previous_key) {
                 match prim {
-                    Prim::Node(node) => tile.nodes.retain(|&other| other != node),
-                    Prim::Way(way) => tile.ways.retain(|&other| other != way),
-                    Prim::Rel(relation) => tile.multipolygons.retain(|&other| other != relation),
+                    Primitive::Node(node) => tile.nodes.retain(|&other| other != node),
+                    Primitive::Way(way) => tile.ways.retain(|&other| other != way),
+                    Primitive::Relation(relation) => tile.multipolygons.retain(|&other| other != relation),
                 }
             }
         }
-        if !ds.is_live(prim) {
+        if !dataset.is_live(prim) {
             return;
         }
         let bbox_centre_key = |b: [f64; 4]| tile_key_of([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
         let key = match prim {
-            Prim::Node(node) => tile_key_of(ds.nodes[node as usize].pos),
-            Prim::Way(way) => match ds.way_bbox(way) {
+            Primitive::Node(node) => tile_key_of(dataset.nodes[node as usize].pos),
+            Primitive::Way(way) => match dataset.way_bbox(way) {
                 Some(bbox) => bbox_centre_key(bbox),
                 None => return,
             },
-            Prim::Rel(relation) if is_filled_multipolygon(ds, relation) => match relation_bbox(ds, relation) {
+            Primitive::Relation(relation) if is_filled_multipolygon(dataset, relation) => match relation_bbox(dataset, relation) {
                 Some(bbox) => {
-                    for member in ds.rels[relation as usize].members.iter().filter(|member| member.kind == osm::Kind::Way) {
+                    for member in dataset.relations[relation as usize].members.iter().filter(|member| member.kind == osm::Kind::Way) {
                         let relations = self.multipolygons_of_way.entry(member.id).or_default();
                         if !relations.contains(&relation) {
                             relations.push(relation);
@@ -598,53 +598,53 @@ impl LayerGpu {
                 }
                 None => return,
             },
-            Prim::Rel(_) => return,
+            Primitive::Relation(_) => return,
         };
         let tile = self.tiles.entry(key).or_default();
         match prim {
-            Prim::Node(node) => tile.nodes.push(node),
-            Prim::Way(way) => tile.ways.push(way),
-            Prim::Rel(relation) => tile.multipolygons.push(relation),
+            Primitive::Node(node) => tile.nodes.push(node),
+            Primitive::Way(way) => tile.ways.push(way),
+            Primitive::Relation(relation) => tile.multipolygons.push(relation),
         }
         self.tile_of_prim.insert(prim, key);
         dirty_tiles.insert(key);
     }
 
     /// Brings the GPU tiles up to date with the data set. Returns the number of tiles rebuilt.
-    pub fn sync(&mut self, ds: &mut DataSet, device: &wgpu::Device) -> usize {
+    pub fn sync(&mut self, dataset: &mut DataSet, device: &wgpu::Device) -> usize {
         let mut dirty_tiles = AHashSet::new();
-        if self.built_for != Some((ds.generation, style::theme())) {
-            self.built_for = Some((ds.generation, style::theme()));
-            ds.take_dirty();
+        if self.built_for != Some((dataset.generation, style::theme())) {
+            self.built_for = Some((dataset.generation, style::theme()));
+            dataset.take_dirty();
             self.tiles.clear();
             self.tile_of_prim.clear();
             self.multipolygons_of_way.clear();
-            let prims: Vec<Prim> = ds.live_prims().collect();
+            let prims: Vec<Primitive> = dataset.live_prims().collect();
             for prim in prims {
-                self.place(ds, prim, &mut dirty_tiles);
+                self.place(dataset, prim, &mut dirty_tiles);
             }
         } else {
-            let changed = ds.take_dirty();
+            let changed = dataset.take_dirty();
             if changed.is_empty() {
                 return 0;
             }
             let mut affected_multipolygons: Vec<u32> = Vec::new();
             for prim in changed {
-                if let Prim::Way(way) = prim {
-                    affected_multipolygons.extend(self.multipolygons_of_way.get(&ds.ways[way as usize].meta.id).into_iter().flatten());
+                if let Primitive::Way(way) = prim {
+                    affected_multipolygons.extend(self.multipolygons_of_way.get(&dataset.ways[way as usize].meta.id).into_iter().flatten());
                 }
-                self.place(ds, prim, &mut dirty_tiles);
+                self.place(dataset, prim, &mut dirty_tiles);
             }
             affected_multipolygons.sort_unstable();
             affected_multipolygons.dedup();
             for relation in affected_multipolygons {
-                self.place(ds, Prim::Rel(relation), &mut dirty_tiles);
+                self.place(dataset, Primitive::Relation(relation), &mut dirty_tiles);
             }
         }
-        let ds: &DataSet = ds;
+        let dataset: &DataSet = dataset;
         let keys: Vec<TileKey> = dirty_tiles.into_iter().filter(|key| self.tiles.contains_key(key)).collect();
         let tiles = &self.tiles;
-        let geometries: Vec<(TileKey, TileGeometry)> = keys.par_iter().map(|&key| (key, tessellate(ds, key, &tiles[&key]))).collect();
+        let geometries: Vec<(TileKey, TileGeometry)> = keys.par_iter().map(|&key| (key, tessellate(dataset, key, &tiles[&key]))).collect();
         let rebuilt_count = geometries.len();
         for (key, geometry) in geometries {
             let tile = self.tiles.get_mut(&key).unwrap();
@@ -667,17 +667,17 @@ impl LayerGpu {
 }
 
 /// CPU side of a full layer build (for `--bench`): (tiles, line segments).
-pub fn bench_tessellate(ds: &mut DataSet) -> (usize, usize) {
+pub fn bench_tessellate(dataset: &mut DataSet) -> (usize, usize) {
     let mut layer_gpu = LayerGpu::default();
     let mut dirty_tiles = AHashSet::new();
-    ds.take_dirty();
-    let prims: Vec<Prim> = ds.live_prims().collect();
+    dataset.take_dirty();
+    let prims: Vec<Primitive> = dataset.live_prims().collect();
     for prim in prims {
-        layer_gpu.place(ds, prim, &mut dirty_tiles);
+        layer_gpu.place(dataset, prim, &mut dirty_tiles);
     }
-    let ds: &DataSet = ds;
+    let dataset: &DataSet = dataset;
     let keys: Vec<TileKey> = dirty_tiles.into_iter().collect();
-    let segment_count: usize = keys.par_iter().map(|key| tessellate(ds, *key, &layer_gpu.tiles[key]).line.len()).sum();
+    let segment_count: usize = keys.par_iter().map(|key| tessellate(dataset, *key, &layer_gpu.tiles[key]).line.len()).sum();
     (keys.len(), segment_count)
 }
 
@@ -727,10 +727,10 @@ impl Map2d {
     /// Builds this frame's paint callback for the visible tiles of `layers` (drawn in order, with an alpha each).
     pub fn frame(&mut self, render_state: &egui_wgpu::RenderState, view: &View, layers: &[(&LayerGpu, f32)]) -> egui::PaintCallback {
         let visible_bbox = view.visible();
-        let pixels_per_metre = (view.ppp as f64 / view.mpp()) as f32;
+        let pixels_per_metre = (view.pixels_per_point as f64 / view.mercator_metres_per_point()) as f32;
         // preview theme widths for this zoom (between two whole levels: interpolated between their widths)
         let mut widths = [[0f32; 4]; 16];
-        let zoom = view.step as f32 / crate::view::STEPS_PER_LEVEL as f32;
+        let zoom = view.zoom_step as f32 / crate::view::STEPS_PER_LEVEL as f32;
         let (lower_level, fraction) = (zoom.floor().clamp(0.0, 20.0) as usize, zoom.fract());
         for (i, row) in crate::carto_style::WIDTHS.iter().enumerate().take(64) {
             widths[i / 4][i % 4] = row[lower_level] * (1.0 - fraction) + row[(lower_level + 1).min(20)] * fraction;
@@ -748,12 +748,12 @@ impl Map2d {
                 let uniforms = TileUniforms {
                     tile_offset: [(origin[0] - view.center[0]) as f32, (origin[1] - view.center[1]) as f32],
                     pixels_per_metre,
-                    metres_per_point: view.mpp() as f32,
-                    half_viewport: [view.rect.width() * view.ppp / 2.0, view.rect.height() * view.ppp / 2.0],
-                    pixels_per_point: view.ppp,
+                    metres_per_point: view.mercator_metres_per_point() as f32,
+                    half_viewport: [view.rect.width() * view.pixels_per_point / 2.0, view.rect.height() * view.pixels_per_point / 2.0],
+                    pixels_per_point: view.pixels_per_point,
                     alpha: *alpha,
                     // the preview theme fills every area completely
-                    band_pixels: if carto_theme { 1e30 } else { PARTIAL_FILL_BAND_POINTS * view.ppp },
+                    band_pixels: if carto_theme { 1e30 } else { PARTIAL_FILL_BAND_POINTS * view.pixels_per_point },
                     _padding: [0.0; 3],
                     widths,
                 };
@@ -771,7 +771,7 @@ impl Map2d {
         if !uniform_bytes.is_empty() {
             render_state.queue.write_buffer(&self.uniform_buffer, 0, &uniform_bytes);
         }
-        let draw_markers = view.mpp() < 4.0;
+        let draw_markers = view.mercator_metres_per_point() < 4.0;
         egui_wgpu::Callback::new_paint_callback(view.rect, MapCallback { pipelines: self.pipelines.clone(), bind_group: self.bind_group.clone(), draws, draw_markers, carto_theme })
     }
 }

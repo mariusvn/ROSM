@@ -3,12 +3,12 @@
 //! extracting nodes, replacing geometry, terraces. Same contract as `ops`: work on an open `Edit`, return a
 //! user-facing error when the selection does not fit. Positions are Mercator metres.
 
-use crate::ops::{R, remap_way_nodes, replace_relation_member, ring_nodes, selected_nodes, selected_ways};
+use crate::ops::{EditResult, remap_way_nodes, replace_relation_member, ring_nodes, selected_nodes, selected_ways};
 use crate::*;
 use std::f64::consts::TAU;
 
-fn node_position(ds: &DataSet, node: u32) -> [f64; 2] {
-    ds.nodes[node as usize].pos
+fn node_position(dataset: &DataSet, node: u32) -> [f64; 2] {
+    dataset.nodes[node as usize].pos
 }
 
 fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -20,10 +20,10 @@ fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
 }
 
 /// Nodes of the selection: selected nodes and the nodes of selected ways, once each.
-fn selection_nodes(ds: &DataSet, selection: &[Prim]) -> Vec<u32> {
-    let mut nodes = selected_nodes(ds, selection);
-    for way_index in selected_ways(ds, selection) {
-        nodes.extend(ring_nodes(&ds.ways[way_index as usize]));
+fn selection_nodes(dataset: &DataSet, selection: &[Primitive]) -> Vec<u32> {
+    let mut nodes = selected_nodes(dataset, selection);
+    for way_index in selected_ways(dataset, selection) {
+        nodes.extend(ring_nodes(&dataset.ways[way_index as usize]));
     }
     let mut seen = AHashSet::new();
     nodes.retain(|node| seen.insert(*node));
@@ -31,24 +31,24 @@ fn selection_nodes(ds: &DataSet, selection: &[Prim]) -> Vec<u32> {
 }
 
 /// Shift+B: spreads nodes evenly between the two ends (of an open way, or the two farthest selected nodes).
-pub fn distribute(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
-    let (ways, nodes) = (selected_ways(ds, selection), selected_nodes(ds, selection));
+pub fn distribute(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
+    let (ways, nodes) = (selected_ways(dataset, selection), selected_nodes(dataset, selection));
     let ordered_nodes: Vec<u32> = match (&ways[..], nodes.len()) {
-        ([way_index], 0) if !ds.ways[*way_index as usize].is_closed() => ds.ways[*way_index as usize].nodes.clone(),
+        ([way_index], 0) if !dataset.ways[*way_index as usize].is_closed() => dataset.ways[*way_index as usize].nodes.clone(),
         ([], node_count) if node_count >= 3 => {
             let mut farthest_pair = (0, 1, 0.0);
             for i in 0..node_count {
                 for j in i + 1..node_count {
-                    let pair_distance = distance(node_position(ds, nodes[i]), node_position(ds, nodes[j]));
+                    let pair_distance = distance(node_position(dataset, nodes[i]), node_position(dataset, nodes[j]));
                     if pair_distance > farthest_pair.2 {
                         farthest_pair = (i, j, pair_distance);
                     }
                 }
             }
-            let (start, end) = (node_position(ds, nodes[farthest_pair.0]), node_position(ds, nodes[farthest_pair.1]));
+            let (start, end) = (node_position(dataset, nodes[farthest_pair.0]), node_position(dataset, nodes[farthest_pair.1]));
             let mut by_position_along: Vec<(f64, u32)> =
-                nodes.iter().map(|&node| (seg_dist(node_position(ds, node), start, end).1, node)).collect();
+                nodes.iter().map(|&node| (distance_to_segment(node_position(dataset, node), start, end).1, node)).collect();
             by_position_along.sort_by(|a, b| a.0.total_cmp(&b.0));
             by_position_along.into_iter().map(|(_, node)| node).collect()
         }
@@ -57,8 +57,8 @@ pub fn distribute(edit: &mut Edit, selection: &[Prim]) -> R {
     if ordered_nodes.len() < 3 {
         return Err(i18n::tr!("At least 3 nodes are needed").into());
     }
-    let start = node_position(edit.ds(), ordered_nodes[0]);
-    let end = node_position(edit.ds(), *ordered_nodes.last().unwrap());
+    let start = node_position(edit.dataset(), ordered_nodes[0]);
+    let end = node_position(edit.dataset(), *ordered_nodes.last().unwrap());
     let interval_count = ordered_nodes.len() - 1;
     for (k, &node) in ordered_nodes.iter().enumerate().take(interval_count).skip(1) {
         edit.move_node(node, lerp(start, end, k as f64 / interval_count as f64));
@@ -67,31 +67,31 @@ pub fn distribute(edit: &mut Edit, selection: &[Prim]) -> R {
 }
 
 /// Shift+M: mirrors the selection left to right around its middle.
-pub fn mirror(edit: &mut Edit, selection: &[Prim]) -> R {
-    let nodes = selection_nodes(edit.ds(), selection);
+pub fn mirror(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let nodes = selection_nodes(edit.dataset(), selection);
     if nodes.is_empty() {
         return Err(i18n::tr!("Nothing to mirror").into());
     }
     let (min_x, max_x) =
-        nodes.iter().map(|&node| node_position(edit.ds(), node)[0]).fold((f64::MAX, f64::MIN), |(min, max), x| (min.min(x), max.max(x)));
+        nodes.iter().map(|&node| node_position(edit.dataset(), node)[0]).fold((f64::MAX, f64::MIN), |(min, max), x| (min.min(x), max.max(x)));
     let middle_x = (min_x + max_x) / 2.0;
     for node in nodes {
-        let position = node_position(edit.ds(), node);
+        let position = node_position(edit.dataset(), node);
         edit.move_node(node, [2.0 * middle_x - position[0], position[1]]);
     }
     Ok(())
 }
 
 /// Alt+Shift+S: mirrors the selected ways across the line through the two selected (lone) nodes.
-pub fn symmetry(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
-    let axis_nodes = selected_nodes(ds, selection);
+pub fn symmetry(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
+    let axis_nodes = selected_nodes(dataset, selection);
     let [axis_a, axis_b] = axis_nodes[..] else {
         return Err(i18n::tr!("Select the objects and 2 nodes that form the axis").into());
     };
-    let (axis_start, axis_end) = (node_position(ds, axis_a), node_position(ds, axis_b));
-    let non_node_selection: Vec<Prim> = selection.iter().copied().filter(|prim| prim.kind() != Kind::Node).collect();
-    let mut nodes = selection_nodes(ds, &non_node_selection);
+    let (axis_start, axis_end) = (node_position(dataset, axis_a), node_position(dataset, axis_b));
+    let non_node_selection: Vec<Primitive> = selection.iter().copied().filter(|prim| prim.kind() != Kind::Node).collect();
+    let mut nodes = selection_nodes(dataset, &non_node_selection);
     nodes.retain(|&node| node != axis_a && node != axis_b);
     let axis_length = distance(axis_start, axis_end);
     if nodes.is_empty() || axis_length == 0.0 {
@@ -99,7 +99,7 @@ pub fn symmetry(edit: &mut Edit, selection: &[Prim]) -> R {
     }
     let (dx, dy) = ((axis_end[0] - axis_start[0]) / axis_length, (axis_end[1] - axis_start[1]) / axis_length);
     for node in nodes {
-        let position = node_position(edit.ds(), node);
+        let position = node_position(edit.dataset(), node);
         let along = (position[0] - axis_start[0]) * dx + (position[1] - axis_start[1]) * dy;
         let foot = [axis_start[0] + along * dx, axis_start[1] + along * dy];
         edit.move_node(node, [2.0 * foot[0] - position[0], 2.0 * foot[1] - position[1]]);
@@ -121,10 +121,10 @@ fn circumcenter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<[f64; 2]> {
 }
 
 /// Shift+O: a new round closed way of 16 nodes through 2 selected nodes (a diameter) or 3 (the circle through them).
-pub fn create_circle(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
-    let nodes = selected_nodes(ds, selection);
-    let points: Vec<[f64; 2]> = nodes.iter().map(|&node| node_position(ds, node)).collect();
+pub fn create_circle(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
+    let nodes = selected_nodes(dataset, selection);
+    let points: Vec<[f64; 2]> = nodes.iter().map(|&node| node_position(dataset, node)).collect();
     let center = match points[..] {
         [a, b] => lerp(a, b, 0.5),
         [a, b, c] => circumcenter(a, b, c).ok_or(i18n::tr!("The 3 nodes are aligned"))?,
@@ -156,11 +156,11 @@ pub fn create_circle(edit: &mut Edit, selection: &[Prim]) -> R {
 
 /// Shift+C: arc of a circle through 3 selected nodes, in the order they were selected (a node every
 /// 15° or less). Replaces the a–b–c run of a way that has it, else draws a new way.
-pub fn circle_arc(edit: &mut Edit, selection: &[Prim]) -> R {
-    let nodes = selected_nodes(edit.ds(), selection);
+pub fn circle_arc(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let nodes = selected_nodes(edit.dataset(), selection);
     let [first, middle, last] = nodes[..] else { return Err(i18n::tr!("Select 3 nodes").into()) };
     let (first_point, middle_point, last_point) =
-        (node_position(edit.ds(), first), node_position(edit.ds(), middle), node_position(edit.ds(), last));
+        (node_position(edit.dataset(), first), node_position(edit.dataset(), middle), node_position(edit.dataset(), last));
     let center = circumcenter(first_point, middle_point, last_point).ok_or(i18n::tr!("The 3 nodes are aligned"))?;
     let radius = distance(center, first_point);
     let angle_of = |point: [f64; 2]| (point[1] - center[1]).atan2(point[0] - center[0]);
@@ -180,8 +180,8 @@ pub fn circle_arc(edit: &mut Edit, selection: &[Prim]) -> R {
         }
         arc_path.push(end_node);
     }
-    for way_index in edit.ds().parent_ways(middle) {
-        let node_list = edit.ds().ways[way_index as usize].nodes.clone();
+    for way_index in edit.dataset().parent_ways(middle) {
+        let node_list = edit.dataset().ways[way_index as usize].nodes.clone();
         for i in 1..node_list.len().saturating_sub(1) {
             let run = (node_list[i - 1], node_list[i], node_list[i + 1]);
             if run == (first, middle, last) || run == (last, middle, first) {
@@ -203,21 +203,21 @@ pub fn circle_arc(edit: &mut Edit, selection: &[Prim]) -> R {
 
 /// N: moves each selected node to the nearest point of a selected way (or of the nearest way within `tolerance`),
 /// without joining it.
-pub fn move_onto_way(edit: &mut Edit, selection: &[Prim], tolerance: f64) -> R {
-    let nodes = selected_nodes(edit.ds(), selection);
-    let chosen_ways = selected_ways(edit.ds(), selection);
+pub fn move_onto_way(edit: &mut Edit, selection: &[Primitive], tolerance: f64) -> EditResult {
+    let nodes = selected_nodes(edit.dataset(), selection);
+    let chosen_ways = selected_ways(edit.dataset(), selection);
     if nodes.is_empty() {
         return Err(i18n::tr!("Select a node (and the way)").into());
     }
     let mut moved_any = false;
     for node in nodes {
-        let ds = edit.ds();
-        let position = node_position(ds, node);
+        let dataset = edit.dataset();
+        let position = node_position(dataset, node);
         let candidate_ways: Vec<u32> = if chosen_ways.is_empty() {
             let search_box = [position[0] - tolerance, position[1] - tolerance, position[0] + tolerance, position[1] + tolerance];
-            ds.query(search_box)
-                .filter_map(|prim| if let Prim::Way(way_index) = prim { Some(way_index) } else { None })
-                .filter(|&way_index| !ds.ways[way_index as usize].nodes.contains(&node))
+            dataset.query(search_box)
+                .filter_map(|prim| if let Primitive::Way(way_index) = prim { Some(way_index) } else { None })
+                .filter(|&way_index| !dataset.ways[way_index as usize].nodes.contains(&node))
                 .collect()
         } else {
             chosen_ways.clone()
@@ -225,12 +225,12 @@ pub fn move_onto_way(edit: &mut Edit, selection: &[Prim], tolerance: f64) -> R {
         // (distance, nearest point)
         let mut nearest: Option<(f64, [f64; 2])> = None;
         for way_index in candidate_ways {
-            for segment in ds.ways[way_index as usize].nodes.windows(2) {
+            for segment in dataset.ways[way_index as usize].nodes.windows(2) {
                 if segment.contains(&node) {
                     continue;
                 }
-                let (start, end) = (node_position(ds, segment[0]), node_position(ds, segment[1]));
-                let (segment_distance, along) = seg_dist(position, start, end);
+                let (start, end) = (node_position(dataset, segment[0]), node_position(dataset, segment[1]));
+                let (segment_distance, along) = distance_to_segment(position, start, end);
                 if nearest.is_none_or(|(best_distance, _)| segment_distance < best_distance) {
                     nearest = Some((segment_distance, lerp(start, end, along)));
                 }
@@ -245,22 +245,22 @@ pub fn move_onto_way(edit: &mut Edit, selection: &[Prim], tolerance: f64) -> R {
 }
 
 /// Alt+J: takes the selected node(s) out of the selected ways (all their ways if none is selected).
-pub fn disconnect(edit: &mut Edit, selection: &[Prim]) -> R {
-    let nodes = selected_nodes(edit.ds(), selection);
-    let chosen_ways = selected_ways(edit.ds(), selection);
+pub fn disconnect(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let nodes = selected_nodes(edit.dataset(), selection);
+    let chosen_ways = selected_ways(edit.dataset(), selection);
     if nodes.is_empty() {
         return Err(i18n::tr!("Select the node to disconnect").into());
     }
     let mut disconnected_any = false;
     for node in nodes {
         let ways: Vec<u32> = edit
-            .ds()
+            .dataset()
             .parent_ways(node)
             .into_iter()
             .filter(|way_index| chosen_ways.is_empty() || chosen_ways.contains(way_index))
             .collect();
         for way_index in ways {
-            let node_list = remap_way_nodes(&edit.ds().ways[way_index as usize], |other| (other != node).then_some(other))
+            let node_list = remap_way_nodes(&edit.dataset().ways[way_index as usize], |other| (other != node).then_some(other))
                 .ok_or(i18n::tr!("The way would not have enough nodes left"))?;
             edit.set_way_nodes(way_index, node_list);
             disconnected_any = true;
@@ -271,20 +271,20 @@ pub fn disconnect(edit: &mut Edit, selection: &[Prim]) -> R {
 
 /// Joins ways end to end into closed rings: (ways of the ring, its nodes without the closing repeat).
 /// None when some way is left over or a ring does not close.
-fn chain_rings(ds: &DataSet, ways: &[u32]) -> Option<Vec<(Vec<u32>, Vec<u32>)>> {
+fn chain_rings(dataset: &DataSet, ways: &[u32]) -> Option<Vec<(Vec<u32>, Vec<u32>)>> {
     let mut unused: Vec<u32> = ways.to_vec();
     let mut rings = Vec::new();
     while let Some(first_way) = unused.pop() {
-        let mut ring = ds.ways[first_way as usize].nodes.clone();
+        let mut ring = dataset.ways[first_way as usize].nodes.clone();
         let mut ring_ways = vec![first_way];
         while ring.len() < 4 || ring.first() != ring.last() {
             let end = *ring.last()?;
             let next_position = unused.iter().position(|&way_index| {
-                let nodes = &ds.ways[way_index as usize].nodes;
+                let nodes = &dataset.ways[way_index as usize].nodes;
                 nodes[0] == end || *nodes.last().unwrap() == end
             })?;
             let next_way = unused.swap_remove(next_position);
-            let mut next_nodes = ds.ways[next_way as usize].nodes.clone();
+            let mut next_nodes = dataset.ways[next_way as usize].nodes.clone();
             if next_nodes[0] != end {
                 next_nodes.reverse();
             }
@@ -299,32 +299,32 @@ fn chain_rings(ds: &DataSet, ways: &[u32]) -> Option<Vec<(Vec<u32>, Vec<u32>)>> 
 
 /// Ctrl+B: a multipolygon from the selected ways (closed, or joining into rings). A ring inside another is
 /// "inner". When every outer way has the same tags, they move to the relation.
-pub fn create_multipolygon(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
-    let ways = selected_ways(ds, selection);
+pub fn create_multipolygon(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
+    let ways = selected_ways(dataset, selection);
     if ways.is_empty() {
         return Err(i18n::tr!("Select the ways that form the multipolygon").into());
     }
-    let rings = chain_rings(ds, &ways).ok_or(i18n::tr!("The ways do not form closed rings"))?;
+    let rings = chain_rings(dataset, &ways).ok_or(i18n::tr!("The ways do not form closed rings"))?;
     let ring_points: Vec<Vec<[f64; 2]>> =
-        rings.iter().map(|(_, ring)| ring.iter().map(|&node| node_position(ds, node)).collect()).collect();
+        rings.iter().map(|(_, ring)| ring.iter().map(|&node| node_position(dataset, node)).collect()).collect();
     // A ring nested in an odd number of other rings is a hole.
     let is_inner: Vec<bool> = (0..rings.len())
         .map(|i| (0..rings.len()).filter(|&j| j != i && point_in_ring(ring_points[i][0], &ring_points[j])).count() % 2 == 1)
         .collect();
     let outer_ways: Vec<u32> =
         rings.iter().zip(&is_inner).filter(|(_, inner)| !**inner).flat_map(|((ring_ways, _), _)| ring_ways.clone()).collect();
-    let first_outer_tags = ds.ways[outer_ways[0] as usize].tags.clone();
+    let first_outer_tags = dataset.ways[outer_ways[0] as usize].tags.clone();
     let outer_tags_shared =
-        !first_outer_tags.is_empty() && outer_ways.iter().all(|&way_index| ds.ways[way_index as usize].tags == first_outer_tags);
+        !first_outer_tags.is_empty() && outer_ways.iter().all(|&way_index| dataset.ways[way_index as usize].tags == first_outer_tags);
     let mut member_ids = Vec::new();
     for ((ring_ways, _), &inner) in rings.iter().zip(&is_inner) {
         for &way_index in ring_ways {
-            member_ids.push((ds.ways[way_index as usize].meta.id, inner));
+            member_ids.push((dataset.ways[way_index as usize].meta.id, inner));
         }
     }
     let mut relation_tags: Vec<(String, String)> = if outer_tags_shared {
-        first_outer_tags.0.iter().map(|&(key, value)| (ds.strings.str(key).to_string(), ds.strings.str(value).to_string())).collect()
+        first_outer_tags.0.iter().map(|&(key, value)| (dataset.strings.str(key).to_string(), dataset.strings.str(value).to_string())).collect()
     } else {
         Vec::new()
     };
@@ -337,46 +337,46 @@ pub fn create_multipolygon(edit: &mut Edit, selection: &[Prim]) -> R {
     let relation_tags = edit.intern_tags(&relation_tags);
     if outer_tags_shared {
         for &way_index in &outer_ways {
-            edit.set_tags(Prim::Way(way_index), Tags::default());
+            edit.set_tags(Primitive::Way(way_index), Tags::default());
         }
     }
-    edit.add_rel(members, relation_tags);
+    edit.add_relation(members, relation_tags);
     Ok(())
 }
 
 /// Ctrl+Shift+B: adds the selected ways to the selected multipolygon ("inner" inside one of its outer rings).
-pub fn update_multipolygon(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
+pub fn update_multipolygon(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
     let multipolygons: Vec<u32> = selection
         .iter()
-        .filter_map(|prim| if let Prim::Rel(relation_index) = *prim { Some(relation_index) } else { None })
-        .filter(|&relation_index| ds.tag(Prim::Rel(relation_index), "type") == Some("multipolygon"))
+        .filter_map(|prim| if let Primitive::Relation(relation_index) = *prim { Some(relation_index) } else { None })
+        .filter(|&relation_index| dataset.tag(Primitive::Relation(relation_index), "type") == Some("multipolygon"))
         .collect();
     let [relation_index] = multipolygons[..] else {
         return Err(i18n::tr!("Select a multipolygon and the ways to add to it").into());
     };
-    let relation = ds.rels[relation_index as usize].clone();
+    let relation = dataset.relations[relation_index as usize].clone();
     let outer_ways: Vec<u32> = relation
         .members
         .iter()
-        .filter(|member| member.kind == Kind::Way && ds.strings.str(member.role) != "inner")
-        .filter_map(|member| if let Some(Prim::Way(way_index)) = ds.by_id(Kind::Way, member.id) { Some(way_index) } else { None })
+        .filter(|member| member.kind == Kind::Way && dataset.strings.str(member.role) != "inner")
+        .filter_map(|member| if let Some(Primitive::Way(way_index)) = dataset.by_id(Kind::Way, member.id) { Some(way_index) } else { None })
         .collect();
-    let outer_rings: Vec<Vec<[f64; 2]>> = chain_rings(ds, &outer_ways)
+    let outer_rings: Vec<Vec<[f64; 2]>> = chain_rings(dataset, &outer_ways)
         .unwrap_or_default()
         .into_iter()
-        .map(|(_, ring)| ring.iter().map(|&node| node_position(ds, node)).collect())
+        .map(|(_, ring)| ring.iter().map(|&node| node_position(dataset, node)).collect())
         .collect();
     // (way id, inner)
-    let new_members: Vec<(i64, bool)> = selected_ways(ds, selection)
+    let new_members: Vec<(i64, bool)> = selected_ways(dataset, selection)
         .into_iter()
         .filter(|&way_index| {
-            let way_id = ds.ways[way_index as usize].meta.id;
+            let way_id = dataset.ways[way_index as usize].meta.id;
             !relation.members.iter().any(|member| member.kind == Kind::Way && member.id == way_id)
         })
         .map(|way_index| {
-            let first_node = node_position(ds, ds.ways[way_index as usize].nodes[0]);
-            (ds.ways[way_index as usize].meta.id, outer_rings.iter().any(|ring| point_in_ring(first_node, ring)))
+            let first_node = node_position(dataset, dataset.ways[way_index as usize].nodes[0]);
+            (dataset.ways[way_index as usize].meta.id, outer_rings.iter().any(|ring| point_in_ring(first_node, ring)))
         })
         .collect();
     if new_members.is_empty() {
@@ -404,18 +404,18 @@ fn segment_intersection(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> O
 }
 
 /// Shift+I: a shared node wherever the selected ways cross.
-pub fn add_intersections(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
-    let ways = selected_ways(ds, selection);
+pub fn add_intersections(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
+    let ways = selected_ways(dataset, selection);
     // (way, segment index, start, end)
     let segments: Vec<(u32, usize, [f64; 2], [f64; 2])> = ways
         .iter()
         .flat_map(|&way_index| {
-            ds.ways[way_index as usize]
+            dataset.ways[way_index as usize]
                 .nodes
                 .windows(2)
                 .enumerate()
-                .map(move |(i, pair)| (way_index, i, node_position(ds, pair[0]), node_position(ds, pair[1])))
+                .map(move |(i, pair)| (way_index, i, node_position(dataset, pair[0]), node_position(dataset, pair[1])))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -444,7 +444,7 @@ pub fn add_intersections(edit: &mut Edit, selection: &[Prim]) -> R {
     }
     for (way_index, mut way_insertions) in insertions {
         way_insertions.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap());
-        let old_nodes = edit.ds().ways[way_index as usize].nodes.clone();
+        let old_nodes = edit.dataset().ways[way_index as usize].nodes.clone();
         let mut new_nodes = Vec::with_capacity(old_nodes.len() + way_insertions.len());
         for (i, &node) in old_nodes.iter().enumerate() {
             new_nodes.push(node);
@@ -457,19 +457,19 @@ pub fn add_intersections(edit: &mut Edit, selection: &[Prim]) -> R {
 
 /// Alt+X: cuts a closed way in two, along a selected way joining two of its nodes, or straight between two
 /// selected nodes of it. Both parts keep the tags; an untagged cutting way is used up.
-pub fn split_object(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
-    let ways = selected_ways(ds, selection);
-    let closed_ways: Vec<u32> = ways.iter().copied().filter(|&way_index| ds.ways[way_index as usize].is_closed()).collect();
+pub fn split_object(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
+    let ways = selected_ways(dataset, selection);
+    let closed_ways: Vec<u32> = ways.iter().copied().filter(|&way_index| dataset.ways[way_index as usize].is_closed()).collect();
     let [area_way] = closed_ways[..] else {
         return Err(i18n::tr!("Select a closed way, and the way that cuts it (or 2 of its nodes)").into());
     };
-    let outline = ring_nodes(&ds.ways[area_way as usize]).to_vec();
+    let outline = ring_nodes(&dataset.ways[area_way as usize]).to_vec();
     let cutting_ways: Vec<u32> = ways.iter().copied().filter(|&way_index| way_index != area_way).collect();
     let (cut_start, cut_end, cut_interior, cutting_way): (u32, u32, Vec<u32>, Option<u32>) =
-        match (&cutting_ways[..], &selected_nodes(ds, selection)[..]) {
+        match (&cutting_ways[..], &selected_nodes(dataset, selection)[..]) {
             ([cutter], _) => {
-                let cutter_nodes = &ds.ways[*cutter as usize].nodes;
+                let cutter_nodes = &dataset.ways[*cutter as usize].nodes;
                 let (start, end) = (cutter_nodes[0], *cutter_nodes.last().unwrap());
                 if !outline.contains(&start) || !outline.contains(&end) || start == end {
                     return Err(i18n::tr!("The cutting way must start and end on the outline").into());
@@ -501,37 +501,37 @@ pub fn split_object(edit: &mut Edit, selection: &[Prim]) -> R {
     if part_one.len() < 4 || part_two.len() < 4 {
         return Err(i18n::tr!("The two nodes are neighbours: nothing to cut").into());
     }
-    let tags = ds.ways[area_way as usize].tags.clone();
-    let area_way_id = ds.ways[area_way as usize].meta.id;
-    let relations = ds.parent_rels(Prim::Way(area_way));
+    let tags = dataset.ways[area_way as usize].tags.clone();
+    let area_way_id = dataset.ways[area_way as usize].meta.id;
+    let relations = dataset.parent_relations(Primitive::Way(area_way));
     let (kept_part, new_part) = if part_one.len() >= part_two.len() { (part_one, part_two) } else { (part_two, part_one) };
     edit.set_way_nodes(area_way, kept_part);
     let new_way = edit.add_way(new_part, tags);
-    let new_way_id = edit.ds().ways[new_way as usize].meta.id;
+    let new_way_id = edit.dataset().ways[new_way as usize].meta.id;
     for relation_index in relations {
-        let mut members = edit.ds().rels[relation_index as usize].members.clone();
+        let mut members = edit.dataset().relations[relation_index as usize].members.clone();
         if let Some(member) = members.iter().find(|member| member.kind == Kind::Way && member.id == area_way_id).cloned() {
             members.push(Member { kind: Kind::Way, id: new_way_id, role: member.role });
             edit.set_members(relation_index, members);
         }
     }
-    if let Some(cutter) = cutting_way.filter(|&cutter| edit.ds().ways[cutter as usize].tags.is_empty()) {
-        edit.delete(Prim::Way(cutter));
+    if let Some(cutter) = cutting_way.filter(|&cutter| edit.dataset().ways[cutter as usize].tags.is_empty()) {
+        edit.delete(Primitive::Way(cutter));
     }
     Ok(())
 }
 
 /// Ctrl+Alt+Shift+P: splits every way that passes through the selected node(s).
-pub fn split_adjacent(edit: &mut Edit, selection: &[Prim]) -> R {
-    let nodes = selected_nodes(edit.ds(), selection);
+pub fn split_adjacent(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let nodes = selected_nodes(edit.dataset(), selection);
     let mut split_any = false;
     for node in nodes {
-        for way_index in edit.ds().parent_ways(node) {
-            let way = &edit.ds().ways[way_index as usize];
+        for way_index in edit.dataset().parent_ways(node) {
+            let way = &edit.dataset().ways[way_index as usize];
             if way.is_closed() || way.nodes.first() == Some(&node) || way.nodes.last() == Some(&node) {
                 continue;
             }
-            split_any |= crate::ops::split(edit, &[Prim::Node(node), Prim::Way(way_index)]).is_ok();
+            split_any |= crate::ops::split(edit, &[Primitive::Node(node), Primitive::Way(way_index)]).is_ok();
         }
     }
     if split_any { Ok(()) } else { Err(i18n::tr!("No way passes through this node (other than at its ends)").into()) }
@@ -539,18 +539,18 @@ pub fn split_adjacent(edit: &mut Edit, selection: &[Prim]) -> R {
 
 /// Alt+Shift+J: takes the selected node out of its ways, leaving a plain node in its place. The node keeps
 /// its tags and history.
-pub fn extract_node(edit: &mut Edit, selection: &[Prim]) -> R {
-    let nodes = selected_nodes(edit.ds(), selection);
+pub fn extract_node(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let nodes = selected_nodes(edit.dataset(), selection);
     let mut extracted_any = false;
     for node in nodes {
-        let parent_ways = edit.ds().parent_ways(node);
+        let parent_ways = edit.dataset().parent_ways(node);
         if parent_ways.is_empty() {
             continue;
         }
-        let replacement = edit.add_node(node_position(edit.ds(), node), Tags::default());
+        let replacement = edit.add_node(node_position(edit.dataset(), node), Tags::default());
         for way_index in parent_ways {
             let node_list =
-                edit.ds().ways[way_index as usize].nodes.iter().map(|&other| if other == node { replacement } else { other }).collect();
+                edit.dataset().ways[way_index as usize].nodes.iter().map(|&other| if other == node { replacement } else { other }).collect();
             edit.set_way_nodes(way_index, node_list);
         }
         extracted_any = true;
@@ -560,50 +560,50 @@ pub fn extract_node(edit: &mut Edit, selection: &[Prim]) -> R {
 
 /// Ctrl+Shift+G: the older object (existing on OSM) takes the geometry of the newer one, which is
 /// removed, so the history stays on the old id. Tags of the new one are added.
-pub fn replace_geometry(edit: &mut Edit, selection: &[Prim]) -> R {
+pub fn replace_geometry(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     let [first, second] = selection[..] else { return Err(i18n::tr!("Select the old and the new object").into()) };
-    if first.kind() != second.kind() || first.kind() == Kind::Rel {
+    if first.kind() != second.kind() || first.kind() == Kind::Relation {
         return Err(i18n::tr!("Select 2 ways, or 2 nodes").into());
     }
-    let ds = edit.ds();
+    let dataset = edit.dataset();
     // Uploaded (positive) ids before new ones, then the smallest.
-    let age_key = |prim: Prim| {
-        let id = ds.meta(prim).id;
+    let age_key = |prim: Primitive| {
+        let id = dataset.meta(prim).id;
         (id < 0, id.abs())
     };
     let (old, new) = if age_key(first) <= age_key(second) { (first, second) } else { (second, first) };
-    let mut tags: Vec<(String, String)> = ds.tag_pairs(old);
-    for (key, value) in ds.tag_pairs(new) {
+    let mut tags: Vec<(String, String)> = dataset.tag_pairs(old);
+    for (key, value) in dataset.tag_pairs(new) {
         if !tags.iter().any(|(existing_key, _)| *existing_key == key) {
             tags.push((key, value));
         }
     }
     let tags = edit.intern_tags(&tags);
     match (old, new) {
-        (Prim::Way(old_way), Prim::Way(new_way)) => {
-            let old_nodes: Vec<u32> = edit.ds().ways[old_way as usize].nodes.clone();
-            let new_nodes = edit.ds().ways[new_way as usize].nodes.clone();
+        (Primitive::Way(old_way), Primitive::Way(new_way)) => {
+            let old_nodes: Vec<u32> = edit.dataset().ways[old_way as usize].nodes.clone();
+            let new_nodes = edit.dataset().ways[new_way as usize].nodes.clone();
             edit.set_way_nodes(old_way, new_nodes.clone());
             edit.set_tags(old, tags);
             replace_relation_member(edit, new, Some(old));
             edit.delete(new);
             for node in old_nodes {
-                let ds = edit.ds();
+                let dataset = edit.dataset();
                 let orphaned = !new_nodes.contains(&node)
-                    && ds.node_use(node) == 0
-                    && ds.nodes[node as usize].tags.is_empty()
-                    && ds.parent_rels(Prim::Node(node)).is_empty();
+                    && dataset.node_use(node) == 0
+                    && dataset.nodes[node as usize].tags.is_empty()
+                    && dataset.parent_relations(Primitive::Node(node)).is_empty();
                 if orphaned {
-                    edit.delete(Prim::Node(node));
+                    edit.delete(Primitive::Node(node));
                 }
             }
         }
-        (Prim::Node(old_node), Prim::Node(new_node)) => {
-            edit.move_node(old_node, node_position(edit.ds(), new_node));
+        (Primitive::Node(old_node), Primitive::Node(new_node)) => {
+            edit.move_node(old_node, node_position(edit.dataset(), new_node));
             edit.set_tags(old, tags);
-            for way_index in edit.ds().parent_ways(new_node) {
+            for way_index in edit.dataset().parent_ways(new_node) {
                 let node_list =
-                    edit.ds().ways[way_index as usize].nodes.iter().map(|&other| if other == new_node { old_node } else { other }).collect();
+                    edit.dataset().ways[way_index as usize].nodes.iter().map(|&other| if other == new_node { old_node } else { other }).collect();
                 edit.set_way_nodes(way_index, node_list);
             }
             replace_relation_member(edit, new, Some(old));
@@ -624,10 +624,10 @@ pub fn building_corners(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> [[f64; 2]; 4] 
 
 /// Shift+T: cuts a 4-cornered building in `parts` houses along its long sides. With `numbers`
 /// (first, step), each house gets addr:housenumber; `street` sets addr:street.
-pub fn terrace(edit: &mut Edit, selection: &[Prim], parts: usize, numbers: Option<(i64, i64)>, street: Option<&str>) -> R {
-    let ways = selected_ways(edit.ds(), selection);
+pub fn terrace(edit: &mut Edit, selection: &[Primitive], parts: usize, numbers: Option<(i64, i64)>, street: Option<&str>) -> EditResult {
+    let ways = selected_ways(edit.dataset(), selection);
     let [way_index] = ways[..] else { return Err(i18n::tr!("Select a building").into()) };
-    let way = edit.ds().ways[way_index as usize].clone();
+    let way = edit.dataset().ways[way_index as usize].clone();
     let corners = ring_nodes(&way).to_vec();
     if !way.is_closed() || corners.len() != 4 {
         return Err(i18n::tr!("The building must have exactly 4 corners").into());
@@ -635,7 +635,7 @@ pub fn terrace(edit: &mut Edit, selection: &[Prim], parts: usize, numbers: Optio
     if parts < 2 {
         return Err(i18n::tr!("At least 2 houses").into());
     }
-    let corner_points: Vec<[f64; 2]> = corners.iter().map(|&node| node_position(edit.ds(), node)).collect();
+    let corner_points: Vec<[f64; 2]> = corners.iter().map(|&node| node_position(edit.dataset(), node)).collect();
     // Long sides: 0→1 and 3→2, or 1→2 and 0→3.
     let first_pair_longer = distance(corner_points[0], corner_points[1]) + distance(corner_points[2], corner_points[3])
         >= distance(corner_points[1], corner_points[2]) + distance(corner_points[3], corner_points[0]);
@@ -650,7 +650,7 @@ pub fn terrace(edit: &mut Edit, selection: &[Prim], parts: usize, numbers: Optio
     side_a.push(corners[side_a_end]);
     side_b.push(corners[side_b_end]);
     let base_tags: Vec<(String, String)> =
-        edit.ds().tag_pairs(Prim::Way(way_index)).into_iter().filter(|(key, _)| key != "addr:housenumber").collect();
+        edit.dataset().tag_pairs(Primitive::Way(way_index)).into_iter().filter(|(key, _)| key != "addr:housenumber").collect();
     for k in 0..parts {
         let house_nodes = vec![side_a[k], side_a[k + 1], side_b[k + 1], side_b[k], side_a[k]];
         let mut house_tags = base_tags.clone();
@@ -664,7 +664,7 @@ pub fn terrace(edit: &mut Edit, selection: &[Prim], parts: usize, numbers: Optio
         let house_tags = edit.intern_tags(&house_tags);
         if k == 0 {
             edit.set_way_nodes(way_index, house_nodes);
-            edit.set_tags(Prim::Way(way_index), house_tags);
+            edit.set_tags(Primitive::Way(way_index), house_tags);
         } else {
             edit.add_way(house_nodes, house_tags);
         }
@@ -673,17 +673,17 @@ pub fn terrace(edit: &mut Edit, selection: &[Prim], parts: usize, numbers: Optio
 }
 
 /// Ctrl+Alt+Shift+V: reverses the house numbers of the selected houses along the row.
-pub fn reverse_terrace(edit: &mut Edit, selection: &[Prim]) -> R {
-    let ds = edit.ds();
+pub fn reverse_terrace(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
     // (way, centre, house number)
-    let mut houses: Vec<(u32, [f64; 2], String)> = selected_ways(ds, selection)
+    let mut houses: Vec<(u32, [f64; 2], String)> = selected_ways(dataset, selection)
         .into_iter()
         .filter_map(|way_index| {
-            let house_number = ds.tag(Prim::Way(way_index), "addr:housenumber")?.to_string();
-            let outline = ring_nodes(&ds.ways[way_index as usize]);
+            let house_number = dataset.tag(Primitive::Way(way_index), "addr:housenumber")?.to_string();
+            let outline = ring_nodes(&dataset.ways[way_index as usize]);
             let count = outline.len() as f64;
             let center = outline.iter().fold([0.0, 0.0], |sum, &node| {
-                let position = node_position(ds, node);
+                let position = node_position(dataset, node);
                 [sum[0] + position[0] / count, sum[1] + position[1] / count]
             });
             Some((way_index, center, house_number))
@@ -698,7 +698,7 @@ pub fn reverse_terrace(edit: &mut Edit, selection: &[Prim]) -> R {
     houses.sort_by(|a, b| if row_along_x { a.1[0].total_cmp(&b.1[0]) } else { a.1[1].total_cmp(&b.1[1]) });
     let reversed_numbers: Vec<String> = houses.iter().rev().map(|house| house.2.clone()).collect();
     for (house, number) in houses.iter().zip(reversed_numbers) {
-        edit.set_tag(Prim::Way(house.0), "addr:housenumber", Some(&number));
+        edit.set_tag(Primitive::Way(house.0), "addr:housenumber", Some(&number));
     }
     Ok(())
 }
@@ -707,7 +707,7 @@ pub fn reverse_terrace(edit: &mut Edit, selection: &[Prim]) -> R {
 mod tests {
     use super::*;
 
-    fn dataset(xml: &str) -> DataSet {
+    fn dataset_from_xml(xml: &str) -> DataSet {
         read_osm(&format!("<osm>{xml}</osm>")).unwrap()
     }
     fn node_xml(id: i64, lat: f64, lon: f64) -> String {
@@ -717,29 +717,29 @@ mod tests {
         let nd_elements: String = node_refs.iter().map(|node_ref| format!("<nd ref='{node_ref}'/>")).collect();
         format!("<way id='{id}' version='1'>{nd_elements}{tags}</way>")
     }
-    fn run(ds: &mut DataSet, selection: &[Prim], action: impl FnOnce(&mut Edit, &[Prim]) -> R) {
-        let mut edit = ds.edit();
+    fn run(dataset: &mut DataSet, selection: &[Primitive], action: impl FnOnce(&mut Edit, &[Primitive]) -> EditResult) {
+        let mut edit = dataset.edit();
         action(&mut edit, selection).unwrap();
         edit.commit("t");
     }
-    fn way_index_of(ds: &DataSet, id: i64) -> u32 {
-        let Some(Prim::Way(way_index)) = ds.by_id(Kind::Way, id) else { panic!() };
+    fn way_index_of(dataset: &DataSet, id: i64) -> u32 {
+        let Some(Primitive::Way(way_index)) = dataset.by_id(Kind::Way, id) else { panic!() };
         way_index
     }
 
     #[test]
     fn distribute_spreads_evenly() {
-        let mut ds =
-            dataset(&format!("{}{}{}{}", node_xml(1, 0.0, 0.0), node_xml(2, 0.0, 0.001), node_xml(3, 0.0, 0.0025), node_xml(4, 0.0, 0.003)));
-        let selection: Vec<Prim> = (0..4).map(Prim::Node).collect();
-        run(&mut ds, &selection, distribute);
-        let xs: Vec<f64> = (0..4).map(|i| ds.nodes[i].pos[0]).collect();
+        let mut dataset =
+            dataset_from_xml(&format!("{}{}{}{}", node_xml(1, 0.0, 0.0), node_xml(2, 0.0, 0.001), node_xml(3, 0.0, 0.0025), node_xml(4, 0.0, 0.003)));
+        let selection: Vec<Primitive> = (0..4).map(Primitive::Node).collect();
+        run(&mut dataset, &selection, distribute);
+        let xs: Vec<f64> = (0..4).map(|i| dataset.nodes[i].pos[0]).collect();
         assert!(((xs[1] - xs[0]) - (xs[3] - xs[2])).abs() < 1e-6 && ((xs[2] - xs[1]) - (xs[1] - xs[0])).abs() < 1e-6, "{xs:?}");
     }
 
     #[test]
     fn symmetry_reflects_across_axis() {
-        let mut ds = dataset(&format!(
+        let mut dataset = dataset_from_xml(&format!(
             "{}{}{}{}{}",
             node_xml(1, 0.0, 0.0),
             node_xml(2, 0.001, 0.0),
@@ -747,15 +747,15 @@ mod tests {
             node_xml(4, 0.001, 0.001),
             way_xml(10, &[3, 4], "")
         ));
-        let axis_x = ds.nodes[0].pos[0];
-        let x_before = ds.nodes[2].pos[0];
-        run(&mut ds, &[Prim::Node(0), Prim::Node(1), Prim::Way(0)], symmetry);
-        assert!((ds.nodes[2].pos[0] - (2.0 * axis_x - x_before)).abs() < 1e-6);
+        let axis_x = dataset.nodes[0].pos[0];
+        let x_before = dataset.nodes[2].pos[0];
+        run(&mut dataset, &[Primitive::Node(0), Primitive::Node(1), Primitive::Way(0)], symmetry);
+        assert!((dataset.nodes[2].pos[0] - (2.0 * axis_x - x_before)).abs() < 1e-6);
     }
 
     #[test]
     fn multipolygon_with_hole() {
-        let mut ds = dataset(&format!(
+        let mut dataset = dataset_from_xml(&format!(
             "{}{}{}{}{}{}{}{}{}{}",
             node_xml(1, 0.0, 0.0),
             node_xml(2, 0.0, 0.01),
@@ -768,18 +768,18 @@ mod tests {
             way_xml(11, &[3, 4, 1], "<tag k='landuse' v='grass'/>"),
             way_xml(12, &[5, 6, 7, 5], "")
         ));
-        run(&mut ds, &[Prim::Way(0), Prim::Way(1), Prim::Way(2)], create_multipolygon);
-        let relation = Prim::Rel(0);
-        assert_eq!(ds.tag(relation, "type"), Some("multipolygon"));
-        assert_eq!(ds.tag(relation, "landuse"), Some("grass"));
-        assert!(ds.tags(Prim::Way(0)).is_empty());
-        let roles: Vec<&str> = ds.rels[0].members.iter().map(|member| ds.strings.str(member.role)).collect();
+        run(&mut dataset, &[Primitive::Way(0), Primitive::Way(1), Primitive::Way(2)], create_multipolygon);
+        let relation = Primitive::Relation(0);
+        assert_eq!(dataset.tag(relation, "type"), Some("multipolygon"));
+        assert_eq!(dataset.tag(relation, "landuse"), Some("grass"));
+        assert!(dataset.tags(Primitive::Way(0)).is_empty());
+        let roles: Vec<&str> = dataset.relations[0].members.iter().map(|member| dataset.strings.str(member.role)).collect();
         assert_eq!(roles.iter().filter(|role| **role == "inner").count(), 1, "{roles:?}");
     }
 
     #[test]
     fn crossing_ways_get_a_node() {
-        let mut ds = dataset(&format!(
+        let mut dataset = dataset_from_xml(&format!(
             "{}{}{}{}{}{}",
             node_xml(1, 0.0, 0.0),
             node_xml(2, 0.01, 0.01),
@@ -788,14 +788,14 @@ mod tests {
             way_xml(10, &[1, 2], ""),
             way_xml(11, &[3, 4], "")
         ));
-        run(&mut ds, &[Prim::Way(0), Prim::Way(1)], add_intersections);
-        assert_eq!(ds.ways[0].nodes.len(), 3);
-        assert_eq!(ds.ways[0].nodes[1], ds.ways[1].nodes[1]);
+        run(&mut dataset, &[Primitive::Way(0), Primitive::Way(1)], add_intersections);
+        assert_eq!(dataset.ways[0].nodes.len(), 3);
+        assert_eq!(dataset.ways[0].nodes[1], dataset.ways[1].nodes[1]);
     }
 
     #[test]
     fn split_area_between_two_nodes() {
-        let mut ds = dataset(&format!(
+        let mut dataset = dataset_from_xml(&format!(
             "{}{}{}{}{}{}{}",
             node_xml(1, 0.0, 0.0),
             node_xml(2, 0.0, 0.01),
@@ -805,15 +805,15 @@ mod tests {
             node_xml(6, 0.01, 0.0),
             way_xml(10, &[1, 2, 3, 4, 5, 6, 1], "<tag k='building' v='yes'/>")
         ));
-        run(&mut ds, &[Prim::Way(0), Prim::Node(1), Prim::Node(4)], split_object);
-        assert_eq!(ds.ways.len(), 2);
-        assert!(ds.ways.iter().all(|way| way.is_closed() && way.nodes.len() == 5));
-        assert_eq!(ds.tag(Prim::Way(1), "building"), Some("yes"));
+        run(&mut dataset, &[Primitive::Way(0), Primitive::Node(1), Primitive::Node(4)], split_object);
+        assert_eq!(dataset.ways.len(), 2);
+        assert!(dataset.ways.iter().all(|way| way.is_closed() && way.nodes.len() == 5));
+        assert_eq!(dataset.tag(Primitive::Way(1), "building"), Some("yes"));
     }
 
     #[test]
     fn terrace_and_reverse() {
-        let mut ds = dataset(&format!(
+        let mut dataset = dataset_from_xml(&format!(
             "{}{}{}{}{}",
             node_xml(1, 0.0, 0.0),
             node_xml(2, 0.0, 0.003),
@@ -821,18 +821,18 @@ mod tests {
             node_xml(4, 0.001, 0.0),
             way_xml(10, &[1, 2, 3, 4, 1], "<tag k='building' v='house'/>")
         ));
-        run(&mut ds, &[Prim::Way(0)], |edit, selection| terrace(edit, selection, 3, Some((2, 2)), Some("Rue A")));
-        assert_eq!(ds.ways.len(), 3);
-        let numbers: Vec<&str> = (0..3).map(|way_index| ds.tag(Prim::Way(way_index), "addr:housenumber").unwrap()).collect();
+        run(&mut dataset, &[Primitive::Way(0)], |edit, selection| terrace(edit, selection, 3, Some((2, 2)), Some("Rue A")));
+        assert_eq!(dataset.ways.len(), 3);
+        let numbers: Vec<&str> = (0..3).map(|way_index| dataset.tag(Primitive::Way(way_index), "addr:housenumber").unwrap()).collect();
         assert_eq!(numbers, ["2", "4", "6"]);
-        run(&mut ds, &[Prim::Way(0), Prim::Way(1), Prim::Way(2)], reverse_terrace);
-        assert_eq!(ds.tag(Prim::Way(0), "addr:housenumber"), Some("6"));
-        assert_eq!(ds.tag(Prim::Way(2), "addr:street"), Some("Rue A"));
+        run(&mut dataset, &[Primitive::Way(0), Primitive::Way(1), Primitive::Way(2)], reverse_terrace);
+        assert_eq!(dataset.tag(Primitive::Way(0), "addr:housenumber"), Some("6"));
+        assert_eq!(dataset.tag(Primitive::Way(2), "addr:street"), Some("Rue A"));
     }
 
     #[test]
     fn replace_keeps_old_id() {
-        let mut ds = dataset(&format!(
+        let mut dataset = dataset_from_xml(&format!(
             "{}{}{}{}{}{}",
             node_xml(1, 0.0, 0.0),
             node_xml(2, 0.0, 0.001),
@@ -841,27 +841,27 @@ mod tests {
             way_xml(10, &[1, 2], "<tag k='highway' v='path'/>"),
             way_xml(-5, &[3, 4], "<tag k='surface' v='dirt'/>")
         ));
-        let new_way = way_index_of(&ds, -5);
-        run(&mut ds, &[Prim::Way(0), Prim::Way(new_way)], replace_geometry);
-        let old_way = way_index_of(&ds, 10);
-        assert_eq!(ds.ways[old_way as usize].nodes, vec![2, 3]);
-        assert_eq!(ds.tag(Prim::Way(old_way), "surface"), Some("dirt"));
-        assert!(!ds.is_live(Prim::Way(new_way)) && !ds.is_live(Prim::Node(0)));
+        let new_way = way_index_of(&dataset, -5);
+        run(&mut dataset, &[Primitive::Way(0), Primitive::Way(new_way)], replace_geometry);
+        let old_way = way_index_of(&dataset, 10);
+        assert_eq!(dataset.ways[old_way as usize].nodes, vec![2, 3]);
+        assert_eq!(dataset.tag(Primitive::Way(old_way), "surface"), Some("dirt"));
+        assert!(!dataset.is_live(Primitive::Way(new_way)) && !dataset.is_live(Primitive::Node(0)));
     }
 
     #[test]
     fn extract_and_disconnect() {
-        let mut ds = dataset(&format!(
+        let mut dataset = dataset_from_xml(&format!(
             "{}{}{}{}",
             node_xml(1, 0.0, 0.0),
             node_xml(2, 0.0, 0.001),
             node_xml(3, 0.0, 0.002),
             way_xml(10, &[1, 2, 3], "")
         ));
-        run(&mut ds, &[Prim::Node(1)], extract_node);
-        assert!(!ds.ways[0].nodes.contains(&1) && ds.ways[0].nodes.len() == 3);
-        let middle_node = ds.ways[0].nodes[1];
-        run(&mut ds, &[Prim::Node(middle_node)], disconnect);
-        assert_eq!(ds.ways[0].nodes, vec![0, 2]);
+        run(&mut dataset, &[Primitive::Node(1)], extract_node);
+        assert!(!dataset.ways[0].nodes.contains(&1) && dataset.ways[0].nodes.len() == 3);
+        let middle_node = dataset.ways[0].nodes[1];
+        run(&mut dataset, &[Primitive::Node(middle_node)], disconnect);
+        assert_eq!(dataset.ways[0].nodes, vec![0, 2]);
     }
 }

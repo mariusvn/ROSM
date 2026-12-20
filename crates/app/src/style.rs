@@ -278,22 +278,22 @@ pub struct NodeStyle {
     pub size: f32,
     pub shape: Shape,
     /// Hidden when zoomed out further than this (Mercator metres per point).
-    pub max_mpp: f32,
+    pub max_mercator_metres_per_point: f32,
 }
 
 pub fn node_style(node: &Node, used_by_way_count: u16) -> NodeStyle {
     if theme() == Theme::Carto {
         // no vertices or points on the preview map; points show by their icons
-        return NodeStyle { color: 0, size: 0.0, shape: Shape::Square, max_mpp: -1.0 };
+        return NodeStyle { color: 0, size: 0.0, shape: Shape::Square, max_mercator_metres_per_point: -1.0 };
     }
     if !node.tags.is_empty() {
-        NodeStyle { color: rgba(95, 143, 208, 255), size: 5.0, shape: Shape::Circle, max_mpp: 4.0 }
+        NodeStyle { color: rgba(95, 143, 208, 255), size: 5.0, shape: Shape::Circle, max_mercator_metres_per_point: 4.0 }
     } else if used_by_way_count >= 2 {
-        NodeStyle { color: rgba(216, 195, 74, 255), size: 4.0, shape: Shape::Square, max_mpp: 0.8 }
+        NodeStyle { color: rgba(216, 195, 74, 255), size: 4.0, shape: Shape::Square, max_mercator_metres_per_point: 0.8 }
     } else if used_by_way_count == 1 {
-        NodeStyle { color: rgba(150, 140, 100, 255), size: 3.0, shape: Shape::Square, max_mpp: 0.3 }
+        NodeStyle { color: rgba(150, 140, 100, 255), size: 3.0, shape: Shape::Square, max_mercator_metres_per_point: 0.3 }
     } else {
-        NodeStyle { color: rgba(255, 120, 60, 255), size: 5.0, shape: Shape::Square, max_mpp: 4.0 }
+        NodeStyle { color: rgba(255, 120, 60, 255), size: 5.0, shape: Shape::Square, max_mercator_metres_per_point: 4.0 }
     }
 }
 

@@ -7,7 +7,7 @@
 
 use crate::s3db::{LEVEL, Roof};
 
-pub type P = [f64; 2];
+pub type Point2 = [f64; 2];
 
 /// Default slope of pitched roofs (degrees).
 pub const PITCH: f64 = 25.0;
@@ -32,9 +32,9 @@ impl Default for RoofTags {
 /// c: centre, r: radius, h: height, v: unit vector across the vault, b: half width of the vault.
 #[derive(Clone, Copy, Debug)]
 pub enum Smooth {
-    Dome { c: P, r: f64, h: f64 },
-    Round { c: P, v: P, b: f64, h: f64 },
-    Cone { c: P, r: f64, h: f64 },
+    Dome { c: Point2, r: f64, h: f64 },
+    Round { c: Point2, v: Point2, b: f64, h: f64 },
+    Cone { c: Point2, r: f64, h: f64 },
 }
 
 impl Smooth {
@@ -92,7 +92,7 @@ impl Plan {
     }
 
     /// Two planes meeting at a ridge of height `height` through `centre`, falling along ±`across` over `half_width`.
-    fn gable(&mut self, height: f64, half_width: f64, centre: P, across: P) {
+    fn gable(&mut self, height: f64, half_width: f64, centre: Point2, across: Point2) {
         let slope = height / half_width;
         self.plane(-slope * across[0], -slope * across[1], centre[0], centre[1], height);
         self.plane(slope * across[0], slope * across[1], centre[0], centre[1], height);
@@ -100,7 +100,7 @@ impl Plan {
 
     /// One plane per wall of a convex footprint, rising inwards with slope `slope_of(wall index)`, from height
     /// `lift`, `shift` metres inside.
-    fn wall_planes(&mut self, outer: &[P], slope_of: impl Fn(usize) -> f64, lift: f64, shift: f64) {
+    fn wall_planes(&mut self, outer: &[Point2], slope_of: impl Fn(usize) -> f64, lift: f64, shift: f64) {
         for i in 0..outer.len() {
             let (start, end) = (outer[i], outer[(i + 1) % outer.len()]);
             let (ex, ey) = (end[0] - start[0], end[1] - start[1]);
@@ -115,7 +115,7 @@ impl Plan {
 }
 
 /// Roof plan over a counter-clockwise outer ring; `max_height` is the room between min_height and height.
-pub fn make(shape: Roof, tags: &RoofTags, outer: &[P], has_holes: bool, max_height: f64) -> Plan {
+pub fn make(shape: Roof, tags: &RoofTags, outer: &[Point2], has_holes: bool, max_height: f64) -> Plan {
     let mut plan = Plan { shape, height: 0.0, planes: Vec::new(), smooth: None, cx: 0.0, cy: 0.0, radius: 0.0, run: 0.0 };
     if shape == Roof::Flat {
         plan.planes.push([0.0, 0.0, 0.0]);
@@ -311,7 +311,7 @@ fn up(dx: f64, dy: f64, slope: f64) -> [f64; 3] {
 }
 
 /// Roof frame: centre, ridge axis u, half length A and half width B: [cx, cy, ux, uy, A, B].
-pub fn frame(outer: &[P], tags: &RoofTags, shape: Roof) -> [f64; 6] {
+pub fn frame(outer: &[Point2], tags: &RoofTags, shape: Roof) -> [f64; 6] {
     let point_count = outer.len();
     let (mut ux, mut uy);
     if !tags.direction.is_nan() && shape != Roof::Skillion {
@@ -346,7 +346,7 @@ pub fn frame(outer: &[P], tags: &RoofTags, shape: Roof) -> [f64; 6] {
 }
 
 /// Roof faces over the footprint: (plane index, convex counter-clockwise polygon), welded so neighbours share vertices.
-pub fn faces(plan: &Plan, rings: &[Vec<P>]) -> Vec<(usize, Vec<P>)> {
+pub fn faces(plan: &Plan, rings: &[Vec<Point2>]) -> Vec<(usize, Vec<Point2>)> {
     let mut faces = Vec::new();
     for piece in trapezoids(rings) {
         for (i, plane_i) in plan.planes.iter().enumerate() {
@@ -368,7 +368,7 @@ pub fn faces(plan: &Plan, rings: &[Vec<P>]) -> Vec<(usize, Vec<P>)> {
 
 /// Trapezoidal decomposition (even-odd, holes included): convex counter-clockwise pieces between consecutive
 /// vertex x coordinates. No triangulator needed, concave footprints and courtyards come out right.
-pub fn trapezoids(rings: &[Vec<P>]) -> Vec<Vec<P>> {
+pub fn trapezoids(rings: &[Vec<Point2>]) -> Vec<Vec<Point2>> {
     // [x0, y0, x1, y1] of the non-vertical edges
     let mut edges: Vec<[f64; 4]> = Vec::new();
     let mut vertex_xs: Vec<f64> = Vec::new();
@@ -401,7 +401,7 @@ pub fn trapezoids(rings: &[Vec<P>]) -> Vec<Vec<P>> {
         crossings.sort_by(|a, b| a[2].total_cmp(&b[2]));
         for pair in crossings.chunks_exact(2) {
             let (below, above) = (pair[0], pair[1]);
-            let mut polygon: Vec<P> = Vec::with_capacity(4);
+            let mut polygon: Vec<Point2> = Vec::with_capacity(4);
             for corner in [[x0, below[0]], [x1, below[1]], [x1, above[1]], [x0, above[0]]] {
                 if polygon.last().is_none_or(|last| dist2(*last, corner) > 1e-12) {
                     polygon.push(corner);
@@ -419,7 +419,7 @@ pub fn trapezoids(rings: &[Vec<P>]) -> Vec<Vec<P>> {
 }
 
 /// Keeps the part of the polygon where w·p + k <= 0 (Sutherland-Hodgman).
-pub fn clip(polygon: &[P], wx: f64, wy: f64, k: f64) -> Vec<P> {
+pub fn clip(polygon: &[Point2], wx: f64, wy: f64, k: f64) -> Vec<Point2> {
     let mut clipped = Vec::with_capacity(polygon.len() + 2);
     for i in 0..polygon.len() {
         let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
@@ -437,11 +437,11 @@ pub fn clip(polygon: &[P], wx: f64, wy: f64, k: f64) -> Vec<P> {
 
 /// Welding: neighbouring faces must share their vertices exactly, otherwise the rasteriser leaves one-pixel cracks.
 /// Nearly equal vertices become one, then a vertex lying on another face's edge (T-junction) is inserted there.
-fn weld(faces: &mut [(usize, Vec<P>)]) {
+fn weld(faces: &mut [(usize, Vec<Point2>)]) {
     const TOLERANCE: f64 = 5e-3;
-    let mut vertices: Vec<P> = Vec::new();
+    let mut vertices: Vec<Point2> = Vec::new();
     let mut grid: ahash::AHashMap<(i64, i64), Vec<usize>> = ahash::AHashMap::new();
-    let mut snap = |point: P, vertices: &mut Vec<P>| -> usize {
+    let mut snap = |point: Point2, vertices: &mut Vec<Point2>| -> usize {
         let (cell_x, cell_y) = ((point[0] / TOLERANCE).floor() as i64, (point[1] / TOLERANCE).floor() as i64);
         for ix in cell_x - 1..=cell_x + 1 {
             for iy in cell_y - 1..=cell_y + 1 {
@@ -501,12 +501,12 @@ fn weld(faces: &mut [(usize, Vec<P>)]) {
     }
 }
 
-pub fn dist2(a: P, b: P) -> f64 {
+pub fn dist2(a: Point2, b: Point2) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
 /// Signed area (positive for counter-clockwise rings).
-pub fn area(ring: &[P]) -> f64 {
+pub fn area(ring: &[Point2]) -> f64 {
     let mut twice_area = 0.0;
     for i in 0..ring.len() {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
@@ -516,7 +516,7 @@ pub fn area(ring: &[P]) -> f64 {
 }
 
 /// Area centroid (vertex mean for degenerate rings).
-pub fn centroid(ring: &[P]) -> P {
+pub fn centroid(ring: &[Point2]) -> Point2 {
     let (mut twice_area, mut x_sum, mut y_sum) = (0.0, 0.0, 0.0);
     for i in 0..ring.len() {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
@@ -533,7 +533,7 @@ pub fn centroid(ring: &[P]) -> P {
 }
 
 /// Convex (small flats tolerated); the ring is counter-clockwise.
-pub fn convex(ring: &[P]) -> bool {
+pub fn convex(ring: &[Point2]) -> bool {
     let count = ring.len();
     (0..count).all(|i| {
         let (a, b, c) = (ring[i], ring[(i + 1) % count], ring[(i + 2) % count]);
@@ -543,7 +543,7 @@ pub fn convex(ring: &[P]) -> bool {
 }
 
 /// Distance from the deepest point of a convex footprint to its nearest wall (top of a hip).
-pub fn deepest(ring: &[P]) -> f64 {
+pub fn deepest(ring: &[Point2]) -> f64 {
     let (mut x_min, mut y_min, mut x_max, mut y_max) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for point in ring {
         (x_min, y_min, x_max, y_max) = (x_min.min(point[0]), y_min.min(point[1]), x_max.max(point[0]), y_max.max(point[1]));
@@ -569,7 +569,7 @@ pub fn deepest(ring: &[P]) -> f64 {
 }
 
 /// Even-odd containment over all rings.
-pub fn contains(rings: &[Vec<P>], point: P) -> bool {
+pub fn contains(rings: &[Vec<Point2>], point: Point2) -> bool {
     let mut inside = false;
     for ring in rings {
         let count = ring.len();
@@ -590,7 +590,7 @@ pub const ONION: [[f64; 2]; 13] = [
 ];
 
 /// The ring turned counter-clockwise.
-pub fn ccw(mut ring: Vec<P>) -> Vec<P> {
+pub fn ccw(mut ring: Vec<Point2>) -> Vec<Point2> {
     if area(&ring) < 0.0 {
         ring.reverse();
     }

@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::render3d::{self as r3, GpuMesh, RenderOptions, RenderTarget, Renderer3d, Viewpoint, cross, dot, look_at, normalize, perspective, subtract};
 use b3d::{Scene, SceneBuilder};
 use egui::{Rect, Sense, Ui, Vec2};
-use osm::Prim;
+use osm::Primitive;
 
 const FIELD_OF_VIEW: f32 = 40.0 * std::f32::consts::PI / 180.0;
 
@@ -49,10 +49,10 @@ impl Camera {
 struct SceneKey {
     layer: String,
     generation: u64,
-    selection: Vec<Prim>,
+    selection: Vec<Primitive>,
     /// Visible area, rounded to 20 m so small pans do not rebuild.
     area: [i64; 4],
-    preview: Option<(Vec<Prim>, crate::building3d::Tags)>,
+    preview: Option<(Vec<Primitive>, crate::building3d::Tags)>,
 }
 
 #[derive(Default)]
@@ -79,12 +79,12 @@ pub struct View3d {
 }
 
 impl View3d {
-    fn rebuild(&mut self, app_layer: &crate::app::Layer, area: [f64; 4], preview: Option<(&[Prim], &[(String, Option<String>)])>) -> bool {
+    fn rebuild(&mut self, app_layer: &crate::app::Layer, area: [f64; 4], preview: Option<(&[Primitive], &[(String, Option<String>)])>) -> bool {
         let round_to_20m = |coordinate: f64| (coordinate / 20.0).round() as i64;
         let key = SceneKey {
             layer: app_layer.uid.clone(),
-            generation: app_layer.ds.generation,
-            selection: app_layer.sel.clone(),
+            generation: app_layer.dataset.generation,
+            selection: app_layer.selection.clone(),
             area: area.map(round_to_20m),
             preview: preview.map(|(prims, tags)| (prims.to_vec(), tags.to_vec())),
         };
@@ -92,7 +92,7 @@ impl View3d {
             return false;
         }
         let build_start = std::time::Instant::now();
-        let scene = self.builder.build(&app_layer.uid, &app_layer.ds, area, &app_layer.sel, preview);
+        let scene = self.builder.build(&app_layer.uid, &app_layer.dataset, area, &app_layer.selection, preview);
         self.build_millis = build_start.elapsed().as_secs_f32() * 1000.0;
         self.scene = Some(scene);
         self.scene_key = Some(key);
@@ -231,7 +231,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
         }
     }
     // the camera follows the 2D map when it moves
-    let map_view = (app.view.center, app.view.step);
+    let map_view = (app.view.center, app.view.zoom_step);
     if view3d.followed_map_view != Some(map_view) {
         if view3d.followed_map_view.is_some() {
             if let Some(local) = view3d.builder.local {
@@ -286,8 +286,8 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
             let hit = ray_hit(&scene.mesh.tri, view3d.camera.eye(), ray_direction, building_triangles).and_then(|(_, triangle)| scene.owner_of(triangle as u32));
             let layer = &mut app.layers[layer_index];
             match hit {
-                Some(prim) => layer.sel = vec![prim],
-                None => layer.sel.clear(),
+                Some(prim) => layer.selection = vec![prim],
+                None => layer.selection.clear(),
             }
         }
     }

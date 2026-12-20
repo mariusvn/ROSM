@@ -19,11 +19,11 @@ enum OpenPrimitive {
     None,
     Node(u32),
     Way(u32),
-    Rel(u32),
+    Relation(u32),
 }
 
 pub fn read_osm(text: &str) -> Result<DataSet> {
-    let mut ds = DataSet::new();
+    let mut dataset = DataSet::new();
     let mut reader = Reader::from_str(text);
     let mut open_primitive = OpenPrimitive::None;
     // Way node refs are resolved at the end: nodes may come after the ways that use them.
@@ -47,7 +47,7 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
         match element.name().as_ref() {
             "osm" => for_each_attribute(element, |key, value| {
                 if key == "upload" && (value == "never" || value == "false") {
-                    ds.upload_allowed = false;
+                    dataset.upload_allowed = false;
                 }
             })?,
             "bounds" => {
@@ -62,8 +62,8 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
                         _ => {}
                     }
                 })?;
-                let (min_corner, max_corner) = (to_merc(min_lat, min_lon), to_merc(max_lat, max_lon));
-                ds.bounds.push([min_corner[0], min_corner[1], max_corner[0], max_corner[1]]);
+                let (min_corner, max_corner) = (latlon_to_mercator(min_lat, min_lon), latlon_to_mercator(max_lat, max_lon));
+                dataset.bounds.push([min_corner[0], min_corner[1], max_corner[0], max_corner[1]]);
             }
             element_name @ ("node" | "way" | "relation") => {
                 let mut meta = Meta { id: 0, version: 0, deleted: false, modified: false };
@@ -96,13 +96,13 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
                         if lat.is_nan() || lon.is_nan() {
                             bail!(i18n::tr!("node {id} without coordinates", id = meta.id));
                         }
-                        OpenPrimitive::Node(ds.push_node(Node { meta, pos: to_merc(lat, lon), tags: Tags::default() }))
+                        OpenPrimitive::Node(dataset.push_node(Node { meta, pos: latlon_to_mercator(lat, lon), tags: Tags::default() }))
                     }
                     "way" => {
                         node_refs_per_way.push(Vec::new());
-                        OpenPrimitive::Way(ds.push_way(Way { meta, nodes: Vec::new(), tags: Tags::default() }))
+                        OpenPrimitive::Way(dataset.push_way(Way { meta, nodes: Vec::new(), tags: Tags::default() }))
                     }
-                    _ => OpenPrimitive::Rel(ds.push_rel(Relation { meta, members: Vec::new(), tags: Tags::default() })),
+                    _ => OpenPrimitive::Relation(dataset.push_relation(Relation { meta, members: Vec::new(), tags: Tags::default() })),
                 };
                 if is_empty_element {
                     open_primitive = OpenPrimitive::None;
@@ -116,11 +116,11 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
                     _ => {}
                 })?;
                 let (Some(tag_key), Some(tag_value)) = (tag_key, tag_value) else { continue };
-                let tag = (ds.strings.intern(&tag_key), ds.strings.intern(&tag_value));
+                let tag = (dataset.strings.intern(&tag_key), dataset.strings.intern(&tag_value));
                 match open_primitive {
-                    OpenPrimitive::Node(i) => ds.nodes[i as usize].tags.0.push(tag),
-                    OpenPrimitive::Way(i) => ds.ways[i as usize].tags.0.push(tag),
-                    OpenPrimitive::Rel(i) => ds.rels[i as usize].tags.0.push(tag),
+                    OpenPrimitive::Node(i) => dataset.nodes[i as usize].tags.0.push(tag),
+                    OpenPrimitive::Way(i) => dataset.ways[i as usize].tags.0.push(tag),
+                    OpenPrimitive::Relation(i) => dataset.relations[i as usize].tags.0.push(tag),
                     OpenPrimitive::None => {}
                 }
             }
@@ -134,14 +134,14 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
                 }
             }
             "member" => {
-                if let OpenPrimitive::Rel(i) = open_primitive {
+                if let OpenPrimitive::Relation(i) = open_primitive {
                     let (mut kind, mut id, mut role) = (None, 0i64, String::new());
                     for_each_attribute(element, |key, value| match key {
                         "type" => {
                             kind = match &*value {
                                 "node" => Some(Kind::Node),
                                 "way" => Some(Kind::Way),
-                                "relation" => Some(Kind::Rel),
+                                "relation" => Some(Kind::Relation),
                                 _ => None,
                             }
                         }
@@ -150,33 +150,33 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
                         _ => {}
                     })?;
                     if let Some(kind) = kind {
-                        let role = ds.strings.intern(&role);
-                        ds.rels[i as usize].members.push(Member { kind, id, role });
+                        let role = dataset.strings.intern(&role);
+                        dataset.relations[i as usize].members.push(Member { kind, id, role });
                     }
                 }
             }
             _ => {}
         }
     }
-    resolve_refs(&mut ds, node_refs_per_way);
-    Ok(ds)
+    resolve_refs(&mut dataset, node_refs_per_way);
+    Ok(dataset)
 }
 
 /// Gives way `i` the nodes of `node_refs_per_way[i]` (ids), counts the missing ones, then builds the index.
-pub(crate) fn resolve_refs(ds: &mut DataSet, node_refs_per_way: Vec<Vec<i64>>) {
+pub(crate) fn resolve_refs(dataset: &mut DataSet, node_refs_per_way: Vec<Vec<i64>>) {
     for (way_index, node_ids) in node_refs_per_way.into_iter().enumerate() {
         let mut nodes = Vec::with_capacity(node_ids.len());
         for id in node_ids {
-            match ds.node_ids.get(&id) {
+            match dataset.node_ids.get(&id) {
                 Some(&node) => nodes.push(node),
-                None => ds.missing_refs += 1,
+                None => dataset.missing_refs += 1,
             }
         }
-        ds.ways[way_index].nodes = nodes;
+        dataset.ways[way_index].nodes = nodes;
     }
     // a way missing some of its nodes would be uploaded cut short
-    ds.upload_allowed &= ds.missing_refs == 0;
-    ds.build_index();
+    dataset.upload_allowed &= dataset.missing_refs == 0;
+    dataset.build_index();
 }
 
 fn escape_xml(text: &str) -> std::borrow::Cow<'_, str> {
@@ -184,12 +184,12 @@ fn escape_xml(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Writes the data set the way JOSM does, so JOSM can open it and upload it.
-pub fn write_osm(ds: &DataSet) -> String {
-    let mut xml = String::with_capacity(ds.nodes.len() * 120);
+pub fn write_osm(dataset: &DataSet) -> String {
+    let mut xml = String::with_capacity(dataset.nodes.len() * 120);
     xml.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
-    let _ = writeln!(xml, "<osm version='0.6' generator='rosm'{}>", if ds.upload_allowed { "" } else { " upload='never'" });
-    for bounds in &ds.bounds {
-        let ((min_lat, min_lon), (max_lat, max_lon)) = (to_latlon([bounds[0], bounds[1]]), to_latlon([bounds[2], bounds[3]]));
+    let _ = writeln!(xml, "<osm version='0.6' generator='rosm'{}>", if dataset.upload_allowed { "" } else { " upload='never'" });
+    for bounds in &dataset.bounds {
+        let ((min_lat, min_lon), (max_lat, max_lon)) = (mercator_to_latlon([bounds[0], bounds[1]]), mercator_to_latlon([bounds[2], bounds[3]]));
         let _ = writeln!(xml, "  <bounds minlat='{min_lat:.7}' minlon='{min_lon:.7}' maxlat='{max_lat:.7}' maxlon='{max_lon:.7}' origin='rosm' />");
     }
     let write_open_tag = |xml: &mut String, kind: &str, meta: &Meta| {
@@ -208,12 +208,12 @@ pub fn write_osm(ds: &DataSet) -> String {
     let is_skipped = |meta: &Meta| meta.deleted && (meta.id < 0 || !meta.modified);
     let write_tags = |xml: &mut String, tags: &Tags| {
         for &(k, v) in &tags.0 {
-            let _ = writeln!(xml, "    <tag k='{}' v='{}' />", escape_xml(ds.strings.str(k)), escape_xml(ds.strings.str(v)));
+            let _ = writeln!(xml, "    <tag k='{}' v='{}' />", escape_xml(dataset.strings.str(k)), escape_xml(dataset.strings.str(v)));
         }
     };
-    for node in ds.nodes.iter().filter(|node| !is_skipped(&node.meta)) {
+    for node in dataset.nodes.iter().filter(|node| !is_skipped(&node.meta)) {
         write_open_tag(&mut xml, "node", &node.meta);
-        let (lat, lon) = to_latlon(node.pos);
+        let (lat, lon) = mercator_to_latlon(node.pos);
         let _ = write!(xml, " lat='{lat:.7}' lon='{lon:.7}'");
         if node.tags.is_empty() {
             xml.push_str(" />\n");
@@ -223,20 +223,20 @@ pub fn write_osm(ds: &DataSet) -> String {
             xml.push_str("  </node>\n");
         }
     }
-    for way in ds.ways.iter().filter(|way| !is_skipped(&way.meta)) {
+    for way in dataset.ways.iter().filter(|way| !is_skipped(&way.meta)) {
         write_open_tag(&mut xml, "way", &way.meta);
         xml.push_str(">\n");
         for &node in &way.nodes {
-            let _ = writeln!(xml, "    <nd ref='{}' />", ds.nodes[node as usize].meta.id);
+            let _ = writeln!(xml, "    <nd ref='{}' />", dataset.nodes[node as usize].meta.id);
         }
         write_tags(&mut xml, &way.tags);
         xml.push_str("  </way>\n");
     }
-    for rel in ds.rels.iter().filter(|rel| !is_skipped(&rel.meta)) {
+    for rel in dataset.relations.iter().filter(|rel| !is_skipped(&rel.meta)) {
         write_open_tag(&mut xml, "relation", &rel.meta);
         xml.push_str(">\n");
         for member in &rel.members {
-            let role = escape_xml(ds.strings.str(member.role));
+            let role = escape_xml(dataset.strings.str(member.role));
             let _ = writeln!(xml, "    <member type='{}' ref='{}' role='{}' />", member.kind.name(), member.id, role);
         }
         write_tags(&mut xml, &rel.tags);
@@ -264,29 +264,29 @@ mod tests {
     fn sample_roundtrip() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/sample.osm");
         let text = std::fs::read_to_string(path).unwrap();
-        let ds = read_osm(&text).unwrap();
-        assert!(ds.nodes.len() > 1000 && ds.ways.len() > 100);
-        let again = read_osm(&write_osm(&ds)).unwrap();
-        assert_eq!(again.nodes.len(), ds.nodes.len());
-        assert_eq!(again.ways.len(), ds.ways.len());
-        assert_eq!(again.rels.len(), ds.rels.len());
-        for (a, b) in ds.nodes.iter().zip(&again.nodes) {
-            let (before, after) = (to_latlon(a.pos), to_latlon(b.pos));
+        let dataset = read_osm(&text).unwrap();
+        assert!(dataset.nodes.len() > 1000 && dataset.ways.len() > 100);
+        let again = read_osm(&write_osm(&dataset)).unwrap();
+        assert_eq!(again.nodes.len(), dataset.nodes.len());
+        assert_eq!(again.ways.len(), dataset.ways.len());
+        assert_eq!(again.relations.len(), dataset.relations.len());
+        for (a, b) in dataset.nodes.iter().zip(&again.nodes) {
+            let (before, after) = (mercator_to_latlon(a.pos), mercator_to_latlon(b.pos));
             assert!((before.0 - after.0).abs() < 1e-7 && (before.1 - after.1).abs() < 1e-7);
             assert_eq!(a.tags.0.len(), b.tags.0.len());
         }
-        assert_eq!(write_osm(&again), write_osm(&ds));
+        assert_eq!(write_osm(&again), write_osm(&dataset));
     }
 
     #[test]
     fn actions_and_escaping() {
         let xml = "<osm version='0.6'><node id='-3' action='modify' lat='1' lon='2'><tag k='name' v='a &amp; &apos;b&apos; &lt;c&gt;'/></node>\
                  <node id='5' version='2' action='delete' lat='1' lon='2'/></osm>";
-        let ds = read_osm(xml).unwrap();
-        assert_eq!(ds.tag(Prim::Node(0), "name"), Some("a & 'b' <c>"));
-        assert!(ds.nodes[1].meta.deleted);
-        let out = write_osm(&ds);
+        let dataset = read_osm(xml).unwrap();
+        assert_eq!(dataset.tag(Primitive::Node(0), "name"), Some("a & 'b' <c>"));
+        assert!(dataset.nodes[1].meta.deleted);
+        let out = write_osm(&dataset);
         assert!(out.contains("action='delete'") && out.contains("version='2'"));
-        assert_eq!(read_osm(&out).unwrap().tag(Prim::Node(0), "name"), Some("a & 'b' <c>"));
+        assert_eq!(read_osm(&out).unwrap().tag(Primitive::Node(0), "name"), Some("a & 'b' <c>"));
     }
 }
