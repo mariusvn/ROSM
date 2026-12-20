@@ -5,6 +5,9 @@
 .env
 .env.*
 
+# Claude Code session worktrees
+.claude/worktrees/
+
 # Editors and OS
 .vscode/
 .idea/
