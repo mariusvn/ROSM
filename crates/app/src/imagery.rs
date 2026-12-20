@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 pub struct Source {
     pub id: String,
     pub name: String,
-    /// `{z}`, `{x}`, `{y}`, `{-y}` (TMS rows), `{switch:a,b,c}` (sub-domains).
+    /// `{z}`, `{x}`, `{y}`, `{-y}` (TMS rows), `{u}` (Bing quadkey), `{switch:a,b,c}` (sub-domains).
     pub url: String,
     pub max_zoom: u8,
     pub attribution: String,
@@ -30,6 +30,8 @@ pub fn builtin() -> Vec<Source> {
     vec![
         // tile.openstreetmap.org usage policy: identified client, at most 2 connections
         builtin_source("osm", "OpenStreetMap (standard)", "https://tile.openstreetmap.org/{z}/{x}/{y}.png", 19, i18n::tr!("© OpenStreetMap contributors"), 2),
+        // the tile address editor-layer-index lists for Bing; Microsoft allows tracing it for OSM
+        builtin_source("bing", "Bing aerial imagery", "https://ecn.{switch:t0,t1,t2,t3}.tiles.virtualearth.net/tiles/a{u}.jpeg?g=587&n=z", 20, "© Microsoft", 4),
         builtin_source("esri", "Esri World Imagery", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", 19, "Esri, Maxar, Earthstar Geographics", 4),
         builtin_source(
             "fr.ign.bdortho",
@@ -54,6 +56,9 @@ const MAX_LOADED_TILES: usize = 600;
 
 fn tile_url(source: &Source, z: u8, x: u32, y: u32) -> String {
     let mut url = source.url.replace("{z}", &z.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string()).replace("{-y}", &((1u32 << z) - 1 - y).to_string());
+    if url.contains("{u}") {
+        url = url.replace("{u}", &quadkey(z, x, y));
+    }
     if let Some(switch_start) = url.find("{switch:") {
         if let Some(switch_length) = url[switch_start..].find('}') {
             let subdomains: Vec<String> = url[switch_start + 8..switch_start + switch_length].split(',').map(str::to_string).collect();
@@ -62,6 +67,11 @@ fn tile_url(source: &Source, z: u8, x: u32, y: u32) -> String {
         }
     }
     url
+}
+
+/// Bing tile name: one base-4 digit per zoom level, x bit + 2 × y bit, coarsest level first.
+fn quadkey(z: u8, x: u32, y: u32) -> String {
+    (1..=z).rev().map(|level| char::from(b'0' + (((x >> (level - 1)) & 1) + 2 * ((y >> (level - 1)) & 1)) as u8)).collect()
 }
 
 /// Mercator box of a tile: [minx, miny, maxx, maxy].
@@ -399,6 +409,9 @@ mod tests {
     fn urls_and_boxes() {
         let source = Source { id: "t".into(), name: "t".into(), url: "https://{switch:a,b}.t/{z}/{x}/{-y}".into(), max_zoom: 19, attribution: String::new(), conns: 2, custom: false };
         assert_eq!(tile_url(&source, 2, 1, 0), "https://b.t/2/1/3");
+        // Microsoft's documented example: tile 3/3/5 is quadkey 213
+        assert_eq!(quadkey(3, 3, 5), "213");
+        assert_eq!(quadkey(0, 0, 0), "");
         // tile 0/0/0 is the whole Mercator square
         let world_tile = tile_box(0, 0, 0);
         assert!((world_tile[0] + WORLD_WIDTH / 2.0).abs() < 1e-6 && (world_tile[3] - WORLD_WIDTH / 2.0).abs() < 1e-6);
