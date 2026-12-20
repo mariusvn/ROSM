@@ -35,6 +35,8 @@ pub struct Editor {
     pitch_dial_drag: Option<f64>,
     /// Frame it was set in, buildings, tag changes.
     preview: Option<(u64, Vec<Primitive>, Tags)>,
+    /// Number field written while typed in: its later keystrokes fold into the same undo step.
+    live_field: Option<&'static str>,
 }
 
 impl Editor {
@@ -81,6 +83,8 @@ enum PendingWrite {
     SameForAll(Tags, Option<f64>, &'static str),
     /// Changes computed per building.
     PerBuilding(Vec<(Primitive, Tags)>, &'static str),
+    /// A number field typed in: written at each keystroke, folded into the previous write when `merge`.
+    Typed(Tags, bool),
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {
@@ -313,6 +317,25 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             write_changes(app, layer_index, changes, undo_name);
         }
         Some(PendingWrite::PerBuilding(changes, undo_name)) => write_changes(app, layer_index, changes, undo_name),
+        Some(PendingWrite::Typed(tags, merge)) => {
+            let changes: Vec<(Primitive, Tags)> = buildings.iter().map(|&building| (building, tags.clone())).collect();
+            let dataset = &app.layers[layer_index].dataset;
+            let changes: Vec<(Primitive, Tags)> = changes
+                .into_iter()
+                .map(|(building, tags)| (building, tags.into_iter().filter(|tag| dataset.tag(building, &tag.0) != tag.1.as_deref()).collect::<Tags>()))
+                .filter(|change| !change.1.is_empty())
+                .collect();
+            if !changes.is_empty() {
+                app.editor3d.preview = None;
+                let mut edit = app.layers[layer_index].dataset.edit();
+                for (building, tags) in &changes {
+                    for (key, value) in tags {
+                        edit.set_tag(*building, key, value.as_deref());
+                    }
+                }
+                edit.commit_with(tr!("3D tag"), merge);
+            }
+        }
         None => {}
     }
 }
@@ -377,6 +400,9 @@ fn text_field(ui: &mut Ui, editor: &mut Editor, id: &'static str, shown: &str, h
     let mut text = if editing { editor.typed_field.take().unwrap().1 } else { shown.to_string() };
     let response = ui.add(TextEdit::singleline(&mut text).desired_width(width).hint_text(hint));
     let trimmed = text.trim().to_string();
+    if !response.has_focus() && editor.live_field == Some(id) {
+        editor.live_field = None;
+    }
     if response.lost_focus() {
         if !ui.input(|input| input.key_pressed(Key::Escape)) && trimmed != shown {
             return FieldInput::Commit(trimmed);
@@ -399,6 +425,12 @@ fn tag_field(ui: &mut Ui, editor: &mut Editor, dataset: &DataSet, buildings: &[P
     let input = text_field(ui, editor, key, &shown, if shared_value.is_none() { "≠" } else { "" }, width);
     let tag_value = |text: String| (!text.is_empty()).then_some(text);
     match input {
+        // a number (or nothing, which removes the tag) is written as it is typed; "12." waits for the next digit
+        FieldInput::Preview(text) if text.is_empty() || text.parse::<f64>().is_ok_and(f64::is_finite) => {
+            let merge = editor.live_field == Some(key);
+            editor.live_field = Some(key);
+            *pending = Some(PendingWrite::Typed(vec![(key.to_string(), tag_value(text))], merge));
+        }
         FieldInput::Preview(text) => *preview_tags = Some(vec![(key.to_string(), tag_value(text))]),
         FieldInput::Commit(text) => *pending = Some(PendingWrite::SameForAll(vec![(key.to_string(), tag_value(text))], None, tr!("3D tag"))),
         FieldInput::None => {}
