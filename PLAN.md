@@ -250,6 +250,29 @@ The style and the 2D rendering stay modules of `app` as long as they have a sing
 
 ## 3. Stages
 
+### Stage 10 (V1 polish): done, .msi built locally, .dmg not tried (CI only)
+- Relations: the Relations panel creates a relation from the selection (then selected, Tags panel ready for
+  `type=`), opens the relation editor (double-click or Edit) and selects members. The editor lists the
+  members with an editable role, moves them up and down, removes them and appends the map selection, each change
+  one undo step. The relation's tags stay in the Tags panel. Multipolygons were already created and updated by
+  Ctrl+B / Ctrl+Shift+B.
+- Extrude mode (X): drag a way segment perpendicular to itself; on release two nodes are inserted (a lone
+  segment becomes a closed rectangle). Ctrl+drag moves the segment instead. Distance shown in the status bar.
+- Remote control (Edit → Preferences, off by default): `127.0.0.1:8111`, JOSM's protocol. `/version`,
+  `/load_and_zoom` and `/zoom` (`select`, `new_layer`), `/load_object` (downloads and zooms), `/imagery` (TMS only,
+  `url` last and unencoded as the Tasking Manager sends it), `/import` (an .osm file by http(s));
+  `changeset_comment`, `changeset_hashtags` and `changeset_source` fill the next upload form. CORS open as in
+  JOSM. Disabled in automated runs. Checked by unit tests and a local HTTP round trip, not yet from
+  openstreetmap.org or the Tasking Manager.
+- Search (Ctrl+F): `key=value`, `key=*`, `key:text`, `type:`, `id:`, `new`, `modified`, `untagged`, `closed`,
+  words, quotes, `-` and `OR`; replace, add to, remove from or find in the selection. No parentheses or regexes.
+- Preferences (Edit → Preferences…): language, map style, welcome card, remote control, where the keymap file is.
+- Packages: `cargo packager --release` in `crates/app` (metadata in its `Cargo.toml`), run by CI: `.msi`
+  (WiX) on Windows, `.app` + `.dmg` on macOS, neither signed nor notarised. The package version comes from
+  `crates/app/Cargo.toml`, not from `VERSION`: bump both.
+- Not done: relation sorting and JOSM's member-connectivity column, extrude modes beyond these two (dual align,
+  new way), HTTPS on 8112, WMS imagery, preferences for imagery and the OSM server.
+
 ### Stage 9 (3D tools): done
 - "3D Building" panel (Windows, or Alt+Shift+B which opens quick input) on the selected buildings and parts,
   or those of a selected node. Every control previews on hover or while typing, in the 3D view and on the map,
@@ -348,7 +371,7 @@ Each stage ends with something that can be launched and tried.
 | 7 | **Validation** | Validators of 1.6, results panel, block/warn before upload | 1 wk |
 | 8 | **3D** | Geometry port (tests against `sample.osm`), orbit wgpu view with shadows, selection sync | 2–3 wk |
 | 9 | **3D tools** (done) | 3D tag editor, quick input, roof picker, hover preview, 2D hints | 1–2 wk |
-| 10 | **V1 polish** | Relations/multipolygons, extrude, remote control 8111, search, preferences, `.msi` / signed `.app` packages | 2–3 wk |
+| 10 | **V1 polish** (done) | Relations/multipolygons, extrude, remote control 8111, search, preferences, `.msi` / signed `.app` packages | 2–3 wk |
 
 Rough total: 4 to 6 months part time for a V1 usable every day.
 

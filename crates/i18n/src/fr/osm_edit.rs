@@ -64,4 +64,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("ways {first} and {second}", "ways {first} et {second}"),
     ("way {way}, less than {distance} m from way {other}", "way {way}, à moins de {distance} m de la way {other}"),
     ("Ways point in opposite directions: reverse one first", "Les voies sont de sens opposés : inversez-en une d'abord"),
+    ("unknown type: {kind}", "type inconnu : {kind}"),
+    ("not an id: {id}", "identifiant invalide : {id}"),
+    ("empty search", "recherche vide"),
+    ("no such segment", "segment introuvable"),
 ];

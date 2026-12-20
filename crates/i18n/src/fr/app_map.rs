@@ -18,4 +18,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tiles rebuilt: {count}", "tuiles reconstruites : {count}"),
     ("{nodes} nodes, {ways} ways", "{nodes} nœuds, {ways} ways"),
     ("Open an .osm file (Ctrl+O) or create a new layer (Ctrl+N)", "Ouvrez un fichier .osm (Ctrl+O) ou créez un calque (Ctrl+N)"),
+    ("Drag a way segment to extrude it into a rectangle; Ctrl+drag to move the segment", "Glissez un segment de way pour l'extruder en rectangle ; Ctrl+glisser pour déplacer le segment"),
+    ("Move segment", "Déplacer le segment"),
+    ("Extrude", "Extruder"),
 ];

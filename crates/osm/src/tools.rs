@@ -703,6 +703,32 @@ pub fn reverse_terrace(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     Ok(())
 }
 
+/// X (extrude mode): pushes segment `segment` (nodes `segment` and `segment + 1`) of `way` by `offset`, in Mercator
+/// metres. `translate`: moves the segment's two nodes. Otherwise two new nodes are inserted between them, so the
+/// way gains a rectangle on that side; a lone segment becomes a closed rectangle.
+pub fn extrude(edit: &mut Edit, way: u32, segment: usize, offset: [f64; 2], translate: bool) -> EditResult {
+    let nodes = edit.dataset().ways[way as usize].nodes.clone();
+    let (Some(&a), Some(&b)) = (nodes.get(segment), nodes.get(segment + 1)) else { return Err(i18n::tr!("no such segment").into()) };
+    let pushed = |node: u32| {
+        let position = node_position(edit.dataset(), node);
+        [position[0] + offset[0], position[1] + offset[1]]
+    };
+    let (pushed_a, pushed_b) = (pushed(a), pushed(b));
+    if translate {
+        edit.move_node(a, pushed_a);
+        edit.move_node(b, pushed_b);
+        return Ok(());
+    }
+    let (new_a, new_b) = (edit.add_node(pushed_a, Tags::default()), edit.add_node(pushed_b, Tags::default()));
+    let mut extruded = nodes.clone();
+    extruded.splice(segment + 1..segment + 1, [new_a, new_b]);
+    if nodes.len() == 2 {
+        extruded.push(a);
+    }
+    edit.set_way_nodes(way, extruded);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,5 +889,24 @@ mod tests {
         let middle_node = dataset.ways[0].nodes[1];
         run(&mut dataset, &[Primitive::Node(middle_node)], disconnect);
         assert_eq!(dataset.ways[0].nodes, vec![0, 2]);
+    }
+    #[test]
+    fn extrude_segment_into_rectangle_or_translate_it() {
+        let xml = format!("{}{}{}", node_xml(1, 0.0, 0.0), node_xml(2, 0.0, 0.001), way_xml(10, &[1, 2], ""));
+        let mut dataset = dataset_from_xml(&xml);
+        let way = match dataset.by_id(Kind::Way, 10) { Some(Primitive::Way(way)) => way, _ => unreachable!() };
+        let mut edit = dataset.edit();
+        extrude(&mut edit, way, 0, [0.0, 50.0], false).unwrap();
+        edit.commit("extrude");
+        let nodes = dataset.ways[way as usize].nodes.clone();
+        assert_eq!(nodes.len(), 5);
+        assert!(dataset.ways[way as usize].is_closed());
+        assert!((dataset.nodes[nodes[1] as usize].pos[1] - dataset.nodes[nodes[0] as usize].pos[1] - 50.0).abs() < 1e-9);
+        let before = dataset.nodes[nodes[1] as usize].pos;
+        let mut edit = dataset.edit();
+        extrude(&mut edit, way, 1, [10.0, 0.0], true).unwrap();
+        edit.commit("move");
+        assert_eq!(dataset.ways[way as usize].nodes.len(), 5);
+        assert!((dataset.nodes[nodes[1] as usize].pos[0] - before[0] - 10.0).abs() < 1e-9);
     }
 }

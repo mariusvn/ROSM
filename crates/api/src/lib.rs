@@ -243,6 +243,23 @@ pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64) -> Resul
     osm::read_osm(&success_body(i18n::tr!("reading the object"), status_and_body(request.call()?)?)?)
 }
 
+/// Several objects (ways with their nodes), in one data set.
+pub fn fetch_objects(server: &Server, token: Option<&str>, objects: &[(Kind, i64)]) -> Result<DataSet> {
+    let mut data = DataSet::new();
+    for &(kind, id) in objects {
+        data.merge(&fetch(server, token, kind, id)?, None);
+    }
+    Ok(data)
+}
+
+/// An .osm file from the web (remote control `/import`).
+pub fn fetch_url(url: &str) -> Result<DataSet> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!(i18n::tr!("only http and https addresses can be imported"));
+    }
+    osm::read_osm(&success_body(i18n::tr!("import"), status_and_body(agent().get(url).call()?)?)?)
+}
+
 // ---------------- upload ----------------
 
 /// The server refused the upload because an object changed there meanwhile (HTTP 409).

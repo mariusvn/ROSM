@@ -63,7 +63,10 @@ pub struct Net {
     message_receiver: Receiver<NetMessage>,
     cancel_login: Arc<AtomicBool>,
     upload_form: Option<UploadForm>,
-    last_comment: String,
+    pub(crate) last_comment: String,
+    /// Offered in the next upload form (remote control `changeset_hashtags`, `changeset_source`).
+    pub(crate) suggested_hashtags: String,
+    pub(crate) suggested_source: String,
     conflict: Option<ConflictState>,
     /// Automated runs (script, screenshot) may only upload to a server on this machine.
     automated: bool,
@@ -91,6 +94,8 @@ impl Net {
             cancel_login: Arc::default(),
             upload_form: None,
             last_comment: String::new(),
+            suggested_hashtags: String::new(),
+            suggested_source: String::new(),
             conflict: None,
             automated,
         };
@@ -255,6 +260,24 @@ impl App {
         });
     }
 
+    /// Downloads objects by id (remote control `load_object`), into the active layer or a new one.
+    pub fn load_objects(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, new_layer: bool) {
+        let target_layer_uid = if new_layer { None } else { self.layer().map(|layer| layer.uid.clone()) };
+        let (server, token) = (self.net.server.clone(), self.net.token.clone());
+        self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_objects(&server, token.as_deref(), &objects) {
+            Ok(data) => NetMessage::Downloaded { target_layer_uid, data },
+            Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
+        });
+    }
+
+    /// Opens an .osm file from the web as a new layer (remote control `import`).
+    pub fn import_url(&mut self, ctx: &egui::Context, url: String) {
+        self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_url(&url) {
+            Ok(data) => NetMessage::Downloaded { target_layer_uid: None, data },
+            Err(e) => NetMessage::Failed(tr!("Import: {error}", error = format!("{e:#}"))),
+        });
+    }
+
     pub fn open_upload(&mut self, ctx: &egui::Context) {
         if self.net.modal_open() {
             return;
@@ -270,8 +293,8 @@ impl App {
         let issues = osm::validate::validate(&layer.dataset, Some(&osm::validate::changed_scope(&layer.dataset)));
         self.net.upload_form = Some(UploadForm {
             comment: self.net.last_comment.clone(),
-            source: String::new(),
-            hashtags: String::new(),
+            source: self.net.suggested_source.clone(),
+            hashtags: self.net.suggested_hashtags.clone(),
             unknown_changeset_checked: false,
             issues,
             counts: layer.dataset.changes(),

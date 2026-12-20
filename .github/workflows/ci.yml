@@ -20,10 +20,18 @@ jobs:
           cache-on-failure: true
       - run: cargo test --workspace
       - run: cargo build --release -p rosm
+      # installers: .msi on Windows, .app in a .dmg on macOS (not signed or notarised)
+      - run: cargo install cargo-packager --locked
+      - name: Package
+        shell: bash
+        working-directory: crates/app
+        run: cargo packager --release --formats ${{ matrix.os == 'windows-latest' && 'wix' || 'app,dmg' }}
       - uses: actions/upload-artifact@v7
         with:
           name: rosm-${{ matrix.os }}
           path: |
             target/release/rosm
             target/release/rosm.exe
+            target/packages/*.msi
+            target/packages/*.dmg
           if-no-files-found: ignore

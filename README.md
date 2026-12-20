@@ -11,9 +11,11 @@ The project is young and nothing has been released as a stable version yet.
 
 - **Data**: opens and saves `.osm`, `.osm.gz`, `.osm.bz2`, `.osm.xz`, `.pbf` and GeoJSON.
   The whole layer is kept in memory in a compact form, with a spatial index.
-- **Editing**: selection, drawing ways and buildings, moving, rotating and scaling.
+- **Editing**: selection, drawing ways and buildings, extrude mode (X), moving, rotating and scaling.
   It also has the usual JOSM tools (orthogonalize, circle, merge, split, terraced houses,
   multipolygons…), with undo and redo.
+- **Relations**: creating a relation from the selection, and a relation editor for members and roles.
+- **Search** (Ctrl+F): JOSM's search syntax for the common cases (`highway=*`, `type:way`, `name:text`, `-`, `OR`).
 - **Tags and presets**: tag editor, JOSM presets (`defaultpresets.xml`), preset search and
   command palette (Ctrl+K).
 - **Rendering**: tiled GPU 2D map (wgpu), with two themes: one close to JOSM, one close to the
@@ -24,8 +26,12 @@ The project is young and nothing has been released as a stable version yet.
 - **OSM server**: OAuth 2.0 login (PKCE), downloading an area and uploading a changeset.
   Before uploading, rosm validates the changes and handles conflicts; it refuses to upload the same
   changeset twice.
+- **Remote control**: the JOSM protocol on port 8111 (`load_and_zoom`, `zoom`, `load_object`, `imagery`, `import`,
+  pre-filled changeset tags), so openstreetmap.org and HOT's Tasking Manager can open their work in rosm.
+  Off by default: Edit → Preferences.
 - **Safety**: autosave, crash recovery and atomic saving.
-- **Languages**: English (default) and French, chosen in View → Language (applied at the next start).
+- **Languages**: English (default) and French, chosen in Edit → Preferences or View → Language (applied at
+  the next start).
 
 The design choices and stages are in [PLAN.md](PLAN.md).
 
@@ -37,7 +43,13 @@ It needs a recent stable Rust toolchain (edition 2024).
 cargo run --release -p rosm -- data/sample.osm
 ```
 
-`cargo test --workspace` runs the tests. The repository is a workspace of six crates:
+`cargo test --workspace` runs the tests.
+
+Installers are built with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager)
+(`cargo install cargo-packager --locked`), from `crates/app`: `cargo packager --release --formats wix` gives an
+`.msi` on Windows, `--formats app,dmg` an `.app` and a `.dmg` on macOS (neither signed nor notarised), in
+`target/packages/`. The CI builds both and keeps them as artifacts. The package version is the one in
+`crates/app/Cargo.toml`: keep it equal to `VERSION`. The repository is a workspace of six crates:
 
 | Crate | Role |
 |---|---|

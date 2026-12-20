@@ -242,7 +242,7 @@ fn selection_count_label(selection: &[Primitive]) -> String {
     }
 }
 
-fn prim_icon(dataset: &DataSet, prim: Primitive) -> ImageSource<'static> {
+pub(crate) fn prim_icon(dataset: &DataSet, prim: Primitive) -> ImageSource<'static> {
     match prim {
         Primitive::Node(_) if !dataset.tags(prim).is_empty() => icon!("poi"),
         Primitive::Node(_) => icon!("node"),
@@ -256,7 +256,7 @@ fn prim_icon(dataset: &DataSet, prim: Primitive) -> ImageSource<'static> {
 }
 
 /// "Résidence Port Royal (5 nodes)": name, else preset, else kind and id; then the size.
-fn prim_row_label(dataset: &DataSet, presets: &presets::Presets, prim: Primitive) -> String {
+pub(crate) fn prim_row_label(dataset: &DataSet, presets: &presets::Presets, prim: Primitive) -> String {
     let base = dataset
         .tag(prim, "name")
         .or_else(|| dataset.tag(prim, "ref"))
@@ -288,7 +288,7 @@ fn paint_text_fit(ui: &Ui, pos: egui::Pos2, text: &str, font: FontId, color: egu
 }
 
 /// One full-width 24 px list row: icon, label, a note aligned right.
-fn list_row(ui: &mut Ui, selected: bool, icon_source: ImageSource<'static>, label: &str, note: &str, strong: bool) -> egui::Response {
+pub(crate) fn list_row(ui: &mut Ui, selected: bool, icon_source: ImageSource<'static>, label: &str, note: &str, strong: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
     let background = if selected { theme::SEL_BG } else if response.hovered() { theme::HOVER } else { egui::Color32::TRANSPARENT };
     ui.painter().rect_filled(rect, 0.0, background);
@@ -323,7 +323,7 @@ fn weak_message(ui: &mut Ui, text: &str) {
 }
 
 /// Bar of 24 px icon buttons under a panel, with a hairline on top.
-fn button_bar(ui: &mut Ui, add_buttons: impl FnOnce(&mut Ui)) {
+pub(crate) fn button_bar(ui: &mut Ui, add_buttons: impl FnOnce(&mut Ui)) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
     let inner = rect.shrink2(Vec2::new(6.0, 5.0));
@@ -644,7 +644,7 @@ fn panel_body(app: &mut App, ui: &mut Ui, id: PanelId) {
         PanelId::Tags => tags_panel(app, ui),
         PanelId::Preset => preset_panel(app, ui),
         PanelId::Selection => selection(app, ui),
-        PanelId::Relations => relations(app, ui),
+        PanelId::Relations => crate::relations::panel(app, ui),
         PanelId::Validation => crate::validation::panel(app, ui),
         PanelId::Building3d => crate::building3d::panel(app, ui),
         PanelId::View3d => {
@@ -665,6 +665,7 @@ fn panel_footer(app: &mut App, ui: &mut Ui, id: PanelId) {
     match id {
         PanelId::Layers => layers_bar(app, ui),
         PanelId::Tags => tags_bar(app, ui),
+        PanelId::Relations => crate::relations::bar(app, ui),
         _ => {}
     }
 }
@@ -792,7 +793,7 @@ fn layers_bar(app: &mut App, ui: &mut Ui) {
     });
 }
 
-// ---------------- selection, relations ----------------
+// ---------------- selection ----------------
 
 /// Rows listed at most in the selection panel.
 const SELECTION_ROW_LIMIT: usize = 500;
@@ -810,30 +811,6 @@ fn selection(app: &mut App, ui: &mut Ui) {
     }
     if layer.selection.len() > SELECTION_ROW_LIMIT {
         weak_message(ui, &tr!("… and {count} more", count = layer.selection.len() - SELECTION_ROW_LIMIT));
-    }
-    if let Some(prim) = picked {
-        app.layers[layer_index].selection = vec![prim];
-    }
-}
-
-fn relations(app: &mut App, ui: &mut Ui) {
-    let Some(layer_index) = app.active else { return weak_message(ui, tr!("No layer")) };
-    let layer = &app.layers[layer_index];
-    let mut picked = None;
-    let mut live_count = 0;
-    for relation in 0..layer.dataset.relations.len() as u32 {
-        let prim = Primitive::Relation(relation);
-        if !layer.dataset.is_live(prim) {
-            continue;
-        }
-        live_count += 1;
-        let relation_type = layer.dataset.tag(prim, "type").unwrap_or("");
-        if list_row(ui, layer.selection.contains(&prim), prim_icon(&layer.dataset, prim), &prim_row_label(&layer.dataset, &app.presets, prim), relation_type, false).clicked() {
-            picked = Some(prim);
-        }
-    }
-    if live_count == 0 {
-        weak_message(ui, tr!("No relations"));
     }
     if let Some(prim) = picked {
         app.layers[layer_index].selection = vec![prim];
@@ -869,6 +846,14 @@ pub struct TagsState {
     adding_tag: bool,
     /// Key/value vocabulary of the layer for Tab completion: (data version, keys, key → values), most used first.
     vocabulary: Option<(u64, Vec<String>, BTreeMap<String, Vec<String>>)>,
+}
+
+impl TagsState {
+    /// Opens the "new tag" row with the keyboard in its key field.
+    pub fn focus_new_tag(&mut self) {
+        self.adding_tag = true;
+        self.focus_request = Some(cell_id(None, "k"));
+    }
 }
 
 /// `row` is None for the "new tag" row; `column` is "k" or "v".

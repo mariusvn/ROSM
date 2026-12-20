@@ -21,6 +21,7 @@ pub enum Action {
     ModeSelect,
     ModeDraw,
     ModeZoom,
+    ModeExtrude,
     ZoomIn,
     ZoomOut,
     ZoomData,
@@ -69,6 +70,8 @@ pub enum Action {
     ReverseTerrace,
     Validate,
     Quick3d,
+    Search,
+    Preferences,
 }
 
 use Action::*;
@@ -77,7 +80,7 @@ pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, Upload,
-    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, Terrace, ReverseTerrace, Validate, Quick3d,
+    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, Terrace, ReverseTerrace, Validate, Quick3d, ModeExtrude, Search, Preferences,
 ];
 
 impl Action {
@@ -101,6 +104,7 @@ impl Action {
             ModeSelect => "Select Mode",
             ModeDraw => "Draw Mode",
             ModeZoom => "Zoom Mode",
+            ModeExtrude => "Extrude Mode",
             ZoomIn => "Zoom In",
             ZoomOut => "Zoom Out",
             ZoomData => "Zoom to Data",
@@ -149,6 +153,8 @@ impl Action {
             ReverseTerrace => "Reverse Terrace",
             Validate => "Validate Layer",
             Quick3d => "Quick 3D Entry",
+            Search => "Search…",
+            Preferences => "Preferences…",
         })
     }
 
@@ -184,6 +190,8 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(none, Key::S), ModeSelect),
         (shortcut(none, Key::A), ModeDraw),
         (shortcut(none, Key::Z), ModeZoom),
+        (shortcut(none, Key::X), ModeExtrude),
+        (shortcut(ctrl, Key::F), Search),
         (shortcut(none, Key::Plus), ZoomIn),
         (shortcut(none, Key::Equals), ZoomIn),
         (shortcut(none, Key::Minus), ZoomOut),

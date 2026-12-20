@@ -1,0 +1,306 @@
+//! JOSM remote control on http://127.0.0.1:8111, so the "Edit → Remote control" button of openstreetmap.org and
+//! tools such as HOT's Tasking Manager can open their work in rosm. Commands: `/version`; `/load_and_zoom` and
+//! `/zoom` (left, right, top, bottom in degrees, `select=way123,node4`, `new_layer=true`); `/load_object`
+//! (`objects=w123,n4`); `/imagery` (TMS `url`, last, as in JOSM; `title`, `max_zoom`); `/import` (`url` of an .osm
+//! file). Any of them may carry `changeset_comment`, `changeset_hashtags`, `changeset_source` for the next upload.
+//! Off unless enabled in the preferences; listens on the loopback interface only.
+
+use crate::app::App;
+use i18n::tr;
+use osm::Kind;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+pub const PORT: u16 = 8111;
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    /// `load_and_zoom` (`download`) or `zoom`. `bbox_wgs84`: [west, south, east, north] in degrees.
+    Area { bbox_wgs84: [f64; 4], download: bool, new_layer: bool, select: Vec<(Kind, i64)> },
+    LoadObjects { objects: Vec<(Kind, i64)>, new_layer: bool },
+    /// A TMS source (`{z}`, `{x}`, `{y}`…).
+    Imagery { title: String, url: String, max_zoom: u8 },
+    Import { url: String },
+}
+
+/// Changeset tags to offer in the next upload form.
+#[derive(Debug, PartialEq, Default)]
+pub struct ChangesetTags {
+    pub comment: Option<String>,
+    pub hashtags: Option<String>,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Request {
+    pub command: Command,
+    pub changeset: ChangesetTags,
+}
+
+/// `%2C` → `,`, `+` → space.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex_byte = || bytes.get(i + 1..i + 3).and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match (bytes[i], hex_byte()) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                i += 2;
+            }
+            (b'+', _) => decoded.push(b' '),
+            (byte, _) => decoded.push(byte),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// "way123", "w123", "node4", "n4", "relation5", "r5".
+fn parse_object(text: &str) -> Option<(Kind, i64)> {
+    let digits_at = text.find(|c: char| c.is_ascii_digit() || c == '-')?;
+    let kind = match &text[..digits_at] {
+        "n" | "node" => Kind::Node,
+        "w" | "way" => Kind::Way,
+        "r" | "relation" => Kind::Relation,
+        _ => return None,
+    };
+    Some((kind, text[digits_at..].parse().ok()?))
+}
+
+fn parse_objects(list: &str) -> Vec<(Kind, i64)> {
+    list.split(',').filter_map(|object| parse_object(object.trim())).collect()
+}
+
+/// The request target ("/load_and_zoom?left=…") as a command; Err: the reply's error text.
+pub fn parse(target: &str) -> Result<Request, String> {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    // JOSM takes everything after "url=" as the address: the Tasking Manager does not encode the TMS template
+    let (query, raw_url) = match query.find("url=").filter(|&at| at == 0 || query.as_bytes()[at - 1] == b'&') {
+        Some(at) => (&query[..at], Some(percent_decode(&query[at + 4..]))),
+        None => (query, None),
+    };
+    let parameters: Vec<(String, String)> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (percent_decode(key), percent_decode(value)))
+        .collect();
+    let parameter = |name: &str| parameters.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+    let text = |name: &str| parameter(name).map(str::trim).filter(|value| !value.is_empty()).map(str::to_string);
+    let new_layer = parameter("new_layer") == Some("true");
+    let url = || raw_url.clone().filter(|url| !url.is_empty()).ok_or_else(|| "missing parameter url".to_string());
+    let command = match path {
+        "/load_and_zoom" | "/zoom" => {
+            let degrees = |name: &str| parameter(name).and_then(|value| value.parse::<f64>().ok()).ok_or_else(|| format!("missing or bad parameter {name}"));
+            let bbox_wgs84 = [degrees("left")?, degrees("bottom")?, degrees("right")?, degrees("top")?];
+            if !(bbox_wgs84[0] < bbox_wgs84[2] && bbox_wgs84[1] < bbox_wgs84[3]) || bbox_wgs84.iter().any(|value| value.abs() > 180.0) {
+                return Err("bad bounding box".into());
+            }
+            Command::Area { bbox_wgs84, download: path == "/load_and_zoom", new_layer, select: parse_objects(parameter("select").unwrap_or("")) }
+        }
+        "/load_object" => {
+            let objects = parse_objects(parameter("objects").unwrap_or(""));
+            if objects.is_empty() {
+                return Err("missing parameter objects".into());
+            }
+            Command::LoadObjects { objects, new_layer }
+        }
+        "/imagery" => {
+            if parameter("type").is_some_and(|kind| kind != "tms") {
+                return Err("only TMS imagery is supported".into());
+            }
+            // JOSM's {zoom} is our {z}
+            let url = url()?.replace("{zoom}", "{z}");
+            let max_zoom = parameter("max_zoom").and_then(|zoom| zoom.parse().ok()).unwrap_or(19);
+            Command::Imagery { title: text("title").unwrap_or_else(|| "Remote imagery".to_string()), url, max_zoom }
+        }
+        "/import" => Command::Import { url: url()? },
+        _ => return Err(format!("unknown command {path}")),
+    };
+    let changeset = ChangesetTags { comment: text("changeset_comment"), hashtags: text("changeset_hashtags"), source: text("changeset_source") };
+    Ok(Request { command, changeset })
+}
+
+fn reply(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
+    // browsers call from openstreetmap.org pages: the reply must be readable from any origin, as in JOSM
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn serve(mut stream: TcpStream, sender: &Sender<Request>, ctx: &egui::Context) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut request_line = String::new();
+    if BufReader::new(&stream).read_line(&mut request_line).is_err() {
+        return;
+    }
+    let mut words = request_line.split_whitespace();
+    let (Some("GET"), Some(target)) = (words.next(), words.next()) else {
+        return reply(&mut stream, "405 Method Not Allowed", "text/plain", "GET only\r\n");
+    };
+    if target.split('?').next() == Some("/version") {
+        let version = format!(r#"{{"protocolversion": {{"major": 1, "minor": 13}}, "application": "rosm {}"}}"#, api::VERSION);
+        return reply(&mut stream, "200 OK", "application/json", &version);
+    }
+    match parse(target) {
+        Ok(request) => {
+            let _ = sender.send(request);
+            ctx.request_repaint();
+            reply(&mut stream, "200 OK", "text/plain", "OK\r\n");
+        }
+        Err(error) => reply(&mut stream, "400 Bad Request", "text/plain", &format!("{error}\r\n")),
+    }
+}
+
+pub struct Remote {
+    receiver: Option<Receiver<Request>>,
+    /// Objects to select once the download that asked for them is in.
+    pending_select: Vec<(Kind, i64)>,
+    /// Then zoom to them (`load_object`).
+    zoom_to_selection: bool,
+}
+
+impl Remote {
+    pub fn new() -> Remote {
+        Remote { receiver: None, pending_select: Vec::new(), zoom_to_selection: false }
+    }
+
+    /// Starts listening. Err: the port is taken (JOSM running?).
+    pub fn start(&mut self, ctx: &egui::Context) -> std::io::Result<()> {
+        if self.receiver.is_some() {
+            return Ok(());
+        }
+        let listener = TcpListener::bind(("127.0.0.1", PORT))?;
+        let (sender, receiver) = channel();
+        let ctx = ctx.clone();
+        // shortcut: the listener lives until the app exits; disabling it only drops the requests
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                serve(stream, &sender, &ctx);
+            }
+        });
+        self.receiver = Some(receiver);
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        self.receiver = None;
+    }
+}
+
+impl App {
+    /// Starts or stops the remote control as the preference says.
+    pub fn set_remote_control(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.remote_control_enabled = enabled;
+        if !enabled {
+            return self.remote.stop();
+        }
+        if let Err(e) = self.remote.start(ctx) {
+            self.error(tr!("Remote control: port {port} unavailable ({error})", port = PORT, error = e.to_string()));
+        }
+    }
+
+    /// Acts on remote control requests, and selects what they asked for once it is downloaded.
+    pub fn remote_receive(&mut self, ctx: &egui::Context) {
+        let requests: Vec<Request> = self.remote.receiver.as_ref().map(|receiver| receiver.try_iter().collect()).unwrap_or_default();
+        for request in requests {
+            let changeset = request.changeset;
+            if let Some(comment) = changeset.comment {
+                self.net.last_comment = comment;
+            }
+            if changeset.hashtags.is_some() || changeset.source.is_some() {
+                self.net.suggested_hashtags = changeset.hashtags.unwrap_or_default();
+                self.net.suggested_source = changeset.source.unwrap_or_default();
+            }
+            match request.command {
+                Command::Area { bbox_wgs84, download, new_layer, select } => {
+                    let [west, south, east, north] = bbox_wgs84;
+                    let (min, max) = (osm::latlon_to_mercator(south, west), osm::latlon_to_mercator(north, east));
+                    self.view.fit([min[0], min[1], max[0], max[1]]);
+                    if download {
+                        self.download_area(ctx, bbox_wgs84, new_layer || self.active.is_none());
+                    }
+                    self.remote.pending_select = select;
+                    self.remote.zoom_to_selection = false;
+                }
+                Command::LoadObjects { objects, new_layer } => {
+                    self.load_objects(ctx, objects.clone(), new_layer || self.active.is_none());
+                    self.remote.pending_select = objects;
+                    self.remote.zoom_to_selection = true;
+                }
+                Command::Imagery { title, url, max_zoom } => {
+                    let source_index = self.imagery.add_custom(&title, &url, max_zoom);
+                    self.imagery.active = Some(source_index);
+                    self.imagery.visible = true;
+                    self.info(tr!("Imagery: {name}", name = title));
+                }
+                Command::Import { url } => self.import_url(ctx, url),
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if !self.remote.pending_select.is_empty() && self.net.busy.is_none() {
+            let wanted = std::mem::take(&mut self.remote.pending_select);
+            if let Some(layer) = self.layer_mut() {
+                layer.selection = wanted.iter().filter_map(|&(kind, id)| layer.dataset.by_id(kind, id)).filter(|&prim| layer.dataset.is_live(prim)).collect();
+            }
+            if std::mem::take(&mut self.remote.zoom_to_selection) {
+                self.zoom_selection();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_josm_commands() {
+        let request = parse("/load_and_zoom?left=3.87&right=3.88&top=43.61&bottom=43.60&select=way123%2Cn4,relation5&new_layer=true&changeset_comment=Buildings%20%23hotosm-project-1").unwrap();
+        assert_eq!(
+            request.command,
+            Command::Area { bbox_wgs84: [3.87, 43.60, 3.88, 43.61], download: true, new_layer: true, select: vec![(Kind::Way, 123), (Kind::Node, 4), (Kind::Relation, 5)] }
+        );
+        assert_eq!(request.changeset.comment.as_deref(), Some("Buildings #hotosm-project-1"));
+        assert!(matches!(parse("/zoom?left=3.87&right=3.88&top=43.61&bottom=43.60").unwrap().command, Command::Area { download: false, .. }));
+        assert_eq!(parse("/load_object?objects=w12,n3").unwrap().command, Command::LoadObjects { objects: vec![(Kind::Way, 12), (Kind::Node, 3)], new_layer: false });
+        // as the Tasking Manager sends it: the template unencoded, after the other parameters
+        assert_eq!(
+            parse("/imagery?title=Maxar&type=tms&url=https://tiles.example/{zoom}/{x}/{y}.png?key=a&b=c").unwrap().command,
+            Command::Imagery { title: "Maxar".into(), url: "https://tiles.example/{z}/{x}/{y}.png?key=a&b=c".into(), max_zoom: 19 }
+        );
+        assert!(parse("/imagery?type=wms&url=https://x").is_err());
+        assert_eq!(parse("/import?url=https%3A%2F%2Fexample.org%2Ftask.osm").unwrap().command, Command::Import { url: "https://example.org/task.osm".into() });
+        assert!(parse("/zoom?left=3.88&right=3.87&top=43.61&bottom=43.60").is_err());
+        assert!(parse("/export?url=x").is_err());
+    }
+
+    #[test]
+    fn answers_over_http() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, receiver) = channel();
+        let server = std::thread::spawn(move || {
+            let ctx = egui::Context::default();
+            for stream in listener.incoming().take(2).flatten() {
+                serve(stream, &sender, &ctx);
+            }
+        });
+        let get = |target: &str| {
+            let mut stream = TcpStream::connect(address).unwrap();
+            write!(stream, "GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            std::io::Read::read_to_string(&mut stream, &mut answer).unwrap();
+            answer
+        };
+        assert!(get("/version").contains("protocolversion"));
+        let answer = get("/zoom?left=3.87&right=3.88&top=43.61&bottom=43.60&select=n4");
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("Access-Control-Allow-Origin: *"));
+        assert!(matches!(receiver.recv().unwrap().command, Command::Area { download: false, .. }));
+        server.join().unwrap();
+    }
+}

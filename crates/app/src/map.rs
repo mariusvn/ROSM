@@ -21,6 +21,8 @@ enum Drag {
     Scale { nodes: Vec<(u32, [f64; 2])>, center: [f64; 2], start_distance: f64, first_frame: bool },
     RubberBand { start: Pos2 },
     ZoomBox { start: Pos2 },
+    /// Extrude mode: segment `segment` of `way`, pointer at drag start, current push.
+    Extrude { way: u32, segment: usize, start: [f64; 2], offset: [f64; 2] },
 }
 
 #[derive(Default)]
@@ -566,6 +568,87 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
     }
 }
 
+/// Way segment nearest to `at` within the pick radius: (way, index of its first node).
+fn segment_under(dataset: &DataSet, view: &View, at: Pos2) -> Option<(u32, usize)> {
+    let pointer = view.latlon_to_mercator(at);
+    let mercator_metres_per_point = view.mercator_metres_per_point();
+    let tolerance = WAY_PICK_RADIUS as f64 * mercator_metres_per_point;
+    let mut best: Option<(f64, u32, usize)> = None;
+    for prim in dataset.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]) {
+        let Primitive::Way(way) = prim else { continue };
+        for (i, segment) in dataset.ways[way as usize].nodes.windows(2).enumerate() {
+            let (distance, _) = osm::distance_to_segment(pointer, dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
+            if distance <= tolerance && best.is_none_or(|best| distance < best.0) {
+                best = Some((distance, way, i));
+            }
+        }
+    }
+    best.map(|(_, way, segment)| (way, segment))
+}
+
+/// End points of segment `segment` of `way`.
+fn segment_ends(dataset: &DataSet, way: u32, segment: usize) -> ([f64; 2], [f64; 2]) {
+    let nodes = &dataset.ways[way as usize].nodes;
+    (dataset.nodes[nodes[segment] as usize].pos, dataset.nodes[nodes[segment + 1] as usize].pos)
+}
+
+/// JOSM's extrude mode: drag a segment perpendicular to itself; on release it is extruded into a rectangle
+/// (Ctrl: the segment is moved instead).
+fn extrude_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
+    let Some(layer_index) = app.active else { return };
+    if response.drag_started_by(PointerButton::Primary) {
+        let press = ui.input(|input| input.pointer.press_origin()).unwrap_or_default();
+        if let Some((way, segment)) = segment_under(&app.layers[layer_index].dataset, &app.view, press) {
+            app.map.drag = Drag::Extrude { way, segment, start: app.view.latlon_to_mercator(press), offset: [0.0, 0.0] };
+        }
+    }
+    let pointer = response.interact_pointer_pos().map(|at| app.view.latlon_to_mercator(at));
+    if let (Drag::Extrude { way, segment, start, offset }, Some(pointer)) = (&mut app.map.drag, pointer) {
+        let dataset = &app.layers[layer_index].dataset;
+        let (a, b) = segment_ends(dataset, *way, *segment);
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if length > 0.0 {
+            // the pointer's move, kept along the segment's normal
+            let normal = [-(b[1] - a[1]) / length, (b[0] - a[0]) / length];
+            let push = (pointer[0] - start[0]) * normal[0] + (pointer[1] - start[1]) * normal[1];
+            *offset = [normal[0] * push, normal[1] * push];
+            app.map.measure = Some(tr!("dist. {length} m", length = i18n::format_decimal(push.abs() / osm::mercator_scale_factor(a), 1)));
+        }
+    }
+    if response.drag_stopped_by(PointerButton::Primary) {
+        if let Drag::Extrude { way, segment, offset, .. } = std::mem::take(&mut app.map.drag) {
+            app.map.measure = None;
+            // under a pixel: a click, not an extrusion
+            if offset[0].hypot(offset[1]) >= app.view.mercator_metres_per_point() {
+                let translate = ui.input(|input| input.modifiers.command);
+                let name = if translate { tr!("Move segment") } else { tr!("Extrude") };
+                app.layers[layer_index].selection = vec![Primitive::Way(way)];
+                app.op(name, |edit, _| osm::tools::extrude(edit, way, segment, offset, translate));
+            }
+        }
+    }
+}
+
+/// The segment under the pointer, or the extrusion being dragged.
+fn extrude_preview(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
+    let Some(layer) = app.layer() else { return };
+    let stroke = Stroke::new(2.0_f32, SEL);
+    match app.map.drag {
+        Drag::Extrude { way, segment, offset, .. } => {
+            let (a, b) = segment_ends(&layer.dataset, way, segment);
+            let pushed = |p: [f64; 2]| app.view.to_screen([p[0] + offset[0], p[1] + offset[1]]);
+            painter.add(Shape::line(vec![app.view.to_screen(a), pushed(a), pushed(b), app.view.to_screen(b)], stroke));
+        }
+        Drag::None => {
+            if let Some((way, segment)) = hover_pos.and_then(|at| segment_under(&layer.dataset, &app.view, at)) {
+                let (a, b) = segment_ends(&layer.dataset, way, segment);
+                painter.line_segment([app.view.to_screen(a), app.view.to_screen(b)], stroke);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn zoom_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
     if response.clicked_by(PointerButton::Primary) {
         app.view.zoom_at(2, response.interact_pointer_pos().unwrap());
@@ -708,6 +791,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         Mode::Draw => draw_mode(app, &response),
         Mode::Zoom => zoom_mode(app, ui, &response),
         Mode::Building => app.building_mode(&response),
+        Mode::Extrude => extrude_mode(app, ui, &response),
     }
     app.map.hover = None;
     app.map.hover_text = None;
@@ -739,6 +823,9 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     if app.mode == Mode::Building {
         app.building_preview(&painter, hover_pos);
     }
+    if app.mode == Mode::Extrude {
+        extrude_preview(app, &painter, hover_pos);
+    }
     scale_bar(&painter, &app.view);
     let credits: Vec<String> = [
         (!app.layers.is_empty()).then(|| tr!("Data © OpenStreetMap contributors").to_string()),
@@ -768,6 +855,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     let cursor = match (app.mode, &app.map.drag) {
         (_, Drag::Move { .. }) => egui::CursorIcon::Grabbing,
         (Mode::Draw | Mode::Building, _) => egui::CursorIcon::Crosshair,
+        (Mode::Extrude, Drag::Extrude { .. }) => egui::CursorIcon::Grabbing,
         (Mode::Zoom, _) => egui::CursorIcon::ZoomIn,
         _ if app.map.hover.is_some() => egui::CursorIcon::PointingHand,
         _ => egui::CursorIcon::Default,

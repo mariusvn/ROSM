@@ -11,6 +11,16 @@ pub enum ToolDialog {
     /// Add node, move node or lat/lon tool: coordinates typed or pasted.
     Coords { action: Action, text: String },
     Terrace { parts: String, first: String, step: String, street: String },
+    /// Ctrl+F. `mode`: what becomes of the current selection (JOSM's four choices).
+    Search { query: String, mode: SearchMode },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum SearchMode {
+    Replace,
+    Add,
+    Remove,
+    Within,
 }
 
 /// "43.6119 3.8772", "43.6119, 3.8772", one pair per line or all on one: lat, lon pairs, dot decimals.
@@ -80,10 +90,34 @@ impl App {
                     None => self.error(tr!("Move Node: select a single node")),
                 }
             }
+            Search => self.tool_dialog = Some(ToolDialog::Search { query: self.last_search.clone(), mode: SearchMode::Replace }),
             Terrace => self.tool_dialog = Some(ToolDialog::Terrace { parts: String::new(), first: String::new(), step: "2".into(), street: String::new() }),
             _ => return false,
         }
         true
+    }
+
+    /// Runs a search on the active layer and changes the selection as `mode` says.
+    fn search(&mut self, query_text: &str, mode: SearchMode) {
+        self.last_search = query_text.to_string();
+        let Ok(query) = osm::search::Query::parse(query_text) else { return };
+        let Some(layer) = self.layer_mut() else { return self.error(tr!("No active layer")) };
+        let found = query.find(&layer.dataset);
+        let found_count = found.len();
+        let selection = &mut layer.selection;
+        // sets: selections can hold a million objects
+        let found_set: ahash::AHashSet<Primitive> = found.iter().copied().collect();
+        match mode {
+            SearchMode::Replace => *selection = found,
+            SearchMode::Add => {
+                let already_selected: ahash::AHashSet<Primitive> = selection.iter().copied().collect();
+                selection.extend(found.into_iter().filter(|prim| !already_selected.contains(prim)));
+            }
+            SearchMode::Remove => selection.retain(|prim| !found_set.contains(prim)),
+            SearchMode::Within => selection.retain(|prim| found_set.contains(prim)),
+        }
+        let selected_count = selection.len();
+        self.info(tr!("Search: {found} found, {selected} selected", found = found_count, selected = selected_count));
     }
 
     /// Like `op`, then selects what the action created (the newest relation, else way, else node).
@@ -203,6 +237,7 @@ impl App {
         let title = match dialog_state {
             ToolDialog::Coords { action, .. } => action.label().trim_end_matches('…').to_string(),
             ToolDialog::Terrace { .. } => tr!("Terrace a Building").to_string(),
+            ToolDialog::Search { .. } => tr!("Search").to_string(),
         };
         let (_, close_clicked) = dialog::modal(ctx, "tool_dialog", 400.0, DialogHeader::new(&title), |ui| {
             let error = dialog::body(ui, |ui| {
@@ -256,8 +291,29 @@ impl App {
                             error = Some(tr!("Between 2 and 100 houses").to_string());
                         }
                     }
+                    ToolDialog::Search { query, mode } => {
+                        let field = ui.add(egui::TextEdit::singleline(query).font(egui::TextStyle::Monospace).hint_text("highway=residential name:\"rue\"").desired_width(f32::INFINITY));
+                        field.request_focus();
+                        match osm::search::Query::parse(query) {
+                            Err(parse_error) if !query.trim().is_empty() => {
+                                dialog::mark_invalid(ui, &field);
+                                error = Some(parse_error);
+                            }
+                            Err(_) => error = Some(String::new()),
+                            Ok(_) => {}
+                        }
+                        dialog::hint(ui, tr!("key=value, key=*, key:text, type:way, id:123, new, modified, untagged, closed, words; -term (not), OR"));
+                        egui::Grid::new("search_mode").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                            for (i, (choice, label)) in [(SearchMode::Replace, tr!("replace selection")), (SearchMode::Add, tr!("add to selection")), (SearchMode::Remove, tr!("remove from selection")), (SearchMode::Within, tr!("find in selection"))].into_iter().enumerate() {
+                                ui.radio_value(mode, choice, label);
+                                if i % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    }
                 }
-                if let Some(error) = &error {
+                if let Some(error) = error.as_ref().filter(|error| !error.is_empty()) {
                     ui.add_space(4.0);
                     dialog::error_line(ui, error);
                 }
@@ -309,6 +365,7 @@ impl App {
                     }
                 }
             }
+            ToolDialog::Search { query, mode } => self.search(&query, mode),
             ToolDialog::Terrace { parts, first, step, street } => {
                 let house_count = parts.trim().parse().unwrap_or(2);
                 let numbering = first.trim().parse::<i64>().ok().map(|first_number| (first_number, step.trim().parse::<i64>().unwrap_or(1)));

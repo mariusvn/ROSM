@@ -38,6 +38,7 @@ pub enum Mode {
     Draw,
     Zoom,
     Building,
+    Extrude,
 }
 
 impl Mode {
@@ -47,6 +48,7 @@ impl Mode {
             Mode::Draw => tr!("Click to place a node; click the last node, Enter or Esc to finish; click the first node to close"),
             Mode::Zoom => tr!("Drag a rectangle to zoom; click to zoom in, right-click to zoom out"),
             Mode::Building => tr!("Click a corner, click the other end of the front, then click for the depth; Esc to cancel"),
+            Mode::Extrude => tr!("Drag a way segment to extrude it into a rectangle; Ctrl+drag to move the segment"),
         }
     }
 }
@@ -127,6 +129,9 @@ fn action_icon(action: Action) -> Option<egui::ImageSource<'static>> {
         ModeSelect => icon!("select"),
         ModeDraw => icon!("draw-way"),
         DrawBuildings => icon!("draw-building"),
+        ModeExtrude => icon!("extrude"),
+        Search => icon!("search"),
+        Preferences => icon!("preferences"),
         Delete => icon!("delete"),
         Validate => icon!("validate"),
         _ => return None,
@@ -221,6 +226,13 @@ pub struct App {
     pub imagery: crate::imagery::Imagery,
     pub download_dialog_state: Option<crate::download::DownloadDialog>,
     pub tool_dialog: Option<crate::tools_ui::ToolDialog>,
+    pub relation_editor: Option<crate::relations::RelationEditor>,
+    /// Last Ctrl+F query, offered again.
+    pub last_search: String,
+    pub preferences_open: bool,
+    pub remote: crate::remote::Remote,
+    /// Preference, saved with the settings.
+    pub remote_control_enabled: bool,
     pub validation: Option<crate::validation::Results>,
     /// Current and previous non-empty selections (layer uid, objects), for "paste tags from previous selection".
     pub sel_now: Option<(String, Vec<Primitive>)>,
@@ -228,7 +240,7 @@ pub struct App {
     imagery_offset_dialog_open: bool,
     custom_source_form: Option<CustomSourceForm>,
     /// Language saved in the settings, applied at the next start.
-    language_at_next_start: i18n::Language,
+    pub(crate) language_at_next_start: i18n::Language,
     pub net: crate::net::Net,
     /// Last frame: (CPU time of our update in ms, tiles rebuilt).
     pub perf: (f32, usize),
@@ -332,6 +344,11 @@ impl App {
             imagery: Default::default(),
             download_dialog_state: None,
             tool_dialog: None,
+            relation_editor: None,
+            last_search: String::new(),
+            preferences_open: false,
+            remote: crate::remote::Remote::new(),
+            remote_control_enabled: false,
             validation: None,
             sel_now: None,
             sel_prev: None,
@@ -359,6 +376,9 @@ impl App {
                 app.panels.restore(storage);
                 app.splash_at_start = storage.get_string("splash").as_deref() != Some("off");
                 app.recent_files = crate::splash::recent_files_from_string(&storage.get_string("recent_files").unwrap_or_default());
+                if storage.get_string("remote_control").as_deref() == Some("on") && app.script.is_none() {
+                    app.set_remote_control(&cc.egui_ctx, true);
+                }
                 app.imagery.restore(storage);
                 if storage.get_string("theme").as_deref() == Some("carto") {
                     crate::style::set_theme(crate::style::Theme::Carto);
@@ -745,6 +765,7 @@ impl App {
             ModeSelect => self.set_mode(Mode::Select),
             ModeDraw => self.set_mode(Mode::Draw),
             ModeZoom => self.set_mode(Mode::Zoom),
+            ModeExtrude => self.set_mode(Mode::Extrude),
             ZoomIn => self.view.zoom_at(1, self.view.rect.center()),
             ZoomOut => self.view.zoom_at(-1, self.view.rect.center()),
             ZoomData => self.zoom_data(),
@@ -775,6 +796,7 @@ impl App {
             Download => self.open_download(),
             DownloadNew => self.download(ctx, false),
             Upload => self.open_upload(ctx),
+            Preferences => self.preferences_open = true,
             other => {
                 self.run_tool(other);
             }
@@ -841,7 +863,11 @@ impl App {
                     self.menu_item(ui, action);
                 }
                 ui.separator();
-                self.menu_item(ui, Palette);
+                for action in [Search, Palette] {
+                    self.menu_item(ui, action);
+                }
+                ui.separator();
+                self.menu_item(ui, Preferences);
             }).response);
             menu_titles.push(ui.menu_button(tr!("View"), |ui| {
                 for action in [ZoomIn, ZoomOut, ZoomData, ZoomSelection] {
@@ -870,7 +896,7 @@ impl App {
                 self.menu_item(ui, Perf);
             }).response);
             menu_titles.push(ui.menu_button(tr!("Mode"), |ui| {
-                for action in [ModeSelect, ModeDraw, ModeZoom] {
+                for action in [ModeSelect, ModeDraw, ModeZoom, ModeExtrude] {
                     self.menu_item(ui, action);
                 }
             }).response);
@@ -1194,6 +1220,7 @@ impl App {
             self.tool_button(ui, icon!("draw-way"), ModeDraw, self.mode == Mode::Draw);
             self.tool_button(ui, icon!("zoom-in"), ModeZoom, self.mode == Mode::Zoom);
             self.tool_button(ui, icon!("draw-building"), DrawBuildings, self.mode == Mode::Building);
+            self.tool_button(ui, icon!("extrude"), ModeExtrude, self.mode == Mode::Extrude);
             self.tool_button(ui, icon!("delete"), Delete, false);
             crate::icons::button(ui, 28.0, icon!("measure"), tr!("Measure (coming soon)"), false, false);
             self.tool_button(ui, icon!("split-way"), Split, false);
@@ -1629,6 +1656,7 @@ impl eframe::App for App {
         }
         self.receive();
         self.net_receive();
+        self.remote_receive(&ctx);
         self.imagery.receive(&ctx);
         self.automation();
         if ctx.input(|input| input.viewport().close_requested()) && !self.close_confirmed {
@@ -1644,6 +1672,7 @@ impl eframe::App for App {
         let modal_open = self.net.modal_open()
             || self.download_dialog_state.is_some()
             || self.tool_dialog.is_some()
+            || self.preferences_open
             || self.quit_dialog_open
             || self.close_layer_dialog.is_some()
             || (!self.autosaves_to_recover.is_empty() && self.splash.is_none());
@@ -1714,6 +1743,8 @@ impl eframe::App for App {
         self.imagery_dialogs(&ctx);
         self.download_dialog(&ctx);
         self.tool_dialogs(&ctx);
+        self.relation_editor_ui(&ctx);
+        self.preferences_ui(&ctx);
         self.track_selection();
         self.imagery.end_frame();
         self.screenshot(&ctx);
@@ -1733,6 +1764,7 @@ impl eframe::App for App {
         storage.set_string("theme", if crate::style::theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());
         storage.set_string("language", self.language_at_next_start.code().into());
         storage.set_string("splash", if self.splash_at_start { "on" } else { "off" }.into());
+        storage.set_string("remote_control", if self.remote_control_enabled { "on" } else { "off" }.into());
         storage.set_string("recent_files", crate::splash::recent_files_to_string(&self.recent_files));
     }
 }
