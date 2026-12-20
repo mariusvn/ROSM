@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/imagery.rs": {
-    "mtime": 1797791680.1424596,
-    "seen": 1797791904.584024,
-    "ast_hash": "4bc2657a0c2fa29f1f5602735b7bd191",
+    "mtime": 1797792466.2298377,
+    "seen": 1797793116.0749717,
+    "ast_hash": "b9d8e43abf6c456f1330e3d78dfbc8e0",
     "semantic_hash": ""
   },
   "crates/app/src/josm_style.rs": {
@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/map.rs": {
-    "mtime": 1797791885.7796974,
-    "seen": 1797791904.5840313,
-    "ast_hash": "ae6579ecf63d92c8e8bf181cf41e7320",
+    "mtime": 1797792731.809761,
+    "seen": 1797793116.074977,
+    "ast_hash": "49529f2bb9de5636befb9bc0f81c80fe",
     "semantic_hash": ""
   },
   "crates/app/src/net.rs": {
@@ -114,9 +114,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/panels.rs": {
-    "mtime": 1797791885.781695,
-    "seen": 1797791904.5840337,
-    "ast_hash": "5889f33f418041aaa448759c9e343435",
+    "mtime": 1797792801.990304,
+    "seen": 1797793116.0749788,
+    "ast_hash": "90511a147e975acd30cacf3da0b9c12e",
     "semantic_hash": ""
   },
   "crates/app/src/preview.rs": {
@@ -354,9 +354,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_panels.rs": {
-    "mtime": 1797791680.1655395,
-    "seen": 1797791904.5840666,
-    "ast_hash": "5f69d7f4566984da9848715254d82b19",
+    "mtime": 1797792779.0659525,
+    "seen": 1797793116.075001,
+    "ast_hash": "e17428dc48cc084f7a18e06905b5fa17",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_styles.rs": {
