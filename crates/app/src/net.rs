@@ -205,7 +205,12 @@ impl App {
                     let object_count = data.nodes.len() + data.ways.len() + data.relations.len();
                     match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)) {
                         Some(layer) => {
+                            let was_saved = !layer.unsaved();
                             let merge = layer.dataset.merge(&data, None);
+                            // like JOSM: server data is not an edit, a saved layer stays saved
+                            if was_saved {
+                                layer.saved = layer.dataset.version;
+                            }
                             let kept_text = if merge.kept_mine > 0 { tr!(", {count} locally modified objects kept", count = merge.kept_mine) } else { String::new() };
                             self.info(tr!("Downloaded: {added} new, {updated} updated{kept}", added = merge.added, updated = merge.updated, kept = kept_text));
                         }
