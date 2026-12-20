@@ -26,12 +26,12 @@ pub struct Source {
 }
 
 pub fn builtin() -> Vec<Source> {
-    let s = |id: &str, name: &str, url: &str, max_zoom, attribution: &str, conns| Source { id: id.into(), name: name.into(), url: url.into(), max_zoom, attribution: attribution.into(), conns, custom: false };
+    let builtin_source = |id: &str, name: &str, url: &str, max_zoom, attribution: &str, conns| Source { id: id.into(), name: name.into(), url: url.into(), max_zoom, attribution: attribution.into(), conns, custom: false };
     vec![
         // tile.openstreetmap.org usage policy: identified client, at most 2 connections
-        s("osm", "OpenStreetMap (standard)", "https://tile.openstreetmap.org/{z}/{x}/{y}.png", 19, "© contributeurs OpenStreetMap", 2),
-        s("esri", "Esri World Imagery", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", 19, "Esri, Maxar, Earthstar Geographics", 4),
-        s(
+        builtin_source("osm", "OpenStreetMap (standard)", "https://tile.openstreetmap.org/{z}/{x}/{y}.png", 19, i18n::tr!("© OpenStreetMap contributors"), 2),
+        builtin_source("esri", "Esri World Imagery", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", 19, "Esri, Maxar, Earthstar Geographics", 4),
+        builtin_source(
             "fr.ign.bdortho",
             "IGN BD ORTHO (France)",
             "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/jpeg&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
@@ -43,37 +43,39 @@ pub fn builtin() -> Vec<Source> {
 }
 
 /// Tile address: (source id, z, x, y).
-type TKey = (Arc<str>, u8, u32, u32);
+type TileKey = (Arc<str>, u8, u32, u32);
 
-const WORLD: f64 = 2.0 * std::f64::consts::PI * osm::R;
-const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
-const RETRY: f64 = 30.0;
-const KEEP: usize = 600;
+/// Width of the Mercator world square, metres.
+const WORLD_WIDTH: f64 = 2.0 * std::f64::consts::PI * osm::R;
+const CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Seconds before a failed tile is requested again.
+const RETRY_DELAY: f64 = 30.0;
+const MAX_LOADED_TILES: usize = 600;
 
-fn url_for(src: &Source, z: u8, x: u32, y: u32) -> String {
-    let mut u = src.url.replace("{z}", &z.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string()).replace("{-y}", &((1u32 << z) - 1 - y).to_string());
-    if let Some(i) = u.find("{switch:") {
-        if let Some(j) = u[i..].find('}') {
-            let opts: Vec<String> = u[i + 8..i + j].split(',').map(str::to_string).collect();
-            let pick = opts[((x + y) as usize) % opts.len().max(1)].clone();
-            u.replace_range(i..i + j + 1, &pick);
+fn tile_url(source: &Source, z: u8, x: u32, y: u32) -> String {
+    let mut url = source.url.replace("{z}", &z.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string()).replace("{-y}", &((1u32 << z) - 1 - y).to_string());
+    if let Some(switch_start) = url.find("{switch:") {
+        if let Some(switch_length) = url[switch_start..].find('}') {
+            let subdomains: Vec<String> = url[switch_start + 8..switch_start + switch_length].split(',').map(str::to_string).collect();
+            let subdomain = subdomains[((x + y) as usize) % subdomains.len().max(1)].clone();
+            url.replace_range(switch_start..switch_start + switch_length + 1, &subdomain);
         }
     }
-    u
+    url
 }
 
 /// Mercator box of a tile: [minx, miny, maxx, maxy].
 fn tile_box(z: u8, x: u32, y: u32) -> [f64; 4] {
-    let w = WORLD / (1u64 << z) as f64;
-    let (x0, y1) = (x as f64 * w - WORLD / 2.0, WORLD / 2.0 - y as f64 * w);
-    [x0, y1 - w, x0 + w, y1]
+    let tile_width = WORLD_WIDTH / (1u64 << z) as f64;
+    let (min_x, max_y) = (x as f64 * tile_width - WORLD_WIDTH / 2.0, WORLD_WIDTH / 2.0 - y as f64 * tile_width);
+    [min_x, max_y - tile_width, min_x + tile_width, max_y]
 }
 
 struct Job {
-    key: TKey,
+    key: TileKey,
     url: String,
-    path: PathBuf,
-    conns: usize,
+    cache_path: PathBuf,
+    max_connections: usize,
 }
 
 enum Fetched {
@@ -83,15 +85,19 @@ enum Fetched {
     Error(String),
 }
 
+/// State shared with the download workers.
 #[derive(Default)]
 struct Shared {
-    queue: Mutex<(Vec<Job>, AHashSet<TKey>)>,
-    cv: Condvar,
-    network: AtomicUsize,
+    /// (jobs waiting, popped last first; keys being downloaded).
+    queue: Mutex<(Vec<Job>, AHashSet<TileKey>)>,
+    jobs_available: Condvar,
+    active_downloads: AtomicUsize,
 }
 
-enum Slot {
+enum TileSlot {
+    /// Texture and the frame it was last drawn in.
     Ready(TextureHandle, u64),
+    /// Time of the failure (seconds, egui clock); infinite when the server has no tile there.
     Missing(f64),
 }
 
@@ -103,102 +109,102 @@ pub struct Imagery {
     pub opacity: f32,
     /// Offset per source id, metres (east, north).
     pub offsets: AHashMap<String, [f64; 2]>,
-    slots: AHashMap<TKey, Slot>,
+    tiles: AHashMap<TileKey, TileSlot>,
     shared: Arc<Shared>,
-    tx: Sender<(TKey, Fetched)>,
-    rx: Receiver<(TKey, Fetched)>,
-    workers: usize,
-    /// Tiles drawn this frame and still missing, nearest the centre first.
-    wanted: Vec<(f32, Job)>,
-    frame: u64,
+    fetched_sender: Sender<(TileKey, Fetched)>,
+    fetched_receiver: Receiver<(TileKey, Fetched)>,
+    worker_count: usize,
+    /// Tiles drawn this frame and still missing, with their distance to the view centre in points.
+    wanted_tiles: Vec<(f32, Job)>,
+    frame_number: u64,
     pub last_error: Option<String>,
-    cache: Option<PathBuf>,
+    cache_directory: Option<PathBuf>,
 }
 
 impl Default for Imagery {
     fn default() -> Self {
-        let (tx, rx) = channel();
+        let (fetched_sender, fetched_receiver) = channel();
         Imagery {
             sources: builtin(),
             active: None,
             visible: true,
             opacity: 1.0,
             offsets: AHashMap::new(),
-            slots: AHashMap::new(),
+            tiles: AHashMap::new(),
             shared: Arc::default(),
-            tx,
-            rx,
-            workers: 0,
-            wanted: Vec::new(),
-            frame: 0,
+            fetched_sender,
+            fetched_receiver,
+            worker_count: 0,
+            wanted_tiles: Vec::new(),
+            frame_number: 0,
             last_error: None,
-            cache: dirs::cache_dir().map(|d| d.join("rosm").join("tiles")),
+            cache_directory: dirs::cache_dir().map(|directory| directory.join("rosm").join("tiles")),
         }
     }
 }
 
-fn fetch(agent: &ureq::Agent, job: &Job, shared: &Shared) -> Fetched {
-    let fresh = std::fs::metadata(&job.path).ok().and_then(|m| m.modified().ok()).is_some_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() < MAX_AGE);
-    let cached = || std::fs::read(&job.path).ok();
-    if let Some(b) = fresh.then(cached).flatten() {
-        match decode(&b) {
-            img @ Fetched::Image(_) => return img,
+fn fetch_tile(agent: &ureq::Agent, job: &Job, shared: &Shared) -> Fetched {
+    let cache_is_fresh = std::fs::metadata(&job.cache_path).ok().and_then(|metadata| metadata.modified().ok()).is_some_and(|modified| SystemTime::now().duration_since(modified).unwrap_or_default() < CACHE_MAX_AGE);
+    let read_cached = || std::fs::read(&job.cache_path).ok();
+    if let Some(bytes) = cache_is_fresh.then(read_cached).flatten() {
+        match decode_tile(&bytes) {
+            image @ Fetched::Image(_) => return image,
             // a broken file would be read first for 30 days: drop it and download again
-            _ => drop(std::fs::remove_file(&job.path)),
+            _ => drop(std::fs::remove_file(&job.cache_path)),
         }
     }
     // the provider's connection limit, shared by all workers
-    while shared.network.fetch_add(1, Ordering::SeqCst) >= job.conns {
-        shared.network.fetch_sub(1, Ordering::SeqCst);
+    while shared.active_downloads.fetch_add(1, Ordering::SeqCst) >= job.max_connections {
+        shared.active_downloads.fetch_sub(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(15));
     }
-    let r = agent.get(&job.url).call();
-    shared.network.fetch_sub(1, Ordering::SeqCst);
-    match r {
-        Ok(mut resp) if resp.status() == 200 => match resp.body_mut().with_config().limit(8 << 20).read_to_vec() {
-            Ok(b) => keep(&job.path, &b),
-            Err(e) => cached().map_or(Fetched::Error(e.to_string()), |b| decode(&b)),
+    let response = agent.get(&job.url).call();
+    shared.active_downloads.fetch_sub(1, Ordering::SeqCst);
+    match response {
+        Ok(mut response) if response.status() == 200 => match response.body_mut().with_config().limit(8 << 20).read_to_vec() {
+            Ok(bytes) => decode_and_cache(&job.cache_path, &bytes),
+            Err(e) => read_cached().map_or(Fetched::Error(e.to_string()), |bytes| decode_tile(&bytes)),
         },
-        Ok(resp) if matches!(resp.status().as_u16(), 204 | 404) => Fetched::None,
-        Ok(resp) => cached().map_or(Fetched::Error(format!("HTTP {}", resp.status())), |b| decode(&b)),
+        Ok(response) if matches!(response.status().as_u16(), 204 | 404) => Fetched::None,
+        Ok(response) => read_cached().map_or(Fetched::Error(format!("HTTP {}", response.status())), |bytes| decode_tile(&bytes)),
         // offline: a stale tile is better than none
-        Err(e) => cached().map_or(Fetched::Error(e.to_string()), |b| decode(&b)),
+        Err(e) => read_cached().map_or(Fetched::Error(e.to_string()), |bytes| decode_tile(&bytes)),
     }
 }
 
 /// Decodes a downloaded tile and caches it only if it is an image (not an error page sent as 200).
-fn keep(path: &std::path::Path, b: &[u8]) -> Fetched {
-    let img = decode(b);
-    if let (Fetched::Image(_), Some(dir)) = (&img, path.parent()) {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(path, b);
+fn decode_and_cache(cache_path: &std::path::Path, bytes: &[u8]) -> Fetched {
+    let decoded = decode_tile(bytes);
+    if let (Fetched::Image(_), Some(directory)) = (&decoded, cache_path.parent()) {
+        let _ = std::fs::create_dir_all(directory);
+        let _ = std::fs::write(cache_path, bytes);
     }
-    img
+    decoded
 }
 
-fn decode(b: &[u8]) -> Fetched {
-    match image::load_from_memory(b) {
-        Ok(img) => {
-            let img = img.to_rgba8();
-            Fetched::Image(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+fn decode_tile(bytes: &[u8]) -> Fetched {
+    match image::load_from_memory(bytes) {
+        Ok(image) => {
+            let rgba_image = image.to_rgba8();
+            Fetched::Image(ColorImage::from_rgba_unmultiplied([rgba_image.width() as usize, rgba_image.height() as usize], rgba_image.as_raw()))
         }
-        Err(e) => Fetched::Error(format!("image illisible : {e}")),
+        Err(e) => Fetched::Error(i18n::tr!("unreadable image: {error}", error = e)),
     }
 }
 
 impl Imagery {
     pub fn active_source(&self) -> Option<&Source> {
-        self.active.and_then(|i| self.sources.get(i)).filter(|_| self.visible)
+        self.active.and_then(|index| self.sources.get(index)).filter(|_| self.visible)
     }
 
-    pub fn offset(&self, id: &str) -> [f64; 2] {
-        self.offsets.get(id).copied().unwrap_or([0.0, 0.0])
+    pub fn offset(&self, source_id: &str) -> [f64; 2] {
+        self.offsets.get(source_id).copied().unwrap_or([0.0, 0.0])
     }
 
     fn spawn_workers(&mut self, ctx: &egui::Context) {
-        while self.workers < 6 {
-            self.workers += 1;
-            let (shared, tx, ctx) = (self.shared.clone(), self.tx.clone(), ctx.clone());
+        while self.worker_count < 6 {
+            self.worker_count += 1;
+            let (shared, fetched_sender, ctx) = (self.shared.clone(), self.fetched_sender.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let agent: ureq::Agent = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(20)))
@@ -208,18 +214,18 @@ impl Imagery {
                     .into();
                 loop {
                     let job = {
-                        let mut q = shared.queue.lock().unwrap();
+                        let mut queue = shared.queue.lock().unwrap();
                         loop {
-                            if let Some(j) = q.0.pop() {
-                                q.1.insert(j.key.clone());
-                                break j;
+                            if let Some(job) = queue.0.pop() {
+                                queue.1.insert(job.key.clone());
+                                break job;
                             }
-                            q = shared.cv.wait(q).unwrap();
+                            queue = shared.jobs_available.wait(queue).unwrap();
                         }
                     };
-                    let r = fetch(&agent, &job, &shared);
+                    let fetched = fetch_tile(&agent, &job, &shared);
                     shared.queue.lock().unwrap().1.remove(&job.key);
-                    if tx.send((job.key, r)).is_err() {
+                    if fetched_sender.send((job.key, fetched)).is_err() {
                         return;
                     }
                     ctx.request_repaint();
@@ -230,132 +236,134 @@ impl Imagery {
 
     /// Turns finished downloads into textures. Call once per frame, before drawing.
     pub fn receive(&mut self, ctx: &egui::Context) {
-        self.frame += 1;
-        let now = ctx.input(|i| i.time);
-        while let Ok((key, r)) = self.rx.try_recv() {
-            match r {
-                Fetched::Image(img) => {
-                    let tex = ctx.load_texture(format!("tile {}/{}/{}/{}", key.0, key.1, key.2, key.3), img, TextureOptions::LINEAR);
-                    self.slots.insert(key, Slot::Ready(tex, self.frame));
+        self.frame_number += 1;
+        let now = ctx.input(|input| input.time);
+        while let Ok((key, fetched)) = self.fetched_receiver.try_recv() {
+            match fetched {
+                Fetched::Image(image) => {
+                    let texture = ctx.load_texture(format!("tile {}/{}/{}/{}", key.0, key.1, key.2, key.3), image, TextureOptions::LINEAR);
+                    self.tiles.insert(key, TileSlot::Ready(texture, self.frame_number));
                     self.last_error = None;
                 }
                 Fetched::None => {
-                    self.slots.insert(key, Slot::Missing(f64::INFINITY));
+                    self.tiles.insert(key, TileSlot::Missing(f64::INFINITY));
                 }
                 Fetched::Error(e) => {
                     self.last_error = Some(e);
-                    self.slots.insert(key, Slot::Missing(now));
+                    self.tiles.insert(key, TileSlot::Missing(now));
                 }
             }
         }
-        if self.slots.len() > KEEP {
+        if self.tiles.len() > MAX_LOADED_TILES {
             // drop the textures used least recently
-            let mut ready: Vec<(u64, TKey)> = self.slots.iter().filter_map(|(k, s)| if let Slot::Ready(_, f) = s { Some((*f, k.clone())) } else { None }).collect();
-            ready.sort_by_key(|r| r.0);
-            for (f, k) in ready.into_iter().take(self.slots.len() - KEEP / 2) {
-                if f + 2 < self.frame {
-                    self.slots.remove(&k);
+            let mut ready: Vec<(u64, TileKey)> = self.tiles.iter().filter_map(|(key, slot)| if let TileSlot::Ready(_, last_used) = slot { Some((*last_used, key.clone())) } else { None }).collect();
+            ready.sort_by_key(|entry| entry.0);
+            for (last_used, key) in ready.into_iter().take(self.tiles.len() - MAX_LOADED_TILES / 2) {
+                if last_used + 2 < self.frame_number {
+                    self.tiles.remove(&key);
                 }
             }
         }
     }
 
-    /// Draws `src` (index into `sources`) under the data of `view`, with an opacity and the source's offset.
-    pub fn draw(&mut self, ctx: &egui::Context, painter: &Painter, view: &View, src: usize, opacity: f32) {
-        let Some(s) = self.sources.get(src).cloned() else { return };
-        let id: Arc<str> = s.id.as_str().into();
-        let off = self.offset(&s.id);
-        let k = osm::merc_scale(view.center);
-        let off = [off[0] * k, off[1] * k];
+    /// Draws `source_index` (index into `sources`) under the data of `view`, with an opacity and the source's offset.
+    pub fn draw(&mut self, ctx: &egui::Context, painter: &Painter, view: &View, source_index: usize, opacity: f32) {
+        let Some(source) = self.sources.get(source_index).cloned() else { return };
+        let source_id: Arc<str> = source.id.as_str().into();
+        let offset_metres = self.offset(&source.id);
+        let mercator_scale = osm::merc_scale(view.center);
+        let offset = [offset_metres[0] * mercator_scale, offset_metres[1] * mercator_scale];
         // tile level: pixels of the tile match physical pixels (rounded so a 125 % display does not double the tiles)
         let level = view.step as f32 / crate::view::STEPS_PER_LEVEL as f32 + view.ppp.log2();
-        let z = ((level - 0.35).ceil().max(0.0) as u8).min(s.max_zoom);
-        let vis = view.visible();
-        let (vis, n) = ([vis[0] - off[0], vis[1] - off[1], vis[2] - off[0], vis[3] - off[1]], 1u32 << z);
-        let w = WORLD / n as f64;
-        let col = |m: f64| (((m + WORLD / 2.0) / w).floor().max(0.0) as u32).min(n - 1);
-        let row = |m: f64| (((WORLD / 2.0 - m) / w).floor().max(0.0) as u32).min(n - 1);
-        let (x0, x1, y0, y1) = (col(vis[0]), col(vis[2]), row(vis[3]), row(vis[1]));
-        if (x1 - x0 + 1) as u64 * (y1 - y0 + 1) as u64 > 600 {
+        let z = ((level - 0.35).ceil().max(0.0) as u8).min(source.max_zoom);
+        let visible = view.visible();
+        let (visible, tiles_per_side) = ([visible[0] - offset[0], visible[1] - offset[1], visible[2] - offset[0], visible[3] - offset[1]], 1u32 << z);
+        let tile_width = WORLD_WIDTH / tiles_per_side as f64;
+        let column_at = |mercator_x: f64| (((mercator_x + WORLD_WIDTH / 2.0) / tile_width).floor().max(0.0) as u32).min(tiles_per_side - 1);
+        let row_at = |mercator_y: f64| (((WORLD_WIDTH / 2.0 - mercator_y) / tile_width).floor().max(0.0) as u32).min(tiles_per_side - 1);
+        let (first_x, last_x, first_y, last_y) = (column_at(visible[0]), column_at(visible[2]), row_at(visible[3]), row_at(visible[1]));
+        if (last_x - first_x + 1) as u64 * (last_y - first_y + 1) as u64 > 600 {
             return;
         }
         let tint = Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0) as u8);
-        let now = ctx.input(|i| i.time);
-        let screen = |b: [f64; 4]| Rect::from_two_pos(view.to_screen([b[0] + off[0], b[3] + off[1]]), view.to_screen([b[2] + off[0], b[1] + off[1]]));
+        let now = ctx.input(|input| input.time);
+        let screen_rect = |tile_box: [f64; 4]| Rect::from_two_pos(view.to_screen([tile_box[0] + offset[0], tile_box[3] + offset[1]]), view.to_screen([tile_box[2] + offset[0], tile_box[1] + offset[1]]));
         let center = view.rect.center();
-        let frame = self.frame;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let rect = screen(tile_box(z, x, y));
-                let key: TKey = (id.clone(), z, x, y);
-                match self.slots.get_mut(&key) {
-                    Some(Slot::Ready(tex, used)) => {
-                        *used = frame;
-                        painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+        let frame_number = self.frame_number;
+        for y in first_y..=last_y {
+            for x in first_x..=last_x {
+                let rect = screen_rect(tile_box(z, x, y));
+                let key: TileKey = (source_id.clone(), z, x, y);
+                match self.tiles.get_mut(&key) {
+                    Some(TileSlot::Ready(texture, last_used)) => {
+                        *last_used = frame_number;
+                        painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
                         continue;
                     }
-                    Some(Slot::Missing(t)) if now - *t < RETRY => {}
+                    Some(TileSlot::Missing(failed_at)) if now - *failed_at < RETRY_DELAY => {}
                     _ => {
-                        let path = self.cache.as_ref().map(|c| c.join(&s.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default();
-                        let d = (rect.center() - center).length();
-                        self.wanted.push((d, Job { key: key.clone(), url: url_for(&s, z, x, y), path, conns: s.conns }));
+                        let cache_path = self.cache_directory.as_ref().map(|directory| directory.join(&source.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default();
+                        let distance_to_center = (rect.center() - center).length();
+                        self.wanted_tiles.push((distance_to_center, Job { key: key.clone(), url: tile_url(&source, z, x, y), cache_path, max_connections: source.conns }));
                     }
                 }
                 // nearest loaded ancestor, scaled up
-                for up in 1..=6u8.min(z) {
-                    let pk: TKey = (id.clone(), z - up, x >> up, y >> up);
-                    if let Some(Slot::Ready(tex, used)) = self.slots.get_mut(&pk) {
-                        *used = frame;
-                        let f = 1.0 / (1u32 << up) as f32;
-                        let (u, v) = ((x & ((1 << up) - 1)) as f32 * f, (y & ((1 << up) - 1)) as f32 * f);
-                        painter.image(tex.id(), rect, Rect::from_min_max(Pos2::new(u, v), Pos2::new(u + f, v + f)), tint);
+                for levels_up in 1..=6u8.min(z) {
+                    let ancestor_key: TileKey = (source_id.clone(), z - levels_up, x >> levels_up, y >> levels_up);
+                    if let Some(TileSlot::Ready(texture, last_used)) = self.tiles.get_mut(&ancestor_key) {
+                        *last_used = frame_number;
+                        let uv_size = 1.0 / (1u32 << levels_up) as f32;
+                        let sub_tile_mask = (1 << levels_up) - 1;
+                        let (u, v) = ((x & sub_tile_mask) as f32 * uv_size, (y & sub_tile_mask) as f32 * uv_size);
+                        painter.image(texture.id(), rect, Rect::from_min_max(Pos2::new(u, v), Pos2::new(u + uv_size, v + uv_size)), tint);
                         break;
                     }
                 }
             }
         }
-        if !self.wanted.is_empty() {
+        if !self.wanted_tiles.is_empty() {
             self.spawn_workers(ctx);
         }
     }
 
     /// Hands this frame's missing tiles to the workers (nearest the centre first); older requests are dropped.
     pub fn end_frame(&mut self) {
-        let mut wanted = std::mem::take(&mut self.wanted);
-        wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut q = self.shared.queue.lock().unwrap();
-        let busy = std::mem::take(&mut q.1);
-        q.0 = wanted.into_iter().map(|w| w.1).filter(|j| !busy.contains(&j.key)).collect();
-        q.1 = busy;
-        drop(q);
-        self.shared.cv.notify_all();
+        let mut wanted_tiles = std::mem::take(&mut self.wanted_tiles);
+        // farthest first: workers pop from the end
+        wanted_tiles.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut queue = self.shared.queue.lock().unwrap();
+        let downloading = std::mem::take(&mut queue.1);
+        queue.0 = wanted_tiles.into_iter().map(|(_, job)| job).filter(|job| !downloading.contains(&job.key)).collect();
+        queue.1 = downloading;
+        drop(queue);
+        self.shared.jobs_available.notify_all();
     }
 
-    pub fn store(&self, st: &mut dyn eframe::Storage) {
-        let active = self.active.and_then(|i| self.sources.get(i)).map(|s| s.id.clone()).unwrap_or_default();
-        st.set_string("imagery", format!("{active}\t{}\t{}", self.opacity, self.visible as u8));
-        let offs: Vec<String> = self.offsets.iter().filter(|(_, o)| **o != [0.0, 0.0]).map(|(id, o)| format!("{id}\t{}\t{}", o[0], o[1])).collect();
-        st.set_string("imagery_offsets", offs.join("\n"));
-        let custom: Vec<String> = self.sources.iter().filter(|s| s.custom).map(|s| format!("{}\t{}\t{}", s.name, s.url, s.max_zoom)).collect();
-        st.set_string("imagery_custom", custom.join("\n"));
+    pub fn store(&self, storage: &mut dyn eframe::Storage) {
+        let active_id = self.active.and_then(|index| self.sources.get(index)).map(|source| source.id.clone()).unwrap_or_default();
+        storage.set_string("imagery", format!("{active_id}\t{}\t{}", self.opacity, self.visible as u8));
+        let offset_lines: Vec<String> = self.offsets.iter().filter(|(_, offset)| **offset != [0.0, 0.0]).map(|(id, offset)| format!("{id}\t{}\t{}", offset[0], offset[1])).collect();
+        storage.set_string("imagery_offsets", offset_lines.join("\n"));
+        let custom_lines: Vec<String> = self.sources.iter().filter(|source| source.custom).map(|source| format!("{}\t{}\t{}", source.name, source.url, source.max_zoom)).collect();
+        storage.set_string("imagery_custom", custom_lines.join("\n"));
     }
 
-    pub fn restore(&mut self, st: &dyn eframe::Storage) {
-        for l in st.get_string("imagery_custom").unwrap_or_default().lines() {
-            if let [name, url, z] = l.split('\t').collect::<Vec<_>>()[..] {
-                self.add_custom(name, url, z.parse().unwrap_or(19));
+    pub fn restore(&mut self, storage: &dyn eframe::Storage) {
+        for line in storage.get_string("imagery_custom").unwrap_or_default().lines() {
+            if let [name, url, max_zoom] = line.split('\t').collect::<Vec<_>>()[..] {
+                self.add_custom(name, url, max_zoom.parse().unwrap_or(19));
             }
         }
-        for l in st.get_string("imagery_offsets").unwrap_or_default().lines() {
-            if let [id, e, n] = l.split('\t').collect::<Vec<_>>()[..] {
-                self.offsets.insert(id.to_string(), [e.parse().unwrap_or(0.0), n.parse().unwrap_or(0.0)]);
+        for line in storage.get_string("imagery_offsets").unwrap_or_default().lines() {
+            if let [id, east, north] = line.split('\t').collect::<Vec<_>>()[..] {
+                self.offsets.insert(id.to_string(), [east.parse().unwrap_or(0.0), north.parse().unwrap_or(0.0)]);
             }
         }
-        if let Some(s) = st.get_string("imagery") {
-            if let [id, op, vis] = s.split('\t').collect::<Vec<_>>()[..] {
-                self.active = self.sources.iter().position(|x| x.id == id);
-                self.opacity = op.parse().unwrap_or(1.0);
-                self.visible = vis != "0";
+        if let Some(saved) = storage.get_string("imagery") {
+            if let [id, opacity, visible] = saved.split('\t').collect::<Vec<_>>()[..] {
+                self.active = self.sources.iter().position(|source| source.id == id);
+                self.opacity = opacity.parse().unwrap_or(1.0);
+                self.visible = visible != "0";
             }
         }
     }
@@ -363,7 +371,7 @@ impl Imagery {
     /// Adds a user source; returns its index.
     pub fn add_custom(&mut self, name: &str, url: &str, max_zoom: u8) -> usize {
         let id = format!("custom.{}", name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase());
-        self.sources.retain(|s| s.id != id);
+        self.sources.retain(|source| source.id != id);
         self.sources.push(Source { id, name: name.into(), url: url.into(), max_zoom, attribution: name.into(), conns: 2, custom: true });
         self.sources.len() - 1
     }
@@ -377,26 +385,26 @@ mod tests {
     fn only_images_are_cached() {
         let dir = std::env::temp_dir().join(format!("rosm-tile-test-{}", std::process::id()));
         let bad = dir.join("bad.png");
-        assert!(matches!(keep(&bad, b"<html>quota exceeded</html>"), Fetched::Error(_)));
+        assert!(matches!(decode_and_cache(&bad, b"<html>quota exceeded</html>"), Fetched::Error(_)));
         assert!(!bad.exists());
         let mut png = Vec::new();
         image::RgbaImage::new(2, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         let good = dir.join("good.png");
-        assert!(matches!(keep(&good, &png), Fetched::Image(_)));
+        assert!(matches!(decode_and_cache(&good, &png), Fetched::Image(_)));
         assert!(good.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn urls_and_boxes() {
-        let s = Source { id: "t".into(), name: "t".into(), url: "https://{switch:a,b}.t/{z}/{x}/{-y}".into(), max_zoom: 19, attribution: String::new(), conns: 2, custom: false };
-        assert_eq!(url_for(&s, 2, 1, 0), "https://b.t/2/1/3");
+        let source = Source { id: "t".into(), name: "t".into(), url: "https://{switch:a,b}.t/{z}/{x}/{-y}".into(), max_zoom: 19, attribution: String::new(), conns: 2, custom: false };
+        assert_eq!(tile_url(&source, 2, 1, 0), "https://b.t/2/1/3");
         // tile 0/0/0 is the whole Mercator square
-        let b = tile_box(0, 0, 0);
-        assert!((b[0] + WORLD / 2.0).abs() < 1e-6 && (b[3] - WORLD / 2.0).abs() < 1e-6);
+        let world_tile = tile_box(0, 0, 0);
+        assert!((world_tile[0] + WORLD_WIDTH / 2.0).abs() < 1e-6 && (world_tile[3] - WORLD_WIDTH / 2.0).abs() < 1e-6);
         // Montpellier at z17
-        let m = osm::to_merc(43.6119, 3.8772);
-        let w = WORLD / (1u64 << 17) as f64;
-        assert_eq!((((m[0] + WORLD / 2.0) / w) as u32, ((WORLD / 2.0 - m[1]) / w) as u32), (66947, 47856));
+        let montpellier = osm::to_merc(43.6119, 3.8772);
+        let tile_width = WORLD_WIDTH / (1u64 << 17) as f64;
+        assert_eq!((((montpellier[0] + WORLD_WIDTH / 2.0) / tile_width) as u32, ((WORLD_WIDTH / 2.0 - montpellier[1]) / tile_width) as u32), (66947, 47856));
     }
 }

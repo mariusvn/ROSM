@@ -3,16 +3,19 @@
 use egui::{Pos2, Rect};
 
 /// Mercator metres per point at zoom step 0 (one 256-pt tile covers the world).
-const BASE: f64 = 2.0 * std::f64::consts::PI * osm::R / 256.0;
+const METRES_PER_POINT_AT_STEP_0: f64 = 2.0 * std::f64::consts::PI * osm::R / 256.0;
 /// Two steps per tile level: each step is ×√2, even steps are tile levels (sharp imagery).
 pub const STEPS_PER_LEVEL: i32 = 2;
 pub const MAX_STEP: i32 = 24 * STEPS_PER_LEVEL;
 
 #[derive(Clone)]
 pub struct View {
+    /// Mercator metres.
     pub center: [f64; 2],
     pub step: i32,
+    /// Screen area of the map, in points.
     pub rect: Rect,
+    /// Pixels per point.
     pub ppp: f32,
 }
 
@@ -25,19 +28,22 @@ impl Default for View {
 impl View {
     /// Mercator metres per point.
     pub fn mpp(&self) -> f64 {
-        BASE * 2f64.powf(-(self.step as f64) / STEPS_PER_LEVEL as f64)
+        METRES_PER_POINT_AT_STEP_0 * 2f64.powf(-(self.step as f64) / STEPS_PER_LEVEL as f64)
     }
 
-    pub fn to_screen(&self, p: [f64; 2]) -> Pos2 {
-        let m = self.mpp();
-        let c = self.rect.center();
-        Pos2::new(c.x + ((p[0] - self.center[0]) / m) as f32, c.y - ((p[1] - self.center[1]) / m) as f32)
+    pub fn to_screen(&self, mercator: [f64; 2]) -> Pos2 {
+        let metres_per_point = self.mpp();
+        let screen_center = self.rect.center();
+        Pos2::new(
+            screen_center.x + ((mercator[0] - self.center[0]) / metres_per_point) as f32,
+            screen_center.y - ((mercator[1] - self.center[1]) / metres_per_point) as f32,
+        )
     }
 
-    pub fn to_merc(&self, s: Pos2) -> [f64; 2] {
-        let m = self.mpp();
-        let c = self.rect.center();
-        [self.center[0] + (s.x - c.x) as f64 * m, self.center[1] - (s.y - c.y) as f64 * m]
+    pub fn to_merc(&self, screen: Pos2) -> [f64; 2] {
+        let metres_per_point = self.mpp();
+        let screen_center = self.rect.center();
+        [self.center[0] + (screen.x - screen_center.x) as f64 * metres_per_point, self.center[1] - (screen.y - screen_center.y) as f64 * metres_per_point]
     }
 
     /// Zooms by `steps`, keeping the point under `anchor` fixed.
@@ -49,25 +55,27 @@ impl View {
         self.center[1] += before[1] - after[1];
     }
 
-    pub fn pan_points(&mut self, d: egui::Vec2) {
-        let m = self.mpp();
-        self.center[0] -= d.x as f64 * m;
-        self.center[1] += d.y as f64 * m;
+    /// Moves the map with a screen drag of `delta` points.
+    pub fn pan_points(&mut self, delta: egui::Vec2) {
+        let metres_per_point = self.mpp();
+        self.center[0] -= delta.x as f64 * metres_per_point;
+        self.center[1] += delta.y as f64 * metres_per_point;
     }
 
-    /// Largest zoom step that shows the whole box.
-    pub fn fit(&mut self, b: [f64; 4]) {
-        self.center = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
-        let (w, h) = ((b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0));
-        let need = (w / self.rect.width() as f64).max(h / self.rect.height() as f64) * 1.1;
-        self.step = ((BASE / need).log2() * STEPS_PER_LEVEL as f64).floor().clamp(0.0, 40.0) as i32;
+    /// Largest zoom step that shows the whole Mercator box [minx, miny, maxx, maxy].
+    pub fn fit(&mut self, bbox: [f64; 4]) {
+        self.center = [(bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0];
+        let (width, height) = ((bbox[2] - bbox[0]).max(1.0), (bbox[3] - bbox[1]).max(1.0));
+        // 10 % margin around the box
+        let needed_metres_per_point = (width / self.rect.width() as f64).max(height / self.rect.height() as f64) * 1.1;
+        self.step = ((METRES_PER_POINT_AT_STEP_0 / needed_metres_per_point).log2() * STEPS_PER_LEVEL as f64).floor().clamp(0.0, 40.0) as i32;
     }
 
     /// Visible Mercator box [minx, miny, maxx, maxy].
     pub fn visible(&self) -> [f64; 4] {
-        let a = self.to_merc(self.rect.left_bottom());
-        let b = self.to_merc(self.rect.right_top());
-        [a[0], a[1], b[0], b[1]]
+        let min_corner = self.to_merc(self.rect.left_bottom());
+        let max_corner = self.to_merc(self.rect.right_top());
+        [min_corner[0], min_corner[1], max_corner[0], max_corner[1]]
     }
 
     /// Real-world metres per point at the view centre.
@@ -82,12 +90,12 @@ mod tests {
 
     #[test]
     fn zoom_keeps_anchor() {
-        let mut v = View::default();
-        v.step = 30;
-        let a = Pos2::new(123.0, 77.0);
-        let m = v.to_merc(a);
-        v.zoom_at(3, a);
-        let s = v.to_screen(m);
-        assert!((s - a).length() < 1e-3);
+        let mut view = View::default();
+        view.step = 30;
+        let anchor = Pos2::new(123.0, 77.0);
+        let anchor_mercator = view.to_merc(anchor);
+        view.zoom_at(3, anchor);
+        let anchor_after = view.to_screen(anchor_mercator);
+        assert!((anchor_after - anchor).length() < 1e-3);
     }
 }

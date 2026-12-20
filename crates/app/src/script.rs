@@ -1,6 +1,6 @@
 //! `--script`: synthetic input for checks without touching the real mouse or keyboard.
 //! Commands separated by ';': `click x y [mods]`, `drag x1 y1 x2 y2 [mods]`, `move x y`, `key K [mods]`,
-//! `text …`, `wheel n`, `wait n`, `dump`. Coordinates are window points; mods like `ctrl+shift`.
+//! `text …`, `wheel n`, `wait n` (frames), `sleep s` (seconds), `dump`. Coordinates are window points; mods like `ctrl+shift`.
 
 use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput};
 use std::collections::VecDeque;
@@ -17,66 +17,67 @@ pub struct Script {
     steps: VecDeque<Step>,
 }
 
-fn mods(s: Option<&str>) -> Modifiers {
-    let mut m = Modifiers::NONE;
-    for p in s.unwrap_or("").split('+') {
-        match p {
-            "ctrl" | "cmd" => m = m | Modifiers::COMMAND,
-            "shift" => m = m | Modifiers::SHIFT,
-            "alt" => m = m | Modifiers::ALT,
+/// "ctrl+shift" -> modifiers; unknown names are ignored.
+fn parse_modifiers(text: Option<&str>) -> Modifiers {
+    let mut modifiers = Modifiers::NONE;
+    for name in text.unwrap_or("").split('+') {
+        match name {
+            "ctrl" | "cmd" => modifiers = modifiers | Modifiers::COMMAND,
+            "shift" => modifiers = modifiers | Modifiers::SHIFT,
+            "alt" => modifiers = modifiers | Modifiers::ALT,
             _ => {}
         }
     }
-    m
+    modifiers
 }
 
 impl Script {
-    pub fn parse(src: &str) -> Result<Script, String> {
+    pub fn parse(source: &str) -> Result<Script, String> {
         let mut steps = VecDeque::new();
-        for cmd in src.split(';').map(str::trim).filter(|c| !c.is_empty()) {
-            let w: Vec<&str> = cmd.split_whitespace().collect();
-            let num = |i: usize| -> Result<f32, String> { w.get(i).and_then(|x| x.parse().ok()).ok_or(format!("nombre attendu : {cmd}")) };
-            let pos = |i: usize| -> Result<Pos2, String> { Ok(Pos2::new(num(i)?, num(i + 1)?)) };
-            let button = |p: Pos2, pressed: bool, m: Modifiers| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: m };
-            match w[0] {
-                "move" => steps.push_back(Step::Events(vec![Event::PointerMoved(pos(1)?)], Modifiers::NONE)),
+        for command in source.split(';').map(str::trim).filter(|command| !command.is_empty()) {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            let number_at = |i: usize| -> Result<f32, String> { words.get(i).and_then(|word| word.parse().ok()).ok_or(format!("number expected: {command}")) };
+            let position_at = |i: usize| -> Result<Pos2, String> { Ok(Pos2::new(number_at(i)?, number_at(i + 1)?)) };
+            let primary_button = |pos: Pos2, pressed: bool, modifiers: Modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            match words[0] {
+                "move" => steps.push_back(Step::Events(vec![Event::PointerMoved(position_at(1)?)], Modifiers::NONE)),
                 "click" => {
-                    let (p, m) = (pos(1)?, mods(w.get(3).copied()));
-                    steps.push_back(Step::Events(vec![Event::PointerMoved(p)], m));
-                    steps.push_back(Step::Events(vec![button(p, true, m)], m));
-                    steps.push_back(Step::Events(vec![button(p, false, m)], m));
+                    let (pos, modifiers) = (position_at(1)?, parse_modifiers(words.get(3).copied()));
+                    steps.push_back(Step::Events(vec![Event::PointerMoved(pos)], modifiers));
+                    steps.push_back(Step::Events(vec![primary_button(pos, true, modifiers)], modifiers));
+                    steps.push_back(Step::Events(vec![primary_button(pos, false, modifiers)], modifiers));
                     steps.push_back(Step::Events(vec![], Modifiers::NONE));
                 }
                 "drag" => {
-                    let (a, b, m) = (pos(1)?, pos(3)?, mods(w.get(5).copied()));
-                    steps.push_back(Step::Events(vec![Event::PointerMoved(a)], m));
-                    steps.push_back(Step::Events(vec![button(a, true, m)], m));
+                    let (start, end, modifiers) = (position_at(1)?, position_at(3)?, parse_modifiers(words.get(5).copied()));
+                    steps.push_back(Step::Events(vec![Event::PointerMoved(start)], modifiers));
+                    steps.push_back(Step::Events(vec![primary_button(start, true, modifiers)], modifiers));
                     for k in 1..=8 {
-                        steps.push_back(Step::Events(vec![Event::PointerMoved(a.lerp(b, k as f32 / 8.0))], m));
+                        steps.push_back(Step::Events(vec![Event::PointerMoved(start.lerp(end, k as f32 / 8.0))], modifiers));
                     }
-                    steps.push_back(Step::Events(vec![button(b, false, m)], m));
+                    steps.push_back(Step::Events(vec![primary_button(end, false, modifiers)], modifiers));
                     steps.push_back(Step::Events(vec![], Modifiers::NONE));
                 }
                 "key" => {
-                    let key = Key::from_name(w.get(1).ok_or("touche attendue")?).ok_or(format!("touche inconnue : {cmd}"))?;
-                    let m = mods(w.get(2).copied());
-                    let ev = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: m };
-                    steps.push_back(Step::Events(vec![ev(true)], m));
-                    steps.push_back(Step::Events(vec![ev(false)], Modifiers::NONE));
+                    let key = Key::from_name(words.get(1).ok_or("key expected")?).ok_or(format!("unknown key: {command}"))?;
+                    let modifiers = parse_modifiers(words.get(2).copied());
+                    let key_event = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+                    steps.push_back(Step::Events(vec![key_event(true)], modifiers));
+                    steps.push_back(Step::Events(vec![key_event(false)], Modifiers::NONE));
                 }
-                "text" => steps.push_back(Step::Events(vec![Event::Text(cmd.get(5..).unwrap_or("").to_string())], Modifiers::NONE)),
+                "text" => steps.push_back(Step::Events(vec![Event::Text(command.get(5..).unwrap_or("").to_string())], Modifiers::NONE)),
                 "wheel" => steps.push_back(Step::Events(
-                    vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: egui::vec2(0.0, num(1)?), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move }],
+                    vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: egui::vec2(0.0, number_at(1)?), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move }],
                     Modifiers::NONE,
                 )),
                 "wait" => {
-                    for _ in 0..num(1)? as usize {
+                    for _ in 0..number_at(1)? as usize {
                         steps.push_back(Step::Events(vec![], Modifiers::NONE));
                     }
                 }
                 "dump" => steps.push_back(Step::Dump),
-                "sleep" => steps.push_back(Step::Sleep(num(1)? as f64)),
-                _ => return Err(format!("commande inconnue : {cmd}")),
+                "sleep" => steps.push_back(Step::Sleep(number_at(1)? as f64)),
+                _ => return Err(format!("unknown command: {command}")),
             }
         }
         Ok(Script { steps })
@@ -89,20 +90,20 @@ impl Script {
     /// Feeds the next step into this frame's input. Returns true when the step asks for a state dump.
     pub fn feed(&mut self, raw: &mut RawInput) -> bool {
         match self.steps.pop_front() {
-            Some(Step::Events(ev, m)) => {
-                raw.modifiers = m;
-                raw.events.extend(ev);
+            Some(Step::Events(events, modifiers)) => {
+                raw.modifiers = modifiers;
+                raw.events.extend(events);
                 false
             }
             Some(Step::Dump) => true,
-            Some(Step::Sleep(s)) => {
-                self.steps.push_front(Step::Until(std::time::Instant::now() + std::time::Duration::from_secs_f64(s)));
+            Some(Step::Sleep(seconds)) => {
+                self.steps.push_front(Step::Until(std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds)));
                 false
             }
-            Some(Step::Until(t)) => {
-                if std::time::Instant::now() < t {
+            Some(Step::Until(deadline)) => {
+                if std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(15));
-                    self.steps.push_front(Step::Until(t));
+                    self.steps.push_front(Step::Until(deadline));
                 }
                 false
             }

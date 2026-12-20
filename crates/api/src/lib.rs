@@ -35,19 +35,19 @@ impl Server {
 
     /// The development server: same software, throwaway data.
     pub fn dev(client_id: &str) -> Server {
-        let u = "https://master.apis.dev.openstreetmap.org".to_string();
-        Server { name: "serveur de test OSM".into(), web: u.clone(), api: u, client_id: client_id.into() }
+        let dev_url = "https://master.apis.dev.openstreetmap.org".to_string();
+        Server { name: i18n::tr!("OSM test server").into(), web: dev_url.clone(), api: dev_url, client_id: client_id.into() }
     }
 
     /// A server on this machine (tests), e.g. http://127.0.0.1:9077
     pub fn local(base: &str) -> Server {
-        Server { name: format!("serveur local {base}"), web: base.into(), api: base.into(), client_id: "local".into() }
+        Server { name: i18n::tr!("local server {base}", base = base), web: base.into(), api: base.into(), client_id: "local".into() }
     }
 
     /// Only loopback hosts: automated runs may upload there and nowhere else.
     pub fn is_local(&self) -> bool {
-        let host = |u: &str| u.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("").to_string();
-        [&self.web, &self.api].iter().all(|u| matches!(host(u).as_str(), "127.0.0.1" | "localhost" | "[::1]"))
+        let host_of = |url: &str| url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("").to_string();
+        [&self.web, &self.api].iter().all(|url| matches!(host_of(url).as_str(), "127.0.0.1" | "localhost" | "[::1]"))
     }
 
     fn url(&self, path: &str) -> String {
@@ -64,26 +64,27 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn body(mut r: ureq::http::Response<ureq::Body>) -> Result<(u16, String)> {
-    let status = r.status().as_u16();
-    let text = r.body_mut().with_config().limit(2_000_000_000).read_to_string().context("lecture de la réponse")?;
+fn status_and_body(mut response: ureq::http::Response<ureq::Body>) -> Result<(u16, String)> {
+    let status = response.status().as_u16();
+    let text = response.body_mut().with_config().limit(2_000_000_000).read_to_string().context(i18n::tr!("reading the response"))?;
     Ok((status, text))
 }
 
-fn check(what: &str, (status, text): (u16, String)) -> Result<String> {
+/// The body of a 2xx response, otherwise an error naming the failed `operation`.
+fn success_body(operation: &str, (status, text): (u16, String)) -> Result<String> {
     if (200..300).contains(&status) {
         Ok(text)
     } else {
-        bail!("{what} : le serveur a répondu {status} — {}", text.trim())
+        bail!(i18n::tr!("{operation}: the server answered {status} — {body}", operation = operation, status = status, body = text.trim()))
     }
 }
 
 // ---------------- OAuth 2.0 ----------------
 
-fn random_b64(bytes: usize) -> Result<String> {
-    let mut b = vec![0u8; bytes];
-    getrandom::fill(&mut b).map_err(|e| anyhow!("aléa indisponible : {e}"))?;
-    Ok(B64.encode(b))
+fn random_base64(byte_count: usize) -> Result<String> {
+    let mut random_bytes = vec![0u8; byte_count];
+    getrandom::fill(&mut random_bytes).map_err(|e| anyhow!("random source unavailable: {e}"))?;
+    Ok(B64.encode(random_bytes))
 }
 
 /// PKCE S256 challenge of a verifier (RFC 7636).
@@ -91,21 +92,21 @@ pub fn pkce_challenge(verifier: &str) -> String {
     B64.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-fn query_param(q: &str, key: &str) -> Option<String> {
-    form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == key).map(|(_, v)| v.into_owned())
+fn query_param(query: &str, key: &str) -> Option<String> {
+    form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == key).map(|(_, value)| value.into_owned())
 }
 
-const PAGE: &str = "<!doctype html><meta charset=utf-8><title>rosm</title><body style='font:16px system-ui;padding:40px'>";
+const CALLBACK_PAGE_HEADER: &str = "<!doctype html><meta charset=utf-8><title>rosm</title><body style='font:16px system-ui;padding:40px'>";
 
 /// Browser login: opens the authorization page with `open`, waits for the redirect on 127.0.0.1:8113,
 /// trades the code for a token. Gives up after 5 minutes or when `cancel` is set.
 pub fn login(server: &Server, open: impl FnOnce(&str), cancel: &AtomicBool) -> Result<String> {
-    let verifier = random_b64(48)?;
-    let state = random_b64(16)?;
+    let verifier = random_base64(48)?;
+    let state = random_base64(16)?;
     let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT))
-        .with_context(|| format!("le port {REDIRECT_PORT} est déjà utilisé : fermez l'autre programme qui l'occupe puis réessayez"))?;
+        .with_context(|| i18n::tr!("port {port} is already in use: close the other program using it and try again", port = REDIRECT_PORT))?;
     listener.set_nonblocking(true)?;
-    let auth = format!(
+    let authorize_url = format!(
         "{}/oauth2/authorize?{}",
         server.web.trim_end_matches('/'),
         form_urlencoded::Serializer::new(String::new())
@@ -118,17 +119,17 @@ pub fn login(server: &Server, open: impl FnOnce(&str), cancel: &AtomicBool) -> R
             .append_pair("state", &state)
             .finish()
     );
-    open(&auth);
+    open(&authorize_url);
     let deadline = Instant::now() + Duration::from_secs(300);
     let code = loop {
         if cancel.load(Ordering::Relaxed) {
-            bail!("connexion annulée");
+            bail!(i18n::tr!("login cancelled"));
         }
         if Instant::now() > deadline {
-            bail!("pas de réponse du navigateur après 5 minutes");
+            bail!(i18n::tr!("no answer from the browser after 5 minutes"));
         }
         let mut stream = match listener.accept() {
-            Ok((s, _)) => s,
+            Ok((connection, _)) => connection,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
@@ -139,32 +140,32 @@ pub fn login(server: &Server, open: impl FnOnce(&str), cancel: &AtomicBool) -> R
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut line = String::new();
         BufReader::new(&stream).read_line(&mut line)?;
-        let target = line.split_whitespace().nth(1).unwrap_or("");
-        let Some(q) = target.strip_prefix("/oauth/callback?") else {
+        let request_target = line.split_whitespace().nth(1).unwrap_or("");
+        let Some(query) = request_target.strip_prefix("/oauth/callback?") else {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             continue;
         };
-        let reply = |stream: &mut std::net::TcpStream, msg: &str| {
-            let html = format!("{PAGE}{msg}");
+        let reply = |stream: &mut std::net::TcpStream, message_html: &str| {
+            let html = format!("{CALLBACK_PAGE_HEADER}{message_html}");
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len());
         };
-        if query_param(q, "state").as_deref() != Some(state.as_str()) {
-            reply(&mut stream, "<p>Réponse inattendue (état invalide). Relancez la connexion depuis rosm.</p>");
-            bail!("réponse d'autorisation invalide (state)");
+        if query_param(query, "state").as_deref() != Some(state.as_str()) {
+            reply(&mut stream, i18n::tr!("<p>Unexpected answer (invalid state). Log in again from rosm.</p>"));
+            bail!(i18n::tr!("invalid authorization answer (state)"));
         }
-        if let Some(err) = query_param(q, "error") {
-            reply(&mut stream, "<p>Connexion refusée. Vous pouvez fermer cet onglet.</p>");
-            bail!("autorisation refusée : {err}");
+        if let Some(error) = query_param(query, "error") {
+            reply(&mut stream, i18n::tr!("<p>Login refused. You can close this tab.</p>"));
+            bail!(i18n::tr!("authorization refused: {error}", error = error));
         }
-        match query_param(q, "code") {
-            Some(c) => {
-                reply(&mut stream, "<p><b>rosm est connecté.</b> Vous pouvez fermer cet onglet.</p>");
-                break c;
+        match query_param(query, "code") {
+            Some(authorization_code) => {
+                reply(&mut stream, i18n::tr!("<p><b>rosm is logged in.</b> You can close this tab.</p>"));
+                break authorization_code;
             }
-            None => bail!("réponse d'autorisation sans code"),
+            None => bail!(i18n::tr!("authorization answer without a code")),
         }
     };
-    let resp = agent()
+    let token_response = agent()
         .post(format!("{}/oauth2/token", server.web.trim_end_matches('/')))
         .send_form([
             ("grant_type", "authorization_code"),
@@ -173,8 +174,8 @@ pub fn login(server: &Server, open: impl FnOnce(&str), cancel: &AtomicBool) -> R
             ("client_id", server.client_id.as_str()),
             ("code_verifier", verifier.as_str()),
         ])?;
-    let json: serde_json::Value = serde_json::from_str(&check("obtention du jeton", body(resp)?)?)?;
-    json["access_token"].as_str().map(str::to_string).ok_or_else(|| anyhow!("réponse sans access_token"))
+    let json: serde_json::Value = serde_json::from_str(&success_body(i18n::tr!("getting the token"), status_and_body(token_response)?)?)?;
+    json["access_token"].as_str().map(str::to_string).ok_or_else(|| anyhow!(i18n::tr!("answer without access_token")))
 }
 
 /// Token kept in the system keychain (Credential Manager / Keychain), one per server.
@@ -190,20 +191,20 @@ pub mod token {
     }
 
     pub fn save(server: &Server, token: &str) -> Result<()> {
-        entry(server)?.set_password(token).context("enregistrement du jeton dans le trousseau")
+        entry(server)?.set_password(token).context(i18n::tr!("saving the token in the system keychain"))
     }
 
     pub fn forget(server: &Server) {
-        if let Ok(e) = entry(server) {
-            let _ = e.delete_credential();
+        if let Ok(keychain_entry) = entry(server) {
+            let _ = keychain_entry.delete_credential();
         }
     }
 }
 
 pub fn user_name(server: &Server, token: &str) -> Result<String> {
-    let r = agent().get(server.url("user/details.json")).header("Authorization", format!("Bearer {token}")).call()?;
-    let json: serde_json::Value = serde_json::from_str(&check("profil utilisateur", body(r)?)?)?;
-    json["user"]["display_name"].as_str().map(str::to_string).ok_or_else(|| anyhow!("profil sans nom"))
+    let response = agent().get(server.url("user/details.json")).header("Authorization", format!("Bearer {token}")).call()?;
+    let json: serde_json::Value = serde_json::from_str(&success_body(i18n::tr!("user profile"), status_and_body(response)?)?)?;
+    json["user"]["display_name"].as_str().map(str::to_string).ok_or_else(|| anyhow!(i18n::tr!("profile without a name")))
 }
 
 // ---------------- download ----------------
@@ -212,16 +213,16 @@ pub fn user_name(server: &Server, token: &str) -> Result<String> {
 pub const MAX_AREA: f64 = 0.25;
 
 /// Data of a box [min_lon, min_lat, max_lon, max_lat].
-pub fn download(server: &Server, token: Option<&str>, b: [f64; 4]) -> Result<DataSet> {
-    if (b[2] - b[0]) * (b[3] - b[1]) > MAX_AREA {
-        bail!("zone trop grande pour l'API (max {MAX_AREA} degré²) : zoomez davantage");
+pub fn download(server: &Server, token: Option<&str>, bbox: [f64; 4]) -> Result<DataSet> {
+    if (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > MAX_AREA {
+        bail!(i18n::tr!("area too large for the API (max {max_area} square degrees): zoom in", max_area = i18n::format_decimal(MAX_AREA, 2)));
     }
-    let url = server.url(&format!("map?bbox={:.7},{:.7},{:.7},{:.7}", b[0], b[1], b[2], b[3]));
-    let mut req = agent().get(url);
-    if let Some(t) = token {
-        req = req.header("Authorization", format!("Bearer {t}"));
+    let url = server.url(&format!("map?bbox={:.7},{:.7},{:.7},{:.7}", bbox[0], bbox[1], bbox[2], bbox[3]));
+    let mut request = agent().get(url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
     }
-    let text = check("téléchargement", body(req.call()?)?)?;
+    let text = success_body(i18n::tr!("download"), status_and_body(request.call()?)?)?;
     osm::read_osm(&text)
 }
 
@@ -232,11 +233,11 @@ pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64) -> Resul
         Kind::Way => format!("way/{id}/full"),
         Kind::Rel => format!("relation/{id}"),
     };
-    let mut req = agent().get(server.url(&path));
-    if let Some(t) = token {
-        req = req.header("Authorization", format!("Bearer {t}"));
+    let mut request = agent().get(server.url(&path));
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
     }
-    osm::read_osm(&check("lecture de l'objet", body(req.call()?)?)?)
+    osm::read_osm(&success_body(i18n::tr!("reading the object"), status_and_body(request.call()?)?)?)
 }
 
 // ---------------- upload ----------------
@@ -250,8 +251,9 @@ pub struct Conflict {
 }
 
 impl std::fmt::Display for Conflict {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "conflit sur {} {} : {}", self.kind.name(), self.id, self.message)
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let text = i18n::tr!("conflict on {kind} {id}: {message}", kind = self.kind.name(), id = self.id, message = self.message);
+        formatter.write_str(&text)
     }
 }
 
@@ -266,8 +268,9 @@ pub struct Unknown {
 }
 
 impl std::fmt::Display for Unknown {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "résultat inconnu pour le groupe de modifications {} ({})", self.changeset, self.detail)
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let text = i18n::tr!("unknown result for changeset {changeset} ({detail})", changeset = self.changeset, detail = self.detail);
+        formatter.write_str(&text)
     }
 }
 
@@ -276,48 +279,48 @@ impl std::error::Error for Unknown {}
 /// "Version mismatch: Provided 2, server had: 3 of Node 1234"
 fn parse_conflict(text: &str) -> Option<Conflict> {
     let tail = text.rsplit(" of ").next()?;
-    let mut w = tail.split_whitespace();
-    let kind = match w.next()?.to_lowercase().as_str() {
+    let mut words = tail.split_whitespace();
+    let kind = match words.next()?.to_lowercase().as_str() {
         "node" => Kind::Node,
         "way" => Kind::Way,
         "relation" => Kind::Rel,
         _ => return None,
     };
-    let id = w.next()?.trim_end_matches(['.', ',']).parse().ok()?;
+    let id = words.next()?.trim_end_matches(['.', ',']).parse().ok()?;
     Some(Conflict { kind, id, message: text.trim().to_string() })
 }
 
 fn parse_diff(text: &str) -> Result<Vec<DiffEntry>> {
-    let mut r = quick_xml::Reader::from_str(text);
-    let mut out = Vec::new();
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut entries = Vec::new();
     loop {
-        match r.read_event()? {
-            quick_xml::events::Event::Empty(e) | quick_xml::events::Event::Start(e) => {
-                let kind = match e.name().as_ref() {
+        match reader.read_event()? {
+            quick_xml::events::Event::Empty(element) | quick_xml::events::Event::Start(element) => {
+                let kind = match element.name().as_ref() {
                     "node" => Kind::Node,
                     "way" => Kind::Way,
                     "relation" => Kind::Rel,
                     _ => continue,
                 };
-                let (mut old, mut new, mut ver) = (None, None, None);
-                for a in e.attributes() {
-                    let a = a?;
-                    let v = a.normalized_value(quick_xml::XmlVersion::Implicit1_0)?;
-                    match a.key.as_ref() {
-                        "old_id" => old = v.parse::<i64>().ok(),
-                        "new_id" => new = v.parse::<i64>().ok(),
-                        "new_version" => ver = v.parse::<u32>().ok(),
+                let (mut old_id, mut new_id, mut new_version) = (None, None, None);
+                for attribute in element.attributes() {
+                    let attribute = attribute?;
+                    let value = attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0)?;
+                    match attribute.key.as_ref() {
+                        "old_id" => old_id = value.parse::<i64>().ok(),
+                        "new_id" => new_id = value.parse::<i64>().ok(),
+                        "new_version" => new_version = value.parse::<u32>().ok(),
                         _ => {}
                     }
                 }
-                let old_id = old.ok_or_else(|| anyhow!("diffResult sans old_id"))?;
-                out.push(DiffEntry { kind, old_id, new: new.zip(ver) });
+                let old_id = old_id.ok_or_else(|| anyhow!("diffResult without old_id"))?;
+                entries.push(DiffEntry { kind, old_id, new: new_id.zip(new_version) });
             }
             quick_xml::events::Event::Eof => break,
             _ => {}
         }
     }
-    Ok(out)
+    Ok(entries)
 }
 
 #[derive(Debug)]
@@ -328,34 +331,38 @@ pub struct Uploaded {
 
 /// What to upload, taken from the layer on the UI thread so the network thread needs no access to it.
 pub struct Prepared {
-    template: String,
+    /// osmChange with changeset='0' everywhere, filled in once the changeset is open.
+    osc_template: String,
     pub count: usize,
 }
 
-const CS_PLACEHOLDER: &str = " changeset='0'";
+const CHANGESET_PLACEHOLDER: &str = " changeset='0'";
 
 impl Prepared {
-    pub fn new(ds: &DataSet) -> Result<Prepared> {
-        if !ds.upload_allowed {
-            bail!("ce calque est marqué « ne pas envoyer » (upload=never)");
+    pub fn new(dataset: &DataSet) -> Result<Prepared> {
+        if !dataset.upload_allowed {
+            bail!(i18n::tr!("this layer is marked “do not upload” (upload=never)"));
         }
-        let problems = ds.upload_problems();
+        let problems = dataset.upload_problems();
         if !problems.is_empty() {
-            let more = if problems.len() > 5 { format!(" (et {} autres)", problems.len() - 5) } else { String::new() };
-            bail!("données invalides, rien n'est envoyé : {}{more}", problems[..problems.len().min(5)].join(" ; "));
+            let listed = problems[..problems.len().min(5)].join(" ; ");
+            if problems.len() > 5 {
+                bail!(i18n::tr!("invalid data, nothing is uploaded: {problems} (and {count} more)", problems = listed, count = problems.len() - 5));
+            }
+            bail!(i18n::tr!("invalid data, nothing is uploaded: {problems}", problems = listed));
         }
-        let count = ds.changes().total();
+        let count = dataset.changes().total();
         if count == 0 {
-            bail!("rien à envoyer");
+            bail!(i18n::tr!("nothing to upload"));
         }
         if count > 10_000 {
-            bail!("{count} modifications : l'API en accepte 10 000 par groupe de modifications");
+            bail!(i18n::tr!("{count} changes: the API accepts 10,000 per changeset", count = count));
         }
-        Ok(Prepared { template: ds.write_osc(0), count })
+        Ok(Prepared { osc_template: dataset.write_osc(0), count })
     }
 
     fn osc(&self, changeset: u64) -> String {
-        self.template.replace(CS_PLACEHOLDER, &format!(" changeset='{changeset}'"))
+        self.osc_template.replace(CHANGESET_PLACEHOLDER, &format!(" changeset='{changeset}'"))
     }
 }
 
@@ -363,39 +370,39 @@ impl Prepared {
 /// The upload is atomic on the server: on error nothing was applied. A version conflict comes back as
 /// a [`Conflict`] inside the error (`err.downcast_ref::<Conflict>()`).
 pub fn upload(server: &Server, token: &str, prepared: &Prepared, tags: &[(String, String)]) -> Result<Uploaded> {
-    let a = agent();
-    let auth = format!("Bearer {token}");
-    let mut cs = String::from("<osm><changeset>");
-    for (k, v) in tags.iter().filter(|t| !t.1.trim().is_empty()) {
-        cs.push_str(&format!("<tag k='{}' v='{}'/>", quick_xml::escape::escape(k.as_str()), quick_xml::escape::escape(v.trim())));
+    let http = agent();
+    let authorization = format!("Bearer {token}");
+    let mut changeset_xml = String::from("<osm><changeset>");
+    for (key, value) in tags.iter().filter(|(_, value)| !value.trim().is_empty()) {
+        changeset_xml.push_str(&format!("<tag k='{}' v='{}'/>", quick_xml::escape::escape(key.as_str()), quick_xml::escape::escape(value.trim())));
     }
-    cs.push_str("</changeset></osm>");
-    let r = a.put(server.url("changeset/create")).header("Authorization", &auth).content_type("text/xml; charset=utf-8").send(cs.as_bytes())?;
-    let id: u64 = check("ouverture du groupe de modifications", body(r)?)?.trim().parse().context("numéro de groupe de modifications illisible")?;
+    changeset_xml.push_str("</changeset></osm>");
+    let create_response = http.put(server.url("changeset/create")).header("Authorization", &authorization).content_type("text/xml; charset=utf-8").send(changeset_xml.as_bytes())?;
+    let id: u64 = success_body(i18n::tr!("opening the changeset"), status_and_body(create_response)?)?.trim().parse().context(i18n::tr!("unreadable changeset number"))?;
     let osc = prepared.osc(id);
     let unknown = |detail: String| anyhow::Error::from(Unknown { changeset: id, detail });
-    let r = a.post(server.url(&format!("changeset/{id}/upload"))).header("Authorization", &auth).content_type("text/xml; charset=utf-8").send(osc.as_bytes());
-    let (status, text) = match r.map_err(anyhow::Error::from).and_then(body) {
-        Ok(x) => x,
+    let upload_response = http.post(server.url(&format!("changeset/{id}/upload"))).header("Authorization", &authorization).content_type("text/xml; charset=utf-8").send(osc.as_bytes());
+    let (status, text) = match upload_response.map_err(anyhow::Error::from).and_then(status_and_body) {
+        Ok(status_and_text) => status_and_text,
         // the request may have reached the server before the connection broke
         Err(e) => return Err(unknown(format!("{e:#}"))),
     };
     if matches!(status, 502..=504) {
-        return Err(unknown(format!("le serveur a répondu {status}")));
+        return Err(unknown(i18n::tr!("the server answered {status}", status = status)));
     }
     // close in every case: an open empty changeset would linger for an hour
-    let close = a.put(server.url(&format!("changeset/{id}/close"))).header("Authorization", &auth).send_empty().map_err(anyhow::Error::from).and_then(body);
+    let close_result = http.put(server.url(&format!("changeset/{id}/close"))).header("Authorization", &authorization).send_empty().map_err(anyhow::Error::from).and_then(status_and_body);
     if status == 409 {
-        if let Some(c) = parse_conflict(&text) {
-            return Err(c.into());
+        if let Some(conflict) = parse_conflict(&text) {
+            return Err(conflict.into());
         }
     }
-    let text = check("envoi", (status, text))?;
-    let diff = parse_diff(&text).map_err(|e| unknown(format!("réponse illisible : {e:#}")))?;
-    if let Ok((s, t)) = close {
-        if !(200..300).contains(&s) {
+    let text = success_body(i18n::tr!("upload"), (status, text))?;
+    let diff = parse_diff(&text).map_err(|e| unknown(i18n::tr!("unreadable answer: {error}", error = format!("{e:#}"))))?;
+    if let Ok((close_status, close_text)) = close_result {
+        if !(200..300).contains(&close_status) {
             // the data is uploaded; only the closing failed (the server closes it after an hour)
-            eprintln!("fermeture du groupe {id} : {s} {t}");
+            eprintln!("closing changeset {id}: {close_status} {close_text}");
         }
     }
     Ok(Uploaded { changeset: id, diff })
@@ -412,55 +419,55 @@ mod tests {
 
     #[test]
     fn conflict_and_diff_parsing() {
-        let c = parse_conflict("Version mismatch: Provided 2, server had: 3 of Node 1234").unwrap();
-        assert_eq!((c.kind, c.id), (Kind::Node, 1234));
-        let d = parse_diff("<diffResult><node old_id='-1' new_id='55' new_version='1'/><way old_id='7' new_id='7' new_version='3'/><node old_id='9'/></diffResult>").unwrap();
-        assert_eq!(d.len(), 3);
-        assert_eq!(d[0].new, Some((55, 1)));
-        assert_eq!(d[2].new, None);
+        let conflict = parse_conflict("Version mismatch: Provided 2, server had: 3 of Node 1234").unwrap();
+        assert_eq!((conflict.kind, conflict.id), (Kind::Node, 1234));
+        let diff = parse_diff("<diffResult><node old_id='-1' new_id='55' new_version='1'/><way old_id='7' new_id='7' new_version='3'/><node old_id='9'/></diffResult>").unwrap();
+        assert_eq!(diff.len(), 3);
+        assert_eq!(diff[0].new, Some((55, 1)));
+        assert_eq!(diff[2].new, None);
     }
 
     #[test]
     fn prepared_sets_changeset() {
-        let mut ds = osm::read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
-        let mut e = ds.edit();
-        e.move_node(0, [10.0, 10.0]);
-        e.commit("m");
-        let p = Prepared::new(&ds).unwrap();
-        assert_eq!(p.count, 1);
-        let osc = p.osc(77);
+        let mut dataset = osm::read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
+        let mut edit = dataset.edit();
+        edit.move_node(0, [10.0, 10.0]);
+        edit.commit("m");
+        let prepared = Prepared::new(&dataset).unwrap();
+        assert_eq!(prepared.count, 1);
+        let osc = prepared.osc(77);
         assert!(osc.contains("changeset='77'") && !osc.contains("changeset='0'"));
     }
 
     /// One-thread HTTP server: changeset create answers 42, close answers 200, upload answers `upload`
     /// (status line and body), or closes the connection unanswered when it is None.
-    fn mock(upload: Option<(&'static str, &'static str)>) -> Server {
+    fn mock_server(upload: Option<(&'static str, &'static str)>) -> Server {
         use std::io::{BufRead, BufReader, Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for s in l.incoming() {
-                let mut s = s.unwrap();
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
                 // read the whole request: headers, then Content-Length bytes of body
-                let mut r = BufReader::new(s.try_clone().unwrap());
-                let (mut first, mut line, mut len) = (String::new(), String::new(), 0usize);
-                r.read_line(&mut first).unwrap();
-                while r.read_line(&mut line).unwrap() > 2 {
-                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        len = v.trim().parse().unwrap();
+                let mut reader = BufReader::new(connection.try_clone().unwrap());
+                let (mut request_line, mut header_line, mut content_length) = (String::new(), String::new(), 0usize);
+                reader.read_line(&mut request_line).unwrap();
+                while reader.read_line(&mut header_line).unwrap() > 2 {
+                    if let Some(value) = header_line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = value.trim().parse().unwrap();
                     }
-                    line.clear();
+                    header_line.clear();
                 }
-                r.read_exact(&mut vec![0; len]).unwrap();
-                let answer = if first.contains("/create") {
+                reader.read_exact(&mut vec![0; content_length]).unwrap();
+                let answer = if request_line.contains("/create") {
                     Some(("200 OK", "42"))
-                } else if first.contains("/upload") {
+                } else if request_line.contains("/upload") {
                     upload
                 } else {
                     Some(("200 OK", ""))
                 };
                 if let Some((status, body)) = answer {
-                    write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    write!(connection, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 }
             }
         });
@@ -469,20 +476,20 @@ mod tests {
 
     #[test]
     fn upload_errors_are_sorted() {
-        let mut ds = osm::read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
-        let mut e = ds.edit();
-        e.move_node(0, [10.0, 10.0]);
-        e.commit("m");
-        let p = Prepared::new(&ds).unwrap();
-        let send = |answer| upload(&mock(answer), "t", &p, &[("comment".into(), "test".into())]).unwrap_err();
+        let mut dataset = osm::read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
+        let mut edit = dataset.edit();
+        edit.move_node(0, [10.0, 10.0]);
+        edit.commit("m");
+        let prepared = Prepared::new(&dataset).unwrap();
+        let send = |answer| upload(&mock_server(answer), "t", &prepared, &[("comment".into(), "test".into())]).unwrap_err();
         // gateway timeout: the upload may have been applied, the changeset must be checked
-        assert_eq!(send(Some(("504 Gateway Timeout", ""))).downcast_ref::<Unknown>().map(|u| u.changeset), Some(42));
+        assert_eq!(send(Some(("504 Gateway Timeout", ""))).downcast_ref::<Unknown>().map(|unknown| unknown.changeset), Some(42));
         // connection lost before the answer: same
-        assert_eq!(send(None).downcast_ref::<Unknown>().map(|u| u.changeset), Some(42));
+        assert_eq!(send(None).downcast_ref::<Unknown>().map(|unknown| unknown.changeset), Some(42));
         // conflict: nothing was applied
-        let c = send(Some(("409 Conflict", "Version mismatch: Provided 2, server had: 3 of Node 1234")));
-        let c = c.downcast_ref::<Conflict>().expect("conflict");
-        assert_eq!((c.kind, c.id), (Kind::Node, 1234));
+        let error = send(Some(("409 Conflict", "Version mismatch: Provided 2, server had: 3 of Node 1234")));
+        let conflict = error.downcast_ref::<Conflict>().expect("conflict");
+        assert_eq!((conflict.kind, conflict.id), (Kind::Node, 1234));
         assert!(send(Some(("409 Conflict", "Version mismatch: Provided 2, server had: 3 of Node 1234"))).downcast_ref::<Unknown>().is_none());
     }
 

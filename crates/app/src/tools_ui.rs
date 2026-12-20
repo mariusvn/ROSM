@@ -4,6 +4,7 @@
 use crate::app::{App, Mode};
 use crate::keymap::Action;
 use egui::{Key, Pos2, Stroke};
+use i18n::tr;
 use osm::{ops, tools, Prim};
 
 pub enum ToolDialog {
@@ -13,37 +14,49 @@ pub enum ToolDialog {
 }
 
 /// "43.6119 3.8772", "43.6119, 3.8772", one pair per line or all on one: lat, lon pairs, dot decimals.
-pub fn parse_coords(s: &str) -> Result<Vec<[f64; 2]>, String> {
-    let nums: Vec<f64> = s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter(|x| !x.is_empty()).map(|x| x.parse::<f64>().map_err(|_| format!("nombre illisible : {x}"))).collect::<Result<_, _>>()?;
-    if nums.is_empty() || nums.len() % 2 != 0 {
-        return Err("Donnez des paires latitude longitude".into());
+pub fn parse_coords(text: &str) -> Result<Vec<[f64; 2]>, String> {
+    let numbers: Vec<f64> = text
+        .split(|character: char| !(character.is_ascii_digit() || character == '.' || character == '-'))
+        .filter(|token| !token.is_empty())
+        .map(|token| token.parse::<f64>().map_err(|_| tr!("unreadable number: {number}", number = token)))
+        .collect::<Result<_, _>>()?;
+    if numbers.is_empty() || numbers.len() % 2 != 0 {
+        return Err(tr!("Give latitude longitude pairs").into());
     }
-    nums.chunks(2)
-        .map(|c| if (-90.0..=90.0).contains(&c[0]) && (-180.0..=180.0).contains(&c[1]) { Ok(osm::to_merc(c[0], c[1])) } else { Err(format!("hors limites : {} {}", c[0], c[1])) })
+    numbers
+        .chunks(2)
+        .map(|pair| {
+            let (lat, lon) = (pair[0], pair[1]);
+            if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                Ok(osm::to_merc(lat, lon))
+            } else {
+                Err(tr!("out of range: {lat} {lon}", lat = lat, lon = lon))
+            }
+        })
         .collect()
 }
 
 impl App {
-    /// Runs an action from the "Outils" / "Plus d'outils" menus. Returns false for any other action.
-    pub fn run_tool(&mut self, a: Action) -> bool {
+    /// Runs an action from the "Tools" / "More tools" menus. Returns false for any other action.
+    pub fn run_tool(&mut self, action: Action) -> bool {
         use Action::*;
-        let tol = 8.0 * self.view.mpp();
-        match a {
-            Distribute => self.op("Répartir les nœuds", tools::distribute),
-            Mirror => self.op("Miroir", tools::mirror),
-            Symmetry => self.op("Symétrie", tools::symmetry),
-            CreateCircle => self.op_select_new("Créer un cercle", tools::create_circle),
-            CircleArc => self.op("Arc de cercle", tools::circle_arc),
-            MoveOntoWay => self.op("Déplacer le nœud sur la way", |e, s| tools::move_onto_way(e, s, tol)),
-            Disconnect => self.op("Détacher le nœud", tools::disconnect),
-            CreateMultipolygon => self.op_select_new("Créer un multipolygone", tools::create_multipolygon),
-            UpdateMultipolygon => self.op("Mettre à jour le multipolygone", tools::update_multipolygon),
-            AddIntersections => self.op("Nœuds aux intersections", tools::add_intersections),
-            SplitObject => self.op("Scinder l'objet", tools::split_object),
-            SplitAdjacent => self.op("Scinder les ways adjacentes", tools::split_adjacent),
-            ExtractNode => self.op("Extraire le nœud", tools::extract_node),
-            ReplaceGeometry => self.op("Remplacer la géométrie", tools::replace_geometry),
-            ReverseTerrace => self.op("Inverser les numéros", tools::reverse_terrace),
+        let snap_tolerance = 8.0 * self.view.mpp();
+        match action {
+            Distribute => self.op(tr!("Distribute Nodes"), tools::distribute),
+            Mirror => self.op(tr!("Mirror"), tools::mirror),
+            Symmetry => self.op(tr!("Symmetry"), tools::symmetry),
+            CreateCircle => self.op_select_new(tr!("Create Circle"), tools::create_circle),
+            CircleArc => self.op(tr!("Circle Arc"), tools::circle_arc),
+            MoveOntoWay => self.op(tr!("Move Node onto Way"), |edit, selection| tools::move_onto_way(edit, selection, snap_tolerance)),
+            Disconnect => self.op(tr!("Disconnect Node"), tools::disconnect),
+            CreateMultipolygon => self.op_select_new(tr!("Create Multipolygon"), tools::create_multipolygon),
+            UpdateMultipolygon => self.op(tr!("Update Multipolygon"), tools::update_multipolygon),
+            AddIntersections => self.op(tr!("Add Nodes at Intersections"), tools::add_intersections),
+            SplitObject => self.op(tr!("Split Object"), tools::split_object),
+            SplitAdjacent => self.op(tr!("Split Adjacent Ways"), tools::split_adjacent),
+            ExtractNode => self.op(tr!("Extract Node"), tools::extract_node),
+            ReplaceGeometry => self.op(tr!("Replace Geometry"), tools::replace_geometry),
+            ReverseTerrace => self.op(tr!("Reverse House Numbers"), tools::reverse_terrace),
             FollowLine => self.follow_line(),
             PastePrevTags => self.paste_prev_tags(),
             AddSource => self.add_source(),
@@ -53,18 +66,18 @@ impl App {
                 self.panels.show(crate::panels::PanelId::Building3d);
                 self.editor3d.focus_quick = true;
             }
-            AddNode | LatLonTool => self.tool_dialog = Some(ToolDialog::Coords { action: a, text: String::new() }),
+            AddNode | LatLonTool => self.tool_dialog = Some(ToolDialog::Coords { action, text: String::new() }),
             MoveNode => {
-                let one = self.layer().and_then(|l| match l.sel[..] {
-                    [Prim::Node(n)] => Some(l.ds.nodes[n as usize].pos),
+                let single_node_position = self.layer().and_then(|layer| match layer.sel[..] {
+                    [Prim::Node(node)] => Some(layer.ds.nodes[node as usize].pos),
                     _ => None,
                 });
-                match one {
-                    Some(p) => {
-                        let (lat, lon) = osm::to_latlon(p);
-                        self.tool_dialog = Some(ToolDialog::Coords { action: a, text: format!("{lat:.7} {lon:.7}") });
+                match single_node_position {
+                    Some(position) => {
+                        let (lat, lon) = osm::to_latlon(position);
+                        self.tool_dialog = Some(ToolDialog::Coords { action, text: format!("{lat:.7} {lon:.7}") });
                     }
-                    None => self.error("Déplacer le nœud : sélectionnez un seul nœud"),
+                    None => self.error(tr!("Move Node: select a single node")),
                 }
             }
             Terrace => self.tool_dialog = Some(ToolDialog::Terrace { parts: String::new(), first: String::new(), step: "2".into(), street: String::new() }),
@@ -74,51 +87,58 @@ impl App {
     }
 
     /// Like `op`, then selects what the action created (the newest relation, else way, else node).
-    pub fn op_select_new(&mut self, name: &str, f: impl FnOnce(&mut osm::Edit, &[Prim]) -> ops::R) {
-        let Some(l) = self.layer() else { return self.op(name, f) };
-        let before = (l.ds.nodes.len(), l.ds.ways.len(), l.ds.rels.len());
-        self.op(name, f);
-        let Some(l) = self.layer_mut() else { return };
-        let created = if l.ds.rels.len() > before.2 {
-            Some(Prim::Rel(l.ds.rels.len() as u32 - 1))
-        } else if l.ds.ways.len() > before.1 {
-            Some(Prim::Way(l.ds.ways.len() as u32 - 1))
-        } else if l.ds.nodes.len() > before.0 {
-            Some(Prim::Node(l.ds.nodes.len() as u32 - 1))
+    pub fn op_select_new(&mut self, name: &str, edit_fn: impl FnOnce(&mut osm::Edit, &[Prim]) -> ops::R) {
+        let Some(layer) = self.layer() else { return self.op(name, edit_fn) };
+        let (nodes_before, ways_before, relations_before) = (layer.ds.nodes.len(), layer.ds.ways.len(), layer.ds.rels.len());
+        self.op(name, edit_fn);
+        let Some(layer) = self.layer_mut() else { return };
+        let created = if layer.ds.rels.len() > relations_before {
+            Some(Prim::Rel(layer.ds.rels.len() as u32 - 1))
+        } else if layer.ds.ways.len() > ways_before {
+            Some(Prim::Way(layer.ds.ways.len() as u32 - 1))
+        } else if layer.ds.nodes.len() > nodes_before {
+            Some(Prim::Node(layer.ds.nodes.len() as u32 - 1))
         } else {
             None
         };
-        if let Some(p) = created.filter(|&p| l.ds.is_live(p)) {
-            l.sel = vec![p];
+        if let Some(created) = created.filter(|&prim| layer.ds.is_live(prim)) {
+            layer.sel = vec![created];
         }
     }
 
     /// F: while drawing along an existing way, adds its next node.
     fn follow_line(&mut self) {
-        let Some(w) = self.map.draw_way_last() else { return self.error("Suivre la ligne : dessinez d'abord deux nœuds le long d'une way (mode dessin)") };
-        let Some(l) = self.layer() else { return };
-        let ds = &l.ds;
-        let nodes = &ds.ways[w as usize].nodes;
-        let (a, b) = (nodes[nodes.len() - 2], nodes[nodes.len() - 1]);
-        let next = ds.parent_ways(b).into_iter().filter(|&o| o != w).find_map(|o| {
-            let on = &ds.ways[o as usize].nodes;
-            let n = on.len();
-            (0..n).find_map(|i| {
-                if on[i] != b {
+        let Some(drawn_way) = self.map.draw_way_last() else { return self.error(tr!("Follow Line: first draw two nodes along a way (draw mode)")) };
+        let Some(layer) = self.layer() else { return };
+        let data = &layer.ds;
+        let drawn_nodes = &data.ways[drawn_way as usize].nodes;
+        let (before_last, last) = (drawn_nodes[drawn_nodes.len() - 2], drawn_nodes[drawn_nodes.len() - 1]);
+        let next = data.parent_ways(last).into_iter().filter(|&other_way| other_way != drawn_way).find_map(|other_way| {
+            let other_nodes = &data.ways[other_way as usize].nodes;
+            let node_count = other_nodes.len();
+            let closed = data.ways[other_way as usize].is_closed();
+            (0..node_count).find_map(|i| {
+                if other_nodes[i] != last {
                     return None;
                 }
-                let prev = if i > 0 { Some(on[i - 1]) } else if ds.ways[o as usize].is_closed() { Some(on[n - 2]) } else { None };
-                let after = if i + 1 < n { Some(on[i + 1]) } else if ds.ways[o as usize].is_closed() { Some(on[1]) } else { None };
-                if prev == Some(a) { after } else if after == Some(a) { prev } else { None }
+                let previous = if i > 0 { Some(other_nodes[i - 1]) } else if closed { Some(other_nodes[node_count - 2]) } else { None };
+                let following = if i + 1 < node_count { Some(other_nodes[i + 1]) } else if closed { Some(other_nodes[1]) } else { None };
+                if previous == Some(before_last) {
+                    following
+                } else if following == Some(before_last) {
+                    previous
+                } else {
+                    None
+                }
             })
         });
-        let Some(next) = next.filter(|n| !nodes.contains(n) || Some(*n) == nodes.first().copied()) else {
-            return self.error("Suivre la ligne : les deux derniers nœuds ne suivent aucune way");
+        let Some(next) = next.filter(|node| !drawn_nodes.contains(node) || Some(*node) == drawn_nodes.first().copied()) else {
+            return self.error(tr!("Follow Line: the last two nodes follow no way"));
         };
-        self.op("Suivre la ligne", |e, _| {
-            let mut list = e.ds().ways[w as usize].nodes.clone();
-            list.push(next);
-            e.set_way_nodes(w, list);
+        self.op(tr!("Follow Line"), |edit, _| {
+            let mut way_nodes = edit.ds().ways[drawn_way as usize].nodes.clone();
+            way_nodes.push(next);
+            edit.set_way_nodes(drawn_way, way_nodes);
             Ok(())
         });
         self.map.set_draw_last(next);
@@ -126,32 +146,32 @@ impl App {
 
     /// Remembers the last non-empty selection, for Shift+R.
     pub fn track_selection(&mut self) {
-        let cur = self.layer().map(|l| (l.uid.clone(), l.sel.clone()));
-        if let Some(cur) = cur.filter(|c| !c.1.is_empty()) {
-            if self.sel_now.as_ref() != Some(&cur) {
-                self.sel_prev = self.sel_now.replace(cur);
+        let current = self.layer().map(|layer| (layer.uid.clone(), layer.sel.clone()));
+        if let Some(current) = current.filter(|(_, selection)| !selection.is_empty()) {
+            if self.sel_now.as_ref() != Some(&current) {
+                self.sel_prev = self.sel_now.replace(current);
             }
         }
     }
 
     fn paste_prev_tags(&mut self) {
-        let Some((uid, prev)) = self.sel_prev.clone() else { return self.error("Pas de sélection précédente") };
-        let Some(l) = self.layer().filter(|l| l.uid == uid) else { return self.error("La sélection précédente est dans un autre calque") };
+        let Some((layer_uid, previous_selection)) = self.sel_prev.clone() else { return self.error(tr!("No previous selection")) };
+        let Some(layer) = self.layer().filter(|layer| layer.uid == layer_uid) else { return self.error(tr!("The previous selection is in another layer")) };
         let mut tags: Vec<(String, String)> = Vec::new();
-        for p in prev.into_iter().filter(|&p| l.ds.is_live(p)) {
-            for (k, v) in l.ds.tag_pairs(p) {
-                if !tags.iter().any(|t| t.0 == k) {
-                    tags.push((k, v));
+        for prim in previous_selection.into_iter().filter(|&prim| layer.ds.is_live(prim)) {
+            for (key, value) in layer.ds.tag_pairs(prim) {
+                if !tags.iter().any(|tag| tag.0 == key) {
+                    tags.push((key, value));
                 }
             }
         }
         if tags.is_empty() {
-            return self.error("La sélection précédente n'a pas de tags");
+            return self.error(tr!("The previous selection has no tags"));
         }
-        self.op("Coller les tags précédents", |e, sel| {
-            for &p in sel {
-                for (k, v) in &tags {
-                    e.set_tag(p, k, Some(v));
+        self.op(tr!("Paste Previous Tags"), |edit, selection| {
+            for &prim in selection {
+                for (key, value) in &tags {
+                    edit.set_tag(prim, key, Some(value));
                 }
             }
             Ok(())
@@ -159,179 +179,182 @@ impl App {
     }
 
     fn add_source(&mut self) {
-        let Some(src) = self.imagery.active_source().map(|s| s.name.clone()) else { return self.error("Ajouter le tag source : aucune imagerie affichée") };
-        self.op("Ajouter le tag source", |e, sel| {
-            if sel.is_empty() {
-                return Err("rien de sélectionné".into());
+        let Some(imagery_name) = self.imagery.active_source().map(|source| source.name.clone()) else { return self.error(tr!("Add Source Tag: no imagery shown")) };
+        self.op(tr!("Add Source Tag"), |edit, selection| {
+            if selection.is_empty() {
+                return Err(tr!("nothing selected").into());
             }
-            for &p in sel {
-                let v = match e.ds().tag(p, "source") {
-                    Some(old) if old.split(';').any(|x| x.trim() == src) => continue,
-                    Some(old) => format!("{old};{src}"),
-                    None => src.clone(),
+            for &prim in selection {
+                let source_value = match edit.ds().tag(prim, "source") {
+                    Some(old) if old.split(';').any(|part| part.trim() == imagery_name) => continue,
+                    Some(old) => format!("{old};{imagery_name}"),
+                    None => imagery_name.clone(),
                 };
-                e.set_tag(p, "source", Some(&v));
+                edit.set_tag(prim, "source", Some(&source_value));
             }
             Ok(())
         });
     }
 
     pub fn tool_dialogs(&mut self, ctx: &egui::Context) {
-        use crate::dialog::{self as d, Head, Kind};
-        let Some(dlg) = &mut self.tool_dialog else { return };
-        let (mut ok, mut close) = (false, false);
-        let title = match dlg {
+        use crate::dialog::{self as dialog, Head, Kind};
+        let Some(dialog_state) = &mut self.tool_dialog else { return };
+        let (mut apply, mut close) = (false, false);
+        let title = match dialog_state {
             ToolDialog::Coords { action, .. } => action.label().trim_end_matches('…').to_string(),
-            ToolDialog::Terrace { .. } => "Découper en maisons mitoyennes".to_string(),
+            ToolDialog::Terrace { .. } => tr!("Terrace a Building").to_string(),
         };
-        let (_, x) = d::modal(ctx, "tool_dialog", 400.0, Head::new(&title), |ui| {
-            let err = d::body(ui, |ui| {
-                let mut err = None;
-                match dlg {
+        let (_, close_clicked) = dialog::modal(ctx, "tool_dialog", 400.0, Head::new(&title), |ui| {
+            let error = dialog::body(ui, |ui| {
+                let mut error = None;
+                match dialog_state {
                     ToolDialog::Coords { action, text } => {
-                        d::hint(ui, match action {
-                            Action::LatLonTool => "Une paire latitude longitude par point (un point : un nœud, plusieurs : une way ; refermée si le dernier point répète le premier)",
-                            _ => "Latitude longitude, en degrés décimaux",
-                        });
-                        let multi = *action == Action::LatLonTool;
-                        let te = if multi { egui::TextEdit::multiline(text).desired_rows(5) } else { egui::TextEdit::singleline(text) };
-                        let r = ui.add(te.font(egui::TextStyle::Monospace).hint_text("43.61190 3.87720").desired_width(f32::INFINITY));
-                        r.request_focus();
-                        if let (Err(e), false) = (parse_coords(text), text.trim().is_empty()) {
-                            d::mark_invalid(ui, &r);
-                            err = Some(e);
+                        dialog::hint(
+                            ui,
+                            match action {
+                                Action::LatLonTool => tr!("One latitude longitude pair per point (one point: a node, several: a way; closed if the last point repeats the first)"),
+                                _ => tr!("Latitude longitude, in decimal degrees"),
+                            },
+                        );
+                        let multiline = *action == Action::LatLonTool;
+                        let text_edit = if multiline { egui::TextEdit::multiline(text).desired_rows(5) } else { egui::TextEdit::singleline(text) };
+                        let field = ui.add(text_edit.font(egui::TextStyle::Monospace).hint_text("43.61190 3.87720").desired_width(f32::INFINITY));
+                        field.request_focus();
+                        if let (Err(parse_error), false) = (parse_coords(text), text.trim().is_empty()) {
+                            dialog::mark_invalid(ui, &field);
+                            error = Some(parse_error);
                         }
                     }
                     ToolDialog::Terrace { parts, first, step, street } => {
-                        let bad = !parts.trim().is_empty() && !parts.trim().parse::<usize>().is_ok_and(|n| (2..=100).contains(&n));
+                        let invalid_count = !parts.trim().is_empty() && !parts.trim().parse::<usize>().is_ok_and(|count| (2..=100).contains(&count));
                         egui::Grid::new("terrace").num_columns(2).min_col_width(130.0).spacing([10.0, 8.0]).show(ui, |ui| {
-                            d::label(ui, "Nombre de maisons");
-                            let r = ui.add(egui::TextEdit::singleline(parts).hint_text("2").desired_width(64.0));
+                            dialog::label(ui, tr!("Number of houses"));
+                            let count_field = ui.add(egui::TextEdit::singleline(parts).hint_text("2").desired_width(64.0));
                             // first field only while nothing has the keyboard: the others must stay reachable
-                            if ui.memory(|m| m.focused().is_none()) {
-                                r.request_focus();
+                            if ui.memory(|memory| memory.focused().is_none()) {
+                                count_field.request_focus();
                             }
-                            if bad {
-                                d::mark_invalid(ui, &r);
+                            if invalid_count {
+                                dialog::mark_invalid(ui, &count_field);
                             }
                             ui.end_row();
-                            d::label(ui, "Premier numéro");
-                            ui.add(egui::TextEdit::singleline(first).hint_text("aucun").desired_width(64.0));
+                            dialog::label(ui, tr!("First number"));
+                            ui.add(egui::TextEdit::singleline(first).hint_text(tr!("none")).desired_width(64.0));
                             ui.end_row();
-                            d::label(ui, "Pas");
+                            dialog::label(ui, tr!("Step"));
                             ui.add(egui::TextEdit::singleline(step).desired_width(64.0));
                             ui.end_row();
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                d::label(ui, "Rue");
-                                ui.label(egui::RichText::new("addr:street").monospace().color(d::HINT));
+                                dialog::label(ui, tr!("Street"));
+                                ui.label(egui::RichText::new("addr:street").monospace().color(dialog::HINT));
                             });
                             ui.add(egui::TextEdit::singleline(street).desired_width(f32::INFINITY));
                             ui.end_row();
                         });
-                        if bad {
-                            err = Some("Entre 2 et 100 maisons".to_string());
+                        if invalid_count {
+                            error = Some(tr!("Between 2 and 100 houses").to_string());
                         }
                     }
                 }
-                if let Some(e) = &err {
+                if let Some(error) = &error {
                     ui.add_space(4.0);
-                    d::error_line(ui, e);
+                    dialog::error_line(ui, error);
                 }
-                err
+                error
             });
-            d::footer(ui, |ui| {
-                close = d::button(ui, "Annuler", Kind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
-                ok = d::button(ui, "Appliquer", Kind::Primary, err.is_none()).clicked() || (err.is_none() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift));
+            dialog::footer(ui, |ui| {
+                close = dialog::button(ui, tr!("Cancel"), Kind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+                apply = dialog::button(ui, tr!("Apply"), Kind::Primary, error.is_none()).clicked() || (error.is_none() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift));
             });
         });
-        if close || x {
+        if close || close_clicked {
             self.tool_dialog = None;
             return;
         }
-        if !ok {
+        if !apply {
             return;
         }
         match self.tool_dialog.take().unwrap() {
             ToolDialog::Coords { action, text } => {
-                let Ok(pts) = parse_coords(&text) else { return };
+                let Ok(points) = parse_coords(&text) else { return };
                 match action {
-                    Action::MoveNode => self.op("Déplacer le nœud", |e, sel| match sel {
-                        [Prim::Node(n)] => {
-                            e.move_node(*n, pts[0]);
+                    Action::MoveNode => self.op(tr!("Move Node"), |edit, selection| match selection {
+                        [Prim::Node(node)] => {
+                            edit.move_node(*node, points[0]);
                             Ok(())
                         }
-                        _ => Err("sélectionnez un seul nœud".into()),
+                        _ => Err(tr!("select a single node").into()),
                     }),
                     _ => {
                         self.ensure_layer();
-                        let name = if pts.len() == 1 { "Ajouter un nœud" } else { "Outil lat/lon" };
-                        self.op_select_new(name, |e, _| {
-                            let mut ids: Vec<u32> = Vec::new();
-                            let closed = pts.len() > 3 && pts.first() == pts.last();
-                            for p in &pts[..pts.len() - usize::from(closed)] {
-                                ids.push(e.add_node(*p, osm::Tags::default()));
+                        let name = if points.len() == 1 { tr!("Add Node") } else { tr!("Lat/Lon Tool") };
+                        self.op_select_new(name, |edit, _| {
+                            let mut node_ids: Vec<u32> = Vec::new();
+                            let closed = points.len() > 3 && points.first() == points.last();
+                            for point in &points[..points.len() - usize::from(closed)] {
+                                node_ids.push(edit.add_node(*point, osm::Tags::default()));
                             }
-                            if ids.len() > 1 {
+                            if node_ids.len() > 1 {
                                 if closed {
-                                    ids.push(ids[0]);
+                                    node_ids.push(node_ids[0]);
                                 }
-                                e.add_way(ids, osm::Tags::default());
+                                edit.add_way(node_ids, osm::Tags::default());
                             }
                             Ok(())
                         });
-                        if let Some(b) = osm::bbox(pts.iter().copied()) {
-                            self.view.center = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+                        if let Some(bbox) = osm::bbox(points.iter().copied()) {
+                            self.view.center = [(bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0];
                         }
                     }
                 }
             }
             ToolDialog::Terrace { parts, first, step, street } => {
-                let parts = parts.trim().parse().unwrap_or(2);
-                let numbers = first.trim().parse::<i64>().ok().map(|f| (f, step.trim().parse::<i64>().unwrap_or(1)));
-                self.op("Découper en maisons", |e, s| tools::terrace(e, s, parts, numbers, Some(street.as_str())));
+                let house_count = parts.trim().parse().unwrap_or(2);
+                let numbering = first.trim().parse::<i64>().ok().map(|first_number| (first_number, step.trim().parse::<i64>().unwrap_or(1)));
+                self.op(tr!("Split into Houses"), |edit, selection| tools::terrace(edit, selection, house_count, numbering, Some(street.as_str())));
             }
         }
     }
 
     /// Draw buildings: first click a corner, second the other end of the front, third sets the depth.
-    pub fn building_mode(&mut self, resp: &egui::Response) {
-        if !resp.clicked_by(egui::PointerButton::Primary) {
+    pub fn building_mode(&mut self, response: &egui::Response) {
+        if !response.clicked_by(egui::PointerButton::Primary) {
             return;
         }
-        let Some(at) = resp.interact_pointer_pos() else { return };
-        let p = self.view.to_merc(at);
-        self.map.building.push(p);
+        let Some(pointer) = response.interact_pointer_pos() else { return };
+        let clicked_point = self.view.to_merc(pointer);
+        self.map.building.push(clicked_point);
         if self.map.building.len() < 3 {
             return;
         }
-        let c = tools::building_corners(self.map.building[0], self.map.building[1], self.map.building[2]);
+        let corners = tools::building_corners(self.map.building[0], self.map.building[1], self.map.building[2]);
         self.map.building.clear();
         self.ensure_layer();
-        self.op_select_new("Dessiner un bâtiment", |e, _| {
-            let ids: Vec<u32> = c.iter().map(|&p| e.add_node(p, osm::Tags::default())).collect();
-            let tags = e.intern_tags(&[("building".to_string(), "yes".to_string())]);
-            e.add_way(vec![ids[0], ids[1], ids[2], ids[3], ids[0]], tags);
+        self.op_select_new(tr!("Draw Building"), |edit, _| {
+            let node_ids: Vec<u32> = corners.iter().map(|&corner| edit.add_node(corner, osm::Tags::default())).collect();
+            let tags = edit.intern_tags(&[("building".to_string(), "yes".to_string())]);
+            edit.add_way(vec![node_ids[0], node_ids[1], node_ids[2], node_ids[3], node_ids[0]], tags);
             Ok(())
         });
     }
 
     /// Outline of the building being drawn, following the pointer.
     pub fn building_preview(&self, painter: &egui::Painter, hover: Option<Pos2>) {
-        let (Some(h), false) = (hover, self.map.building.is_empty()) else { return };
-        let s = Stroke::new(1.5, crate::style::SEL);
-        let m = self.view.to_merc(h);
-        let pts: Vec<Pos2> = match self.map.building[..] {
-            [a] => vec![self.view.to_screen(a), h],
-            [a, b] => {
-                let c = tools::building_corners(a, b, m);
-                let mut v: Vec<Pos2> = c.iter().map(|&p| self.view.to_screen(p)).collect();
-                v.push(v[0]);
-                v
+        let (Some(hover_pos), false) = (hover, self.map.building.is_empty()) else { return };
+        let stroke = Stroke::new(1.5, crate::style::SEL);
+        let pointer_mercator = self.view.to_merc(hover_pos);
+        let outline: Vec<Pos2> = match self.map.building[..] {
+            [first_corner] => vec![self.view.to_screen(first_corner), hover_pos],
+            [first_corner, second_corner] => {
+                let corners = tools::building_corners(first_corner, second_corner, pointer_mercator);
+                let mut points: Vec<Pos2> = corners.iter().map(|&corner| self.view.to_screen(corner)).collect();
+                points.push(points[0]);
+                points
             }
             _ => return,
         };
-        painter.add(egui::Shape::line(pts, s));
+        painter.add(egui::Shape::line(outline, stroke));
     }
 }
 

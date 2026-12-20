@@ -11,47 +11,47 @@ pub const EDGE: u32 = 0x1E1E1E;
 pub const EDGE_SELECTED: u32 = 0xFF8C00;
 pub const SELECTED: u32 = 0xFF9A1F;
 
-pub fn is_part(ds: &DataSet, p: Prim) -> bool {
-    ds.tag(p, "building:part").is_some_and(|v| v != "no")
+pub fn is_part(dataset: &DataSet, prim: Prim) -> bool {
+    dataset.tag(prim, "building:part").is_some_and(|value| value != "no")
 }
 
-pub fn is_building(ds: &DataSet, p: Prim) -> bool {
-    ds.tag(p, "building").is_some_and(|v| v != "no")
+pub fn is_building(dataset: &DataSet, prim: Prim) -> bool {
+    dataset.tag(prim, "building").is_some_and(|value| value != "no")
 }
 
-pub fn is_area(ds: &DataSet, p: Prim) -> bool {
-    if !ds.is_live(p) {
+pub fn is_area(dataset: &DataSet, prim: Prim) -> bool {
+    if !dataset.is_live(prim) {
         return false;
     }
-    match p {
-        Prim::Way(w) => ds.ways[w as usize].is_closed() && ds.ways[w as usize].nodes.len() >= 4,
-        Prim::Rel(_) => ds.tag(p, "type") == Some("multipolygon"),
+    match prim {
+        Prim::Way(way) => dataset.ways[way as usize].is_closed() && dataset.ways[way as usize].nodes.len() >= 4,
+        Prim::Rel(_) => dataset.tag(prim, "type") == Some("multipolygon"),
         Prim::Node(_) => false,
     }
 }
 
-pub fn is_candidate(ds: &DataSet, p: Prim) -> bool {
-    (is_part(ds, p) || is_building(ds, p)) && is_area(ds, p)
+pub fn is_candidate(dataset: &DataSet, prim: Prim) -> bool {
+    (is_part(dataset, prim) || is_building(dataset, prim)) && is_area(dataset, prim)
 }
 
 /// Outer rings, each followed by its inner rings, in Mercator metres (closing point dropped).
-pub fn footprints(ds: &DataSet, p: Prim) -> Vec<Vec<Vec<P>>> {
-    let pos = |ring: &[u32]| -> Vec<P> { ring.iter().map(|&n| ds.nodes[n as usize].pos).collect() };
-    match p {
-        Prim::Way(w) => {
-            let n = &ds.ways[w as usize].nodes;
-            vec![vec![pos(&n[..n.len() - 1])]]
+pub fn footprints(dataset: &DataSet, prim: Prim) -> Vec<Vec<Vec<P>>> {
+    let positions = |ring: &[u32]| -> Vec<P> { ring.iter().map(|&node| dataset.nodes[node as usize].pos).collect() };
+    match prim {
+        Prim::Way(way) => {
+            let nodes = &dataset.ways[way as usize].nodes;
+            vec![vec![positions(&nodes[..nodes.len() - 1])]]
         }
-        Prim::Rel(r) => {
-            let rings = osm::mp_rings(ds, r);
-            let outers: Vec<Vec<P>> = rings.iter().filter(|x| x.1).map(|x| pos(&x.0)).collect();
-            let inners: Vec<Vec<P>> = rings.iter().filter(|x| !x.1).map(|x| pos(&x.0)).collect();
+        Prim::Rel(relation) => {
+            let rings = osm::mp_rings(dataset, relation);
+            let outers: Vec<Vec<P>> = rings.iter().filter(|(_, is_outer)| *is_outer).map(|(ring, _)| positions(ring)).collect();
+            let inners: Vec<Vec<P>> = rings.iter().filter(|(_, is_outer)| !is_outer).map(|(ring, _)| positions(ring)).collect();
             outers
                 .into_iter()
-                .map(|o| {
-                    let mut g = vec![o.clone()];
-                    g.extend(inners.iter().filter(|i| osm::point_in_ring(i[0], &o)).cloned());
-                    g
+                .map(|outer| {
+                    let mut footprint = vec![outer.clone()];
+                    footprint.extend(inners.iter().filter(|inner| osm::point_in_ring(inner[0], &outer)).cloned());
+                    footprint
                 })
                 .collect()
         }
@@ -60,115 +60,126 @@ pub fn footprints(ds: &DataSet, p: Prim) -> Vec<Vec<Vec<P>>> {
 }
 
 /// Mean of the outer ring points (Mercator): where a part is, for outline lookups.
-pub fn centre(ds: &DataSet, p: Prim) -> Option<P> {
-    let (mut s, mut n) = ([0.0, 0.0], 0.0);
-    for fp in footprints(ds, p) {
-        for q in &fp[0] {
-            s = [s[0] + q[0], s[1] + q[1]];
-            n += 1.0;
+pub fn centre(dataset: &DataSet, prim: Prim) -> Option<P> {
+    let (mut sum, mut count) = ([0.0, 0.0], 0.0);
+    for footprint in footprints(dataset, prim) {
+        for point in &footprint[0] {
+            sum = [sum[0] + point[0], sum[1] + point[1]];
+            count += 1.0;
         }
     }
-    (n > 0.0).then(|| [s[0] / n, s[1] / n])
+    (count > 0.0).then(|| [sum[0] / count, sum[1] / count])
 }
 
-fn contains(ds: &DataSet, p: Prim, c: P) -> bool {
-    footprints(ds, p).iter().any(|fp| roofs::contains(fp, c))
+fn contains(dataset: &DataSet, prim: Prim, point: P) -> bool {
+    footprints(dataset, prim).iter().any(|footprint| roofs::contains(footprint, point))
 }
 
 /// A point inside the area: its centre, or for concave shapes whose centre falls outside, a point on a scan line.
-pub fn inner(ds: &DataSet, p: Prim) -> Option<P> {
-    let c = centre(ds, p)?;
-    if contains(ds, p, c) {
-        return Some(c);
+pub fn inner(dataset: &DataSet, prim: Prim) -> Option<P> {
+    let centre_point = centre(dataset, prim)?;
+    if contains(dataset, prim, centre_point) {
+        return Some(centre_point);
     }
-    let fps = footprints(ds, p);
-    let ring = &fps.first()?[0];
-    let y = c[1] + 1e-4;
-    let mut xs: Vec<f64> = Vec::new();
+    let all_footprints = footprints(dataset, prim);
+    let ring = &all_footprints.first()?[0];
+    let scan_y = centre_point[1] + 1e-4;
+    let mut crossing_xs: Vec<f64> = Vec::new();
     for i in 0..ring.len() {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-        if (a[1] > y) != (b[1] > y) {
-            xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+        if (a[1] > scan_y) != (b[1] > scan_y) {
+            crossing_xs.push(a[0] + (scan_y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
         }
     }
-    xs.sort_by(f64::total_cmp);
-    xs.chunks_exact(2).map(|x| [(x[0] + x[1]) / 2.0, y]).find(|&q| contains(ds, p, q)).or(Some(c))
+    crossing_xs.sort_by(f64::total_cmp);
+    crossing_xs
+        .chunks_exact(2)
+        .map(|pair| [(pair[0] + pair[1]) / 2.0, scan_y])
+        .find(|&candidate| contains(dataset, prim, candidate))
+        .or(Some(centre_point))
 }
 
 /// Building and part areas whose index box touches `env` (ways from the spatial index, relations scanned).
-pub fn areas_in(ds: &DataSet, env: [f64; 4], keep: impl Fn(Prim) -> bool) -> Vec<Prim> {
-    let mut out: Vec<Prim> = ds.query(env).filter(|&q| matches!(q, Prim::Way(_)) && keep(q)).collect();
-    for r in 0..ds.rels.len() as u32 {
-        let q = Prim::Rel(r);
-        if keep(q) && ds.prim_bbox(q).is_some_and(|b| b[0] <= env[2] && b[2] >= env[0] && b[1] <= env[3] && b[3] >= env[1]) {
-            out.push(q);
+pub fn areas_in(dataset: &DataSet, env: [f64; 4], keep: impl Fn(Prim) -> bool) -> Vec<Prim> {
+    let mut found: Vec<Prim> = dataset.query(env).filter(|&prim| matches!(prim, Prim::Way(_)) && keep(prim)).collect();
+    for relation in 0..dataset.rels.len() as u32 {
+        let prim = Prim::Rel(relation);
+        if keep(prim) && dataset.prim_bbox(prim).is_some_and(|bbox| bbox[0] <= env[2] && bbox[2] >= env[0] && bbox[1] <= env[3] && bbox[3] >= env[1]) {
+            found.push(prim);
         }
     }
-    out.sort_unstable();
-    out.dedup();
-    out
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
-/// type=building relations that have `p` as a member, with its role.
-fn building_rels(ds: &DataSet, p: Prim) -> Vec<u32> {
-    ds.parent_rels(p).into_iter().filter(|&r| ds.tag(Prim::Rel(r), "type") == Some("building")).collect()
+/// type=building relations that have `prim` as a member.
+fn building_relations(dataset: &DataSet, prim: Prim) -> Vec<u32> {
+    dataset.parent_rels(prim).into_iter().filter(|&relation| dataset.tag(Prim::Rel(relation), "type") == Some("building")).collect()
 }
 
-fn members_with_role(ds: &DataSet, r: u32, role: &str) -> Vec<Prim> {
-    ds.rels[r as usize].members.iter().filter(|m| ds.strings.str(m.role) == role).filter_map(|m| ds.by_id(m.kind, m.id)).collect()
+fn members_with_role(dataset: &DataSet, relation: u32, role: &str) -> Vec<Prim> {
+    dataset.rels[relation as usize]
+        .members
+        .iter()
+        .filter(|member| dataset.strings.str(member.role) == role)
+        .filter_map(|member| dataset.by_id(member.kind, member.id))
+        .collect()
 }
 
 /// The outline a part belongs to: role outline of a type=building relation, else an outline around its centre.
-pub fn outline_of(ds: &DataSet, part: Prim) -> Option<Prim> {
-    for r in building_rels(ds, part) {
-        if let Some(&o) = members_with_role(ds, r, "outline").first() {
-            return Some(o);
+pub fn outline_of(dataset: &DataSet, part: Prim) -> Option<Prim> {
+    for relation in building_relations(dataset, part) {
+        if let Some(&outline) = members_with_role(dataset, relation, "outline").first() {
+            return Some(outline);
         }
     }
-    let c = inner(ds, part)?;
-    areas_in(ds, [c[0], c[1], c[0], c[1]], |q| q != part && is_building(ds, q) && !is_part(ds, q) && is_area(ds, q)).into_iter().find(|&q| contains(ds, q, c))
+    let point = inner(dataset, part)?;
+    areas_in(dataset, [point[0], point[1], point[0], point[1]], |prim| prim != part && is_building(dataset, prim) && !is_part(dataset, prim) && is_area(dataset, prim))
+        .into_iter()
+        .find(|&outline| contains(dataset, outline, point))
 }
 
 /// building:part areas of an outline (relation members, else parts whose centre is inside).
-pub fn parts_of(ds: &DataSet, outline: Prim) -> Vec<Prim> {
-    let mut res: Vec<Prim> = Vec::new();
-    for r in building_rels(ds, outline) {
-        res.extend(members_with_role(ds, r, "part").into_iter().filter(|&q| is_part(ds, q)));
+pub fn parts_of(dataset: &DataSet, outline: Prim) -> Vec<Prim> {
+    let mut parts: Vec<Prim> = Vec::new();
+    for relation in building_relations(dataset, outline) {
+        parts.extend(members_with_role(dataset, relation, "part").into_iter().filter(|&member| is_part(dataset, member)));
     }
-    if let Some(b) = ds.prim_bbox(outline) {
-        for q in areas_in(ds, b, |q| q != outline && is_part(ds, q) && is_area(ds, q)) {
-            if !res.contains(&q) && inner(ds, q).is_some_and(|c| contains(ds, outline, c)) {
-                res.push(q);
+    if let Some(bbox) = dataset.prim_bbox(outline) {
+        for part in areas_in(dataset, bbox, |prim| prim != outline && is_part(dataset, prim) && is_area(dataset, prim)) {
+            if !parts.contains(&part) && inner(dataset, part).is_some_and(|point| contains(dataset, outline, point)) {
+                parts.push(part);
             }
         }
     }
-    res
+    parts
 }
 
 /// Only the parts are drawn when they cover the outline (OSM2World hides the outline only then; a partly
 /// covered outline is drawn whole, parts included). Coverage is sampled on a grid.
-pub fn hidden(ds: &DataSet, outline: Prim) -> bool {
-    if is_part(ds, outline) {
+pub fn hidden(dataset: &DataSet, outline: Prim) -> bool {
+    if is_part(dataset, outline) {
         return false;
     }
-    let parts = parts_of(ds, outline);
+    let parts = parts_of(dataset, outline);
     if parts.is_empty() {
         return false;
     }
-    let Some(b) = ds.prim_bbox(outline) else { return false };
-    let (mut inside, mut covered) = (0, 0);
+    let Some(bbox) = dataset.prim_bbox(outline) else { return false };
+    let (mut samples_inside, mut samples_covered) = (0, 0);
     for i in 0..24 {
         for j in 0..24 {
-            let q = [b[0] + (b[2] - b[0]) * (i as f64 + 0.5) / 24.0, b[1] + (b[3] - b[1]) * (j as f64 + 0.5) / 24.0];
-            if contains(ds, outline, q) {
-                inside += 1;
-                if parts.iter().any(|&p| contains(ds, p, q)) {
-                    covered += 1;
+            let sample = [bbox[0] + (bbox[2] - bbox[0]) * (i as f64 + 0.5) / 24.0, bbox[1] + (bbox[3] - bbox[1]) * (j as f64 + 0.5) / 24.0];
+            if contains(dataset, outline, sample) {
+                samples_inside += 1;
+                if parts.iter().any(|&part| contains(dataset, part, sample)) {
+                    samples_covered += 1;
                 }
             }
         }
     }
-    inside == 0 || covered as f64 >= 0.98 * inside as f64
+    samples_inside == 0 || samples_covered as f64 >= 0.98 * samples_inside as f64
 }
 
 /// Resolved heights, colours and roof of a building or part.
@@ -189,56 +200,68 @@ pub struct Spec {
 pub type Over<'a> = Option<&'a [(String, Option<String>)]>;
 
 /// A tag as the preview sees it.
-pub fn tag<'a>(ds: &'a DataSet, p: Prim, over: Over<'a>, k: &str) -> Option<&'a str> {
-    match over.and_then(|o| o.iter().find(|t| t.0 == k)) {
-        Some(t) => t.1.as_deref(),
-        None => ds.tag(p, k),
+pub fn tag<'a>(dataset: &'a DataSet, prim: Prim, over: Over<'a>, key: &str) -> Option<&'a str> {
+    match over.and_then(|overrides| overrides.iter().find(|(overridden_key, _)| overridden_key == key)) {
+        Some((_, value)) => value.as_deref(),
+        None => dataset.tag(prim, key),
     }
 }
 
-pub fn spec(ds: &DataSet, p: Prim, over: Over) -> Spec {
-    let t = |k: &str| tag(ds, p, over, k);
-    let part = is_part(ds, p);
-    let mut height = s3db::length(t("height"));
-    let mut levels = s3db::number(t("building:levels"));
-    let mh = s3db::length(t("min_height"));
-    let ml = s3db::number(t("building:min_level"));
-    let min_height = if !mh.is_nan() { mh } else if !ml.is_nan() { ml * s3db::LEVEL } else { 0.0 };
+pub fn spec(dataset: &DataSet, prim: Prim, over: Over) -> Spec {
+    let tag_value = |key: &str| tag(dataset, prim, over, key);
+    let part = is_part(dataset, prim);
+    let mut height = s3db::length(tag_value("height"));
+    let mut levels = s3db::number(tag_value("building:levels"));
+    let tagged_min_height = s3db::length(tag_value("min_height"));
+    let tagged_min_level = s3db::number(tag_value("building:min_level"));
+    let min_height = if !tagged_min_height.is_nan() {
+        tagged_min_height
+    } else if !tagged_min_level.is_nan() {
+        tagged_min_level * s3db::LEVEL
+    } else {
+        0.0
+    };
     let mut inherited = false;
     if part && height.is_nan() && levels.is_nan() {
         // parts inherit from their building (OSM2World)
-        if let Some(o) = outline_of(ds, p) {
-            height = s3db::length(ds.tag(o, "height"));
-            levels = s3db::number(ds.tag(o, "building:levels"));
+        if let Some(outline) = outline_of(dataset, prim) {
+            height = s3db::length(dataset.tag(outline, "height"));
+            levels = s3db::number(dataset.tag(outline, "building:levels"));
             inherited = !height.is_nan() || !levels.is_nan();
         }
     }
-    let shape = s3db::shape(t("roof:shape"));
+    let shape = s3db::shape(tag_value("roof:shape"));
     let roof = RoofTags {
-        height: s3db::length(t("roof:height")),
-        angle: s3db::number(t("roof:angle")),
-        levels: s3db::number(t("roof:levels")),
-        direction: s3db::direction(t("roof:direction")),
-        across: t("roof:orientation") == Some("across"),
+        height: s3db::length(tag_value("roof:height")),
+        angle: s3db::number(tag_value("roof:angle")),
+        levels: s3db::number(tag_value("roof:levels")),
+        direction: s3db::direction(tag_value("roof:direction")),
+        across: tag_value("roof:orientation") == Some("across"),
     };
-    let walls = t("building") != Some("roof") && t("building:part") != Some("roof");
-    let wall_key = if t("building:colour").is_some() || !part { "building:colour" } else { "colour" };
-    let material = if t("building:material").is_some() { t("building:material") } else if part { t("material") } else { None };
-    let wall = s3db::colour(t(wall_key)).or_else(|| s3db::wall_material(material)).unwrap_or(s3db::DEFAULT_WALL);
-    let flat = shape == Roof::Flat;
-    let roof_colour = s3db::colour(t("roof:colour"))
-        .or_else(|| s3db::roof_material(t("roof:material")))
-        .unwrap_or(if flat { s3db::DEFAULT_FLAT_ROOF } else { s3db::DEFAULT_PITCHED_ROOF });
+    let walls = tag_value("building") != Some("roof") && tag_value("building:part") != Some("roof");
+    let wall_colour_key = if tag_value("building:colour").is_some() || !part { "building:colour" } else { "colour" };
+    let material = if tag_value("building:material").is_some() {
+        tag_value("building:material")
+    } else if part {
+        tag_value("material")
+    } else {
+        None
+    };
+    let wall = s3db::colour(tag_value(wall_colour_key)).or_else(|| s3db::wall_material(material)).unwrap_or(s3db::DEFAULT_WALL);
+    let is_flat = shape == Roof::Flat;
+    let roof_colour = s3db::colour(tag_value("roof:colour"))
+        .or_else(|| s3db::roof_material(tag_value("roof:material")))
+        .unwrap_or(if is_flat { s3db::DEFAULT_FLAT_ROOF } else { s3db::DEFAULT_PITCHED_ROOF });
     Spec { min_height, height, levels, inherited, walls, shape, roof, wall, roof_colour }
 }
 
 /// [height or NaN, room for the roof, wall top when height is unknown].
-fn heights(s: &Spec) -> [f64; 3] {
-    if !s.height.is_nan() {
-        return [s.height, (s.height - s.min_height).max(0.0), f64::NAN];
+fn heights(spec: &Spec) -> [f64; 3] {
+    if !spec.height.is_nan() {
+        return [spec.height, (spec.height - spec.min_height).max(0.0), f64::NAN];
     }
-    let walls = if !s.levels.is_nan() { s.levels * s3db::LEVEL } else { s3db::DEFAULT_WALLS.max(s.min_height + s3db::LEVEL) };
-    [f64::NAN, 40.0, walls.max(s.min_height)]
+    let wall_height = if !spec.levels.is_nan() { spec.levels * s3db::LEVEL } else { s3db::DEFAULT_WALLS.max(spec.min_height + s3db::LEVEL) };
+    [f64::NAN, 40.0, wall_height.max(spec.min_height)]
 }
 
 /// Converts Mercator positions to local metres around (lat0, lon0).
@@ -246,39 +269,39 @@ fn heights(s: &Spec) -> [f64; 3] {
 pub struct Local {
     pub lat0: f64,
     pub lon0: f64,
-    kx: f64,
-    ky: f64,
+    metres_per_degree_lon: f64,
+    metres_per_degree_lat: f64,
 }
 
 impl Local {
     pub fn new(lat0: f64, lon0: f64) -> Self {
-        let ky = 6371008.8 * std::f64::consts::PI / 180.0;
-        Local { lat0, lon0, kx: ky * lat0.to_radians().cos(), ky }
+        let metres_per_degree_lat = 6371008.8 * std::f64::consts::PI / 180.0;
+        Local { lat0, lon0, metres_per_degree_lon: metres_per_degree_lat * lat0.to_radians().cos(), metres_per_degree_lat }
     }
 
     pub fn of(&self, merc: P) -> P {
         let (lat, lon) = osm::to_latlon(merc);
-        [(lon - self.lon0) * self.kx, (lat - self.lat0) * self.ky]
+        [(lon - self.lon0) * self.metres_per_degree_lon, (lat - self.lat0) * self.metres_per_degree_lat]
     }
 
     /// Local metres back to Mercator.
-    pub fn merc(&self, p: P) -> P {
-        osm::to_merc(self.lat0 + p[1] / self.ky, self.lon0 + p[0] / self.kx)
+    pub fn merc(&self, local: P) -> P {
+        osm::to_merc(self.lat0 + local[1] / self.metres_per_degree_lat, self.lon0 + local[0] / self.metres_per_degree_lon)
     }
 
     /// A ring in local metres, repeated points dropped; None when fewer than 3 are left.
-    fn ring(&self, r: &[P]) -> Option<Vec<P>> {
-        let mut out: Vec<P> = Vec::with_capacity(r.len());
-        for &m in r {
-            let q = self.of(m);
-            if out.last().is_none_or(|l| roofs::dist2(*l, q) > 1e-8) {
-                out.push(q);
+    fn ring(&self, mercator_ring: &[P]) -> Option<Vec<P>> {
+        let mut local_ring: Vec<P> = Vec::with_capacity(mercator_ring.len());
+        for &merc in mercator_ring {
+            let point = self.of(merc);
+            if local_ring.last().is_none_or(|last| roofs::dist2(*last, point) > 1e-8) {
+                local_ring.push(point);
             }
         }
-        while out.len() > 1 && roofs::dist2(out[0], *out.last().unwrap()) < 1e-8 {
-            out.pop();
+        while local_ring.len() > 1 && roofs::dist2(local_ring[0], *local_ring.last().unwrap()) < 1e-8 {
+            local_ring.pop();
         }
-        (out.len() >= 3).then_some(out)
+        (local_ring.len() >= 3).then_some(local_ring)
     }
 }
 
@@ -297,14 +320,15 @@ impl Solid {
     }
 }
 
-pub fn solids(ds: &DataSet, p: Prim, s: &Spec, local: &Local) -> Vec<Solid> {
-    let mut out = Vec::new();
-    for fp in footprints(ds, p) {
+pub fn solids(dataset: &DataSet, prim: Prim, spec: &Spec, local: &Local) -> Vec<Solid> {
+    let mut solids = Vec::new();
+    for footprint in footprints(dataset, prim) {
         let mut rings: Vec<Vec<P>> = Vec::new();
-        for r in &fp {
-            match local.ring(r) {
-                Some(r) if rings.is_empty() => rings.push(roofs::ccw(r)),
-                Some(r) => rings.push(r),
+        for mercator_ring in &footprint {
+            match local.ring(mercator_ring) {
+                Some(ring) if rings.is_empty() => rings.push(roofs::ccw(ring)),
+                Some(ring) => rings.push(ring),
+                // an unusable outer ring drops the whole footprint
                 None if rings.is_empty() => break,
                 None => {}
             }
@@ -312,42 +336,43 @@ pub fn solids(ds: &DataSet, p: Prim, s: &Spec, local: &Local) -> Vec<Solid> {
         if rings.is_empty() {
             continue;
         }
-        let h = heights(s);
-        let plan = roofs::make(s.shape, &s.roof, &rings[0], rings.len() > 1, h[1]);
-        let wall_top = if h[0].is_nan() { h[2] } else { s.min_height.max(h[0] - plan.height) };
-        out.push(Solid { rings, plan, wall_top });
+        let [height, roof_room, unknown_height_wall_top] = heights(spec);
+        let plan = roofs::make(spec.shape, &spec.roof, &rings[0], rings.len() > 1, roof_room);
+        let wall_top = if height.is_nan() { unknown_height_wall_top } else { spec.min_height.max(height - plan.height) };
+        solids.push(Solid { rings, plan, wall_top });
     }
-    out
+    solids
 }
 
 /// Appends the geometry of one building or part.
-pub fn build(ds: &DataSet, p: Prim, selected: bool, over: Over, local: &Local, out: &mut Mesh) {
-    let s = spec(ds, p, over);
+pub fn build(dataset: &DataSet, prim: Prim, selected: bool, over: Over, local: &Local, out: &mut Mesh) {
+    let spec = spec(dataset, prim, over);
     // a previewed building keeps its true colours: the tint would hide the colour being tried
     let tint = selected && over.is_none();
-    let (wall_c, roof_c) = if tint { (mix(s.wall, SELECTED, 0.3), mix(s.roof_colour, SELECTED, 0.3)) } else { (s.wall, s.roof_colour) };
+    let (wall_colour, roof_colour) =
+        if tint { (mix(spec.wall, SELECTED, 0.3), mix(spec.roof_colour, SELECTED, 0.3)) } else { (spec.wall, spec.roof_colour) };
     let edge = if selected { EDGE_SELECTED } else { EDGE };
-    for so in solids(ds, p, &s, local) {
-        emit(&so.plan, &so.rings, s.min_height, so.wall_top, s.walls, wall_c, roof_c, edge, out);
+    for solid in solids(dataset, prim, &spec, local) {
+        emit(&solid.plan, &solid.rings, spec.min_height, solid.wall_top, spec.walls, wall_colour, roof_colour, edge, out);
     }
 }
 
 /// Local frame centred on a building.
-pub fn local_for(ds: &DataSet, p: Prim) -> Option<Local> {
-    let (lat, lon) = osm::to_latlon(centre(ds, p)?);
+pub fn local_for(dataset: &DataSet, prim: Prim) -> Option<Local> {
+    let (lat, lon) = osm::to_latlon(centre(dataset, prim)?);
     Some(Local::new(lat, lon))
 }
 
 /// roof:height that gives this pitch on this building (its own run: half width, or the whole width for a skillion),
 /// at most the room under its height.
-pub fn roof_height_for(ds: &DataSet, p: Prim, over: Over, degrees: f64) -> Option<f64> {
-    let mut s = spec(ds, p, over);
-    s.roof.height = f64::NAN;
-    s.roof.levels = f64::NAN;
-    s.roof.angle = degrees;
+pub fn roof_height_for(dataset: &DataSet, prim: Prim, over: Over, degrees: f64) -> Option<f64> {
+    let mut spec = spec(dataset, prim, over);
+    spec.roof.height = f64::NAN;
+    spec.roof.levels = f64::NAN;
+    spec.roof.angle = degrees;
     // capped by the room under a tagged height, as renderers do: a taller roof would push the walls underground
-    let local = local_for(ds, p)?;
-    solids(ds, p, &s, &local).first().map(|so| so.plan.height)
+    let local = local_for(dataset, prim)?;
+    solids(dataset, prim, &spec, &local).first().map(|solid| solid.plan.height)
 }
 
 /// What the map shows for a selected building: roof frame and outline in local metres, top and base.
@@ -365,180 +390,218 @@ pub struct Hint {
     pub pitch: f64,
     /// Bearings of the outer walls, in degrees.
     pub walls: Vec<f64>,
-    /// Where the height comes from: "height", "niveaux", "bâtiment" or "défaut".
+    /// Where the height comes from: "height", "levels", "building" (inherited by a part) or "default".
+    /// English identifiers: display them through `i18n::translate`.
     pub source: &'static str,
 }
 
-pub fn hint(ds: &DataSet, p: Prim, over: Over) -> Option<Hint> {
-    let s = spec(ds, p, over);
-    let local = local_for(ds, p)?;
-    let so = solids(ds, p, &s, &local).into_iter().next()?;
-    let frame = roofs::frame(&so.rings[0], &s.roof, s.shape);
-    let source = if s.inherited { "bâtiment" } else if !s.height.is_nan() { "height" } else if !s.levels.is_nan() { "niveaux" } else { "défaut" };
-    let pitch = if s.shape == Roof::Flat || so.plan.run <= 0.0 { 0.0 } else { (so.plan.height / so.plan.run).atan().to_degrees() };
-    let o = &so.rings[0];
-    let walls = (0..o.len())
+pub fn hint(dataset: &DataSet, prim: Prim, over: Over) -> Option<Hint> {
+    let spec = spec(dataset, prim, over);
+    let local = local_for(dataset, prim)?;
+    let solid = solids(dataset, prim, &spec, &local).into_iter().next()?;
+    let frame = roofs::frame(&solid.rings[0], &spec.roof, spec.shape);
+    let source = if spec.inherited {
+        "building"
+    } else if !spec.height.is_nan() {
+        "height"
+    } else if !spec.levels.is_nan() {
+        "levels"
+    } else {
+        "default"
+    };
+    let pitch = if spec.shape == Roof::Flat || solid.plan.run <= 0.0 { 0.0 } else { (solid.plan.height / solid.plan.run).atan().to_degrees() };
+    let outer = &solid.rings[0];
+    let walls = (0..outer.len())
         .filter_map(|i| {
-            let (a, b) = (o[i], o[(i + 1) % o.len()]);
-            ((b[0] - a[0]).hypot(b[1] - a[1]) > 1.0).then(|| (b[0] - a[0]).atan2(b[1] - a[1]).to_degrees().rem_euclid(360.0))
+            let (start, end) = (outer[i], outer[(i + 1) % outer.len()]);
+            ((end[0] - start[0]).hypot(end[1] - start[1]) > 1.0).then(|| (end[0] - start[0]).atan2(end[1] - start[1]).to_degrees().rem_euclid(360.0))
         })
         .collect();
-    Some(Hint { local, shape: s.shape, frame, direction: s.roof.direction, top: so.top(), wall_top: so.wall_top, min_height: s.min_height, pitch, walls, source, outer: so.rings.into_iter().next()? })
+    Some(Hint {
+        local,
+        shape: spec.shape,
+        frame,
+        direction: spec.roof.direction,
+        top: solid.top(),
+        wall_top: solid.wall_top,
+        min_height: spec.min_height,
+        pitch,
+        walls,
+        source,
+        outer: solid.rings.into_iter().next()?,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit(plan: &Plan, rings: &[Vec<P>], min_h: f64, wall_top: f64, walls: bool, wall_c: u32, roof_c: u32, edge: u32, out: &mut Mesh) {
+fn emit(plan: &Plan, rings: &[Vec<P>], min_height: f64, wall_top: f64, walls: bool, wall_colour: u32, roof_colour: u32, edge: u32, out: &mut Mesh) {
     // walls (they follow the roof line: gables come out by themselves)
     if walls {
         for ring in rings {
-            let n = ring.len();
-            for i in 0..n {
-                let (a, b, prev) = (ring[i], ring[(i + 1) % n], ring[(i + n - 1) % n]);
-                wall(plan, a, b, min_h, wall_top, wall_c, edge, out, 0);
-                if corner(prev, a, b) {
-                    out.line([a[0], a[1], min_h], [a[0], a[1], wall_top + plan.at(a[0], a[1])], edge);
+            let count = ring.len();
+            for i in 0..count {
+                let (a, b, previous) = (ring[i], ring[(i + 1) % count], ring[(i + count - 1) % count]);
+                wall(plan, a, b, min_height, wall_top, wall_colour, edge, out, 0);
+                if corner(previous, a, b) {
+                    out.line([a[0], a[1], min_height], [a[0], a[1], wall_top + plan.at(a[0], a[1])], edge);
                 }
             }
         }
-        if min_h > 0.05 {
+        if min_height > 0.05 {
             // floating part: close it from below
-            for t in roofs::trapezoids(rings) {
-                let n = [0.0, 0.0, -1.0];
-                for k in 1..t.len() - 1 {
-                    out.tri([t[0][0], t[0][1], min_h], [t[k][0], t[k][1], min_h], [t[k + 1][0], t[k + 1][1], min_h], n, n, n, wall_c);
+            for piece in roofs::trapezoids(rings) {
+                let down = [0.0, 0.0, -1.0];
+                for k in 1..piece.len() - 1 {
+                    out.tri(
+                        [piece[0][0], piece[0][1], min_height],
+                        [piece[k][0], piece[k][1], min_height],
+                        [piece[k + 1][0], piece[k + 1][1], min_height],
+                        down,
+                        down,
+                        down,
+                        wall_colour,
+                    );
                 }
             }
         }
     }
     if plan.shape == Roof::Onion {
-        onion(plan, &rings[0], wall_top, roof_c, out);
+        onion(plan, &rings[0], wall_top, roof_colour, out);
         if !walls {
             outline(rings, wall_top, edge, out);
         }
         return;
     }
-    // roof faces
-    for (pi, poly) in roofs::faces(plan, rings) {
-        let pl = plan.planes[pi];
-        let flat_n = norm(-pl[0], -pl[1], 1.0);
-        let n = poly.len() as f64;
-        let c = [poly.iter().map(|q| q[0]).sum::<f64>() / n, poly.iter().map(|q| q[1]).sum::<f64>() / n];
-        for k in 0..poly.len() {
+    for (plane_index, polygon) in roofs::faces(plan, rings) {
+        let plane = plan.planes[plane_index];
+        let flat_normal = normalize(-plane[0], -plane[1], 1.0);
+        let count = polygon.len() as f64;
+        let face_centre = [polygon.iter().map(|point| point[0]).sum::<f64>() / count, polygon.iter().map(|point| point[1]).sum::<f64>() / count];
+        for k in 0..polygon.len() {
             // fan from the centre: one triangle per edge, T-junctions included
-            let (q0, q1) = (poly[k], poly[(k + 1) % poly.len()]);
-            let za = |x: f64, y: f64| [x, y, wall_top + plan.at(x, y)];
-            let (a, b, cc) = (za(c[0], c[1]), za(q0[0], q0[1]), za(q1[0], q1[1]));
+            let (edge_start, edge_end) = (polygon[k], polygon[(k + 1) % polygon.len()]);
+            let on_roof = |x: f64, y: f64| [x, y, wall_top + plan.at(x, y)];
+            let (a, b, c) = (on_roof(face_centre[0], face_centre[1]), on_roof(edge_start[0], edge_start[1]), on_roof(edge_end[0], edge_end[1]));
             match &plan.smooth {
-                Some(sm) => out.tri(a, b, cc, sm.normal(a[0], a[1]), sm.normal(b[0], b[1]), sm.normal(cc[0], cc[1]), roof_c),
-                None => out.tri(a, b, cc, flat_n, flat_n, flat_n, roof_c),
+                Some(smooth) => out.tri(a, b, c, smooth.normal(a[0], a[1]), smooth.normal(b[0], b[1]), smooth.normal(c[0], c[1]), roof_colour),
+                None => out.tri(a, b, c, flat_normal, flat_normal, flat_normal, roof_colour),
             }
             // edges: ridges and hips (another plane is lower just across), and the eaves of a wall-less roof
-            let (mx, my, ex, ey) = ((q0[0] + q1[0]) / 2.0, (q0[1] + q1[1]) / 2.0, q1[0] - q0[0], q1[1] - q0[1]);
-            let el = ex.hypot(ey);
-            if el < 1e-4 {
+            let (mid_x, mid_y) = ((edge_start[0] + edge_end[0]) / 2.0, (edge_start[1] + edge_end[1]) / 2.0);
+            let (ex, ey) = (edge_end[0] - edge_start[0], edge_end[1] - edge_start[1]);
+            let edge_length = ex.hypot(ey);
+            if edge_length < 1e-4 {
                 continue;
             }
-            let (ox, oy) = (mx + ey / el * 0.03, my - ex / el * 0.03);
-            let inside = roofs::contains(rings, [ox, oy]);
-            let crease = inside && plan.smooth.is_none() && plan.at(ox, oy) < pl[0] * ox + pl[1] * oy + pl[2] - 1e-3;
+            // 3 cm across the edge, outside this face
+            let (across_x, across_y) = (mid_x + ey / edge_length * 0.03, mid_y - ex / edge_length * 0.03);
+            let inside = roofs::contains(rings, [across_x, across_y]);
+            let crease = inside && plan.smooth.is_none() && plan.at(across_x, across_y) < plane[0] * across_x + plane[1] * across_y + plane[2] - 1e-3;
             if crease || (!inside && !walls) {
-                out.line(b, cc, edge);
+                out.line(b, c, edge);
             }
         }
     }
 }
 
-/// Wall a→b from min_h up to the roof line, split where the lowest roof plane changes.
+/// Wall a→b from min_height up to the roof line, split where the lowest roof plane changes.
 #[allow(clippy::too_many_arguments)]
-fn wall(plan: &Plan, a: P, b: P, min_h: f64, wall_top: f64, col: u32, edge: u32, out: &mut Mesh, depth: u32) {
-    let (ia, ib) = (plan.lowest(a[0], a[1]), plan.lowest(b[0], b[1]));
-    if ia != ib && depth < 24 {
-        let (pa, pb) = (plan.planes[ia], plan.planes[ib]);
-        let g = |p: P| (pa[0] - pb[0]) * p[0] + (pa[1] - pb[1]) * p[1] + pa[2] - pb[2];
-        let (g0, g1) = (g(a), g(b));
-        if g1 > 1e-9 && g0 <= 0.0 {
-            let t = g0 / (g0 - g1);
+fn wall(plan: &Plan, a: P, b: P, min_height: f64, wall_top: f64, colour: u32, edge: u32, out: &mut Mesh, depth: u32) {
+    let (plane_index_a, plane_index_b) = (plan.lowest(a[0], a[1]), plan.lowest(b[0], b[1]));
+    if plane_index_a != plane_index_b && depth < 24 {
+        let (plane_a, plane_b) = (plan.planes[plane_index_a], plan.planes[plane_index_b]);
+        // height of plane a above plane b
+        let difference = |point: P| (plane_a[0] - plane_b[0]) * point[0] + (plane_a[1] - plane_b[1]) * point[1] + plane_a[2] - plane_b[2];
+        let (difference_at_a, difference_at_b) = (difference(a), difference(b));
+        if difference_at_b > 1e-9 && difference_at_a <= 0.0 {
+            let t = difference_at_a / (difference_at_a - difference_at_b);
             if t > 1e-6 && t < 1.0 - 1e-6 {
-                let m = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-                wall(plan, a, m, min_h, wall_top, col, edge, out, depth + 1);
-                wall(plan, m, b, min_h, wall_top, col, edge, out, depth + 1);
+                let split = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                wall(plan, a, split, min_height, wall_top, colour, edge, out, depth + 1);
+                wall(plan, split, b, min_height, wall_top, colour, edge, out, depth + 1);
                 return;
             }
         }
     }
-    let (ta, tb) = (wall_top + plan.at(a[0], a[1]), wall_top + plan.at(b[0], b[1]));
-    let (a0, b0, b1, a1) = ([a[0], a[1], min_h], [b[0], b[1], min_h], [b[0], b[1], min_h.max(tb)], [a[0], a[1], min_h.max(ta)]);
-    if ta - min_h > 0.01 || tb - min_h > 0.01 {
-        out.quad(a0, b0, b1, a1, col);
-        out.line(a1, b1, edge);
-        out.line(a0, b0, edge);
+    let (top_a, top_b) = (wall_top + plan.at(a[0], a[1]), wall_top + plan.at(b[0], b[1]));
+    let (bottom_a, bottom_b, upper_b, upper_a) =
+        ([a[0], a[1], min_height], [b[0], b[1], min_height], [b[0], b[1], min_height.max(top_b)], [a[0], a[1], min_height.max(top_a)]);
+    if top_a - min_height > 0.01 || top_b - min_height > 0.01 {
+        out.quad(bottom_a, bottom_b, upper_b, upper_a, colour);
+        out.line(upper_a, upper_b, edge);
+        out.line(bottom_a, bottom_b, edge);
     }
 }
 
 /// A visible corner between two wall segments (keeps round towers free of vertical lines).
-fn corner(prev: P, a: P, b: P) -> bool {
-    let (x1, y1, x2, y2) = (a[0] - prev[0], a[1] - prev[1], b[0] - a[0], b[1] - a[1]);
-    let l = x1.hypot(y1) * x2.hypot(y2);
-    l > 1e-9 && (x1 * x2 + y1 * y2) / l < 20f64.to_radians().cos()
+fn corner(previous: P, a: P, b: P) -> bool {
+    let (x1, y1, x2, y2) = (a[0] - previous[0], a[1] - previous[1], b[0] - a[0], b[1] - a[1]);
+    let length_product = x1.hypot(y1) * x2.hypot(y2);
+    length_product > 1e-9 && (x1 * x2 + y1 * y2) / length_product < 20f64.to_radians().cos()
 }
 
 fn outline(rings: &[Vec<P>], z: f64, edge: u32, out: &mut Mesh) {
-    for r in rings {
-        for i in 0..r.len() {
-            let (a, b) = (r[i], r[(i + 1) % r.len()]);
+    for ring in rings {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
             out.line([a[0], a[1], z], [b[0], b[1], z], edge);
         }
     }
 }
 
 /// Onion dome: rings of the footprint scaled around its centroid, bulging out then closing to a tip.
-fn onion(plan: &Plan, outer: &[P], wall_top: f64, col: u32, out: &mut Mesh) {
-    let (cx, cy, h) = (plan.cx, plan.cy, plan.height);
-    let prof = &roofs::ONION;
-    let n = outer.len();
-    let pts: Vec<Vec<[f64; 3]>> = prof.iter().map(|pr| outer.iter().map(|p| [cx + (p[0] - cx) * pr[0], cy + (p[1] - cy) * pr[0], wall_top + h * pr[1]]).collect()).collect();
-    let normal = |p: [f64; 3], k: usize| {
-        let (dx, dy) = (p[0] - cx, p[1] - cy);
-        let m = dx.hypot(dy);
-        if m < 1e-6 {
+fn onion(plan: &Plan, outer: &[P], wall_top: f64, colour: u32, out: &mut Mesh) {
+    let (cx, cy, height) = (plan.cx, plan.cy, plan.height);
+    let profile = &roofs::ONION;
+    let count = outer.len();
+    let rings: Vec<Vec<[f64; 3]>> = profile
+        .iter()
+        .map(|&[scale, height_fraction]| {
+            outer.iter().map(|point| [cx + (point[0] - cx) * scale, cy + (point[1] - cy) * scale, wall_top + height * height_fraction]).collect()
+        })
+        .collect();
+    let normal = |point: [f64; 3], profile_index: usize| {
+        let (dx, dy) = (point[0] - cx, point[1] - cy);
+        let distance = dx.hypot(dy);
+        if distance < 1e-6 {
             return [0.0, 0.0, 1.0];
         }
-        let (k0, k1) = (k.saturating_sub(1), (k + 1).min(prof.len() - 1));
-        let (dr, dz) = ((prof[k1][0] - prof[k0][0]) * plan.radius, (prof[k1][1] - prof[k0][1]) * h);
-        norm(dx / m * dz, dy / m * dz, -dr)
+        let (below, above) = (profile_index.saturating_sub(1), (profile_index + 1).min(profile.len() - 1));
+        let (radius_change, height_change) = ((profile[above][0] - profile[below][0]) * plan.radius, (profile[above][1] - profile[below][1]) * height);
+        normalize(dx / distance * height_change, dy / distance * height_change, -radius_change)
     };
-    for k in 0..prof.len() - 1 {
-        for i in 0..n {
-            let (a, b, c, d) = (pts[k][i], pts[k][(i + 1) % n], pts[k + 1][(i + 1) % n], pts[k + 1][i]);
-            out.tri(a, b, c, normal(a, k), normal(b, k), normal(c, k + 1), col);
-            if prof[k + 1][0] > 0.0 {
-                out.tri(a, c, d, normal(a, k), normal(c, k + 1), normal(d, k + 1), col);
+    for k in 0..profile.len() - 1 {
+        for i in 0..count {
+            let (a, b, c, d) = (rings[k][i], rings[k][(i + 1) % count], rings[k + 1][(i + 1) % count], rings[k + 1][i]);
+            out.tri(a, b, c, normal(a, k), normal(b, k), normal(c, k + 1), colour);
+            if profile[k + 1][0] > 0.0 {
+                out.tri(a, c, d, normal(a, k), normal(c, k + 1), normal(d, k + 1), colour);
             }
         }
     }
 }
 
-fn norm(x: f64, y: f64, z: f64) -> [f64; 3] {
-    let l = (x * x + y * y + z * z).sqrt();
-    [x / l, y / l, z / l]
+fn normalize(x: f64, y: f64, z: f64) -> [f64; 3] {
+    let length = (x * x + y * y + z * z).sqrt();
+    [x / length, y / length, z / length]
 }
 
+/// `a` blended towards `b` by `t` (0..1), per 8-bit channel of 0xRRGGBB colours.
 pub fn mix(a: u32, b: u32, t: f64) -> u32 {
-    let ch = |c: u32, s: u32| ((c >> s) & 255) as f64;
-    let m = |s: u32| ((ch(a, s) * (1.0 - t) + ch(b, s) * t).round() as u32) << s;
-    m(16) | m(8) | m(0)
+    let channel = |colour: u32, shift: u32| ((colour >> shift) & 255) as f64;
+    let blend = |shift: u32| ((channel(a, shift) * (1.0 - t) + channel(b, shift) * t).round() as u32) << shift;
+    blend(16) | blend(8) | blend(0)
 }
 
-/// Kind check used by the scene: members of relations that are areas.
-pub fn is_way_member(ds: &DataSet, r: u32) -> impl Iterator<Item = u32> + '_ {
-    ds.rels[r as usize].members.iter().filter(|m| m.kind == Kind::Way).filter_map(|m| match ds.by_id(Kind::Way, m.id) {
-        Some(Prim::Way(w)) => Some(w),
+/// The way members of a relation, as way indices.
+pub fn is_way_member(dataset: &DataSet, relation: u32) -> impl Iterator<Item = u32> + '_ {
+    dataset.rels[relation as usize].members.iter().filter(|member| member.kind == Kind::Way).filter_map(|member| match dataset.by_id(Kind::Way, member.id) {
+        Some(Prim::Way(way)) => Some(way),
         _ => None,
     })
 }
 
 /// Walls and roof of one footprint in local metres (tests).
 #[cfg(test)]
-pub fn emit_for_test(plan: &Plan, rings: &[Vec<P>], min_h: f64, wall_top: f64, out: &mut Mesh) {
-    emit(plan, rings, min_h, wall_top, true, s3db::DEFAULT_WALL, s3db::DEFAULT_PITCHED_ROOF, EDGE, out);
+pub fn emit_for_test(plan: &Plan, rings: &[Vec<P>], min_height: f64, wall_top: f64, out: &mut Mesh) {
+    emit(plan, rings, min_height, wall_top, true, s3db::DEFAULT_WALL, s3db::DEFAULT_PITCHED_ROOF, EDGE, out);
 }

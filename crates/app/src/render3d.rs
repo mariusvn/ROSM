@@ -8,24 +8,25 @@ use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;
 
-pub const SHADOW_SIZE: u32 = 2048;
-const MSAA: u32 = 4;
+pub const SHADOW_MAP_SIZE: u32 = 2048;
+const MSAA_SAMPLES: u32 = 4;
 // egui shows the texture's bytes as they are (gamma space, premultiplied): colours are written unconverted
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const AO: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Towards the sun: south-west, 45° up.
 pub const SUN: [f32; 3] = [-0.45, -0.55, 0.70];
 pub const SKY: [f32; 3] = [0.80, 0.85, 0.90];
-const KERNEL: usize = 24;
+const SSAO_KERNEL_SIZE: usize = 24;
 
+/// Mirrors the WGSL struct `U` field for field.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniform {
-    mvp: M4,
-    light: M4,
-    proj: M4,
-    inv_proj: M4,
+    mvp: Mat4,
+    light: Mat4,
+    proj: Mat4,
+    inv_proj: Mat4,
     /// xyz towards the sun, w: shadow lookup offset along the normal
     sun: [f32; 4],
     eye: [f32; 4],
@@ -38,13 +39,13 @@ struct Uniform {
     flags: [f32; 4],
 }
 
-const COMMON: &str = r#"
+const UNIFORM_WGSL: &str = r#"
 struct U { mvp: mat4x4f, light: mat4x4f, proj: mat4x4f, inv_proj: mat4x4f, sun: vec4f, eye: vec4f, sky: vec4f, fog: vec4f, ao: vec4f, flags: vec4f };
 @group(0) @binding(0) var<uniform> u: U;
 "#;
 
-/// View-space position from the pre-pass depth; `dmap` is declared by the module.
-const DEPTH_FNS: &str = r#"
+/// View-space position from the pre-pass depth; `dmap` is declared by the module that includes this.
+const DEPTH_HELPERS_WGSL: &str = r#"
 fn depth_at(t: vec2f) -> f32 {
     let s = vec2i(clamp(t * u.ao.xy, vec2f(0.0), u.ao.xy - 1.0));
     return textureLoad(dmap, s, 0);
@@ -59,7 +60,7 @@ fn view_pos(t: vec2f) -> vec3f {
 }
 "#;
 
-const MAIN: &str = r#"
+const MAIN_WGSL: &str = r#"
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_s: sampler_comparison;
 @group(1) @binding(2) var ao_tex: texture_2d<f32>;
@@ -115,7 +116,7 @@ struct LO { @builtin(position) pos: vec4f, @location(0) c: vec3f };
 @fragment fn fs_line(i: LO) -> @location(0) vec4f { return vec4f(i.c * u.fog.w, u.fog.w); }
 "#;
 
-const SSAO: &str = r#"
+const SSAO_WGSL: &str = r#"
 @group(1) @binding(0) var dmap: texture_depth_2d;
 
 @fragment fn fs_ssao(@builtin(position) pos: vec4f) -> @location(0) vec4f {
@@ -157,7 +158,7 @@ const SSAO: &str = r#"
 }
 "#;
 
-const BLUR: &str = r#"
+const BLUR_WGSL: &str = r#"
 @group(1) @binding(0) var ao_raw: texture_2d<f32>;
 @group(1) @binding(1) var dmap: texture_depth_2d;
 
@@ -181,177 +182,184 @@ const BLUR: &str = r#"
 }
 "#;
 
-/// Hemisphere samples, denser near the centre (fixed seed: the same picture every time).
-fn kernel() -> String {
+/// WGSL constants for the SSAO hemisphere samples, denser near the centre (fixed seed: the same picture every time).
+fn ssao_kernel_wgsl() -> String {
     let mut seed = 7u64;
-    let mut rnd = || {
+    let mut next_random = || {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (seed >> 33) as f64 / (1u64 << 31) as f64
     };
-    let mut v = Vec::new();
-    for i in 0..KERNEL {
-        let (x, y, z) = (rnd() * 2.0 - 1.0, rnd() * 2.0 - 1.0, rnd().max(0.05));
-        let l = (x * x + y * y + z * z).sqrt();
-        let s = i as f64 / KERNEL as f64;
-        let s = 0.1 + 0.9 * s * s;
-        v.push(format!("vec3f({:.5}, {:.5}, {:.5})", x / l * s, y / l * s, z / l * s));
+    let mut samples = Vec::new();
+    for i in 0..SSAO_KERNEL_SIZE {
+        let (x, y, z) = (next_random() * 2.0 - 1.0, next_random() * 2.0 - 1.0, next_random().max(0.05));
+        let length = (x * x + y * y + z * z).sqrt();
+        let progress = i as f64 / SSAO_KERNEL_SIZE as f64;
+        let scale = 0.1 + 0.9 * progress * progress;
+        samples.push(format!("vec3f({:.5}, {:.5}, {:.5})", x / length * scale, y / length * scale, z / length * scale));
     }
-    format!("const KERNEL_N: i32 = {KERNEL};\nvar<private> K: array<vec3f, {KERNEL}> = array<vec3f, {KERNEL}>({});\n", v.join(", "))
+    format!("const KERNEL_N: i32 = {SSAO_KERNEL_SIZE};\nvar<private> K: array<vec3f, {SSAO_KERNEL_SIZE}> = array<vec3f, {SSAO_KERNEL_SIZE}>({});\n", samples.join(", "))
 }
 
-pub struct Gpu {
-    main: wgpu::RenderPipeline,
-    shadow_pipe: wgpu::RenderPipeline,
-    pre: wgpu::RenderPipeline,
-    line: wgpu::RenderPipeline,
-    ssao: wgpu::RenderPipeline,
-    blur: wgpu::RenderPipeline,
-    ubuf: wgpu::Buffer,
-    ubind: wgpu::BindGroup,
-    shadow: wgpu::TextureView,
-    cmp: wgpu::Sampler,
-    main_bgl: wgpu::BindGroupLayout,
-    ssao_bgl: wgpu::BindGroupLayout,
-    blur_bgl: wgpu::BindGroupLayout,
+/// Pipelines and size-independent resources, shared by every render target.
+pub struct Renderer3d {
+    main_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
+    depth_prepass_pipeline: wgpu::RenderPipeline,
+    edge_pipeline: wgpu::RenderPipeline,
+    ssao_pipeline: wgpu::RenderPipeline,
+    blur_pipeline: wgpu::RenderPipeline,
+    uniform_buffer: wgpu::Buffer,
+    uniform_bind_group: wgpu::BindGroup,
+    shadow_map: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    main_layout: wgpu::BindGroupLayout,
+    ssao_layout: wgpu::BindGroupLayout,
+    blur_layout: wgpu::BindGroupLayout,
 }
 
-/// Geometry on the GPU: triangles (9 floats per vertex) and edge lines (6 floats per vertex).
+/// Geometry on the GPU: triangles (9 floats per vertex) and edge lines (6 floats per vertex), with vertex counts.
 #[derive(Default)]
-pub struct Geo {
-    tri: Option<(wgpu::Buffer, u32)>,
-    lines: Option<(wgpu::Buffer, u32)>,
+pub struct GpuMesh {
+    triangles: Option<(wgpu::Buffer, u32)>,
+    edge_lines: Option<(wgpu::Buffer, u32)>,
 }
 
-impl Geo {
-    pub fn new(dev: &wgpu::Device, m: &b3d::Mesh) -> Geo {
-        let buf = |data: &[f32], label| (!data.is_empty()).then(|| dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::VERTEX }));
-        Geo {
-            tri: buf(&m.tri, "3d tri").map(|b| (b, (m.tri.len() / b3d::TRI_STRIDE) as u32)),
-            lines: buf(&m.line, "3d lines").map(|b| (b, (m.line.len() / b3d::LINE_STRIDE) as u32)),
+impl GpuMesh {
+    pub fn new(device: &wgpu::Device, mesh: &b3d::Mesh) -> GpuMesh {
+        let vertex_buffer = |data: &[f32], label| (!data.is_empty()).then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::VERTEX }));
+        GpuMesh {
+            triangles: vertex_buffer(&mesh.tri, "3d tri").map(|buffer| (buffer, (mesh.tri.len() / b3d::TRI_STRIDE) as u32)),
+            edge_lines: vertex_buffer(&mesh.line, "3d lines").map(|buffer| (buffer, (mesh.line.len() / b3d::LINE_STRIDE) as u32)),
         }
     }
 }
 
 /// An offscreen picture shown by egui, with its own working textures.
-pub struct Target {
+pub struct RenderTarget {
     pub size: [u32; 2],
-    pub id: egui::TextureId,
-    color: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    resolve: wgpu::TextureView,
-    depth1: wgpu::TextureView,
+    pub texture_id: egui::TextureId,
+    msaa_color: wgpu::TextureView,
+    msaa_depth: wgpu::TextureView,
+    /// The single-sample picture egui displays.
+    resolved_color: wgpu::TextureView,
+    prepass_depth: wgpu::TextureView,
     ao_raw: wgpu::TextureView,
-    ao: wgpu::TextureView,
-    main_bind: wgpu::BindGroup,
-    ssao_bind: wgpu::BindGroup,
-    blur_bind: wgpu::BindGroup,
+    ao_blurred: wgpu::TextureView,
+    main_bind_group: wgpu::BindGroup,
+    ssao_bind_group: wgpu::BindGroup,
+    blur_bind_group: wgpu::BindGroup,
 }
 
-/// How a picture is looked at.
-pub struct Shot {
-    pub view: M4,
-    pub proj: M4,
+/// Where a picture is taken from and how it is lit.
+pub struct Viewpoint {
+    pub view: Mat4,
+    pub proj: Mat4,
     pub eye: [f32; 3],
     /// Centre of the shadow map and its half size (m).
     pub focus: [f32; 3],
-    pub shadow_r: f32,
+    pub shadow_radius: f32,
+    /// Fog start and end distances (m).
     pub fog: [f32; 2],
     pub ao_radius: f32,
+    /// Distance (m) beyond which the occlusion fades out.
     pub ao_fade: f32,
 }
 
-pub struct Opts {
+pub struct RenderOptions {
     pub shadows: bool,
     pub edges: bool,
     pub ao: bool,
-    pub clear: [f64; 4],
+    pub clear_color: [f64; 4],
 }
 
-impl Gpu {
-    pub fn new(dev: &wgpu::Device) -> Gpu {
-        let module = |label, src: String| dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
-        let main_mod = module("3d main", format!("{COMMON}{MAIN}"));
-        let ssao_mod = module("3d ssao", format!("{COMMON}{}{SSAO}{DEPTH_FNS}", kernel()));
-        let blur_mod = module("3d blur", format!("{COMMON}{BLUR}{DEPTH_FNS}"));
-        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
-        let depth_tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-        let float_tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-        let frag = wgpu::ShaderStages::FRAGMENT;
-        let ubgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+impl Renderer3d {
+    pub fn new(device: &wgpu::Device) -> Renderer3d {
+        let shader_module = |label, source: String| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let main_module = shader_module("3d main", format!("{UNIFORM_WGSL}{MAIN_WGSL}"));
+        let ssao_module = shader_module("3d ssao", format!("{UNIFORM_WGSL}{}{SSAO_WGSL}{DEPTH_HELPERS_WGSL}", ssao_kernel_wgsl()));
+        let blur_module = shader_module("3d blur", format!("{UNIFORM_WGSL}{BLUR_WGSL}{DEPTH_HELPERS_WGSL}"));
+        let layout_entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+        let depth_texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let float_texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("3d u"),
-            entries: &[entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
+            entries: &[layout_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
         });
-        let main_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let main_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("3d main"),
-            entries: &[entry(0, frag, depth_tex), entry(1, frag, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), entry(2, frag, float_tex)],
+            entries: &[layout_entry(0, fragment, depth_texture), layout_entry(1, fragment, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), layout_entry(2, fragment, float_texture)],
         });
-        let ssao_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("3d ssao"), entries: &[entry(0, frag, depth_tex)] });
-        let blur_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("3d blur"), entries: &[entry(0, frag, float_tex), entry(1, frag, depth_tex)] });
-        let ubuf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("3d u"), size: std::mem::size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let ubind = dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &ubgl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }] });
-        let shadow = texture(dev, "3d shadow", [SHADOW_SIZE; 2], DEPTH, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-        let cmp = dev.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
-        let layout = |groups: &[&wgpu::BindGroupLayout]| {
-            let g: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(|g| Some(*g)).collect();
-            dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &g, immediate_size: 0 })
+        let ssao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("3d ssao"), entries: &[layout_entry(0, fragment, depth_texture)] });
+        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("3d blur"), entries: &[layout_entry(0, fragment, float_texture), layout_entry(1, fragment, depth_texture)] });
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("3d u"), size: std::mem::size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &uniform_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }] });
+        let shadow_map = texture(device, "3d shadow", [SHADOW_MAP_SIZE; 2], DEPTH_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
+        let pipeline_layout = |groups: &[&wgpu::BindGroupLayout]| {
+            let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(|group| Some(*group)).collect();
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &bind_group_layouts, immediate_size: 0 })
         };
-        let (main_l, u_l, ssao_l, blur_l) = (layout(&[&ubgl, &main_bgl]), layout(&[&ubgl]), layout(&[&ubgl, &ssao_bgl]), layout(&[&ubgl, &blur_bgl]));
-        let tri_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
-        let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-        let tri_buf = [wgpu::VertexBufferLayout { array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex, attributes: &tri_attrs }];
-        let line_buf = [wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &line_attrs }];
-        let depth_state = |write: bool, compare, bias: wgpu::DepthBiasState| Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: Default::default(), bias });
-        let msaa = wgpu::MultisampleState { count: MSAA, mask: !0, alpha_to_coverage_enabled: false };
-        let one = wgpu::MultisampleState::default();
+        let main_pipeline_layout = pipeline_layout(&[&uniform_layout, &main_layout]);
+        let uniform_only_layout = pipeline_layout(&[&uniform_layout]);
+        let ssao_pipeline_layout = pipeline_layout(&[&uniform_layout, &ssao_layout]);
+        let blur_pipeline_layout = pipeline_layout(&[&uniform_layout, &blur_layout]);
+        let triangle_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
+        let line_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let triangle_buffers = [wgpu::VertexBufferLayout { array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex, attributes: &triangle_attributes }];
+        let line_buffers = [wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &line_attributes }];
+        let depth_state = |write: bool, compare, bias: wgpu::DepthBiasState| Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: Default::default(), bias });
+        let multisampled = wgpu::MultisampleState { count: MSAA_SAMPLES, mask: !0, alpha_to_coverage_enabled: false };
+        let single_sample = wgpu::MultisampleState::default();
         // pushed back a little so the edges drawn after them win the depth test
-        let push = wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 };
-        let pipe = |label, layout: &wgpu::PipelineLayout, m: &wgpu::ShaderModule, vs, buffers: &[wgpu::VertexBufferLayout], prim: wgpu::PrimitiveTopology, ds, ms, fs: Option<(&str, wgpu::ColorTargetState)>| {
-            let targets = fs.as_ref().map(|f| [Some(f.1.clone())]);
-            dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let faces_behind_edges = wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 };
+        let pipeline = |label, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, vertex_entry, buffers: &[wgpu::VertexBufferLayout], topology: wgpu::PrimitiveTopology, depth_stencil, multisample, fragment: Option<(&str, wgpu::ColorTargetState)>| {
+            let targets = fragment.as_ref().map(|fragment| [Some(fragment.1.clone())]);
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
-                vertex: wgpu::VertexState { module: m, entry_point: Some(vs), compilation_options: Default::default(), buffers },
-                primitive: wgpu::PrimitiveState { topology: prim, ..Default::default() },
-                depth_stencil: ds,
-                multisample: ms,
-                fragment: fs.as_ref().map(|f| wgpu::FragmentState { module: m, entry_point: Some(f.0), compilation_options: Default::default(), targets: targets.as_ref().unwrap() }),
+                vertex: wgpu::VertexState { module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers },
+                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+                depth_stencil,
+                multisample,
+                fragment: fragment.as_ref().map(|fragment| wgpu::FragmentState { module, entry_point: Some(fragment.0), compilation_options: Default::default(), targets: targets.as_ref().unwrap() }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let tris = wgpu::PrimitiveTopology::TriangleList;
-        let main = pipe("3d main", &main_l, &main_mod, "vs_main", &tri_buf, tris, depth_state(true, wgpu::CompareFunction::Less, push), msaa, Some(("fs_main", COLOR.into())));
-        let shadow_pipe = pipe("3d shadow", &u_l, &main_mod, "vs_shadow", &tri_buf, tris, depth_state(true, wgpu::CompareFunction::Less, wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 }), one, None);
-        let pre = pipe("3d pre", &u_l, &main_mod, "vs_pre", &tri_buf, tris, depth_state(true, wgpu::CompareFunction::Less, Default::default()), one, None);
-        let blend = wgpu::ColorTargetState { format: COLOR, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL };
-        let line = pipe("3d lines", &u_l, &main_mod, "vs_line", &line_buf, wgpu::PrimitiveTopology::LineList, depth_state(false, wgpu::CompareFunction::LessEqual, Default::default()), msaa, Some(("fs_line", blend)));
-        let ssao = pipe("3d ssao", &ssao_l, &ssao_mod, "vs_quad", &[], tris, None, one, Some(("fs_ssao", AO.into())));
-        let blur = pipe("3d blur", &blur_l, &blur_mod, "vs_quad", &[], tris, None, one, Some(("fs_blur", AO.into())));
-        Gpu { main, shadow_pipe, pre, line, ssao, blur, ubuf, ubind, shadow, cmp, main_bgl, ssao_bgl, blur_bgl }
+        let triangle_list = wgpu::PrimitiveTopology::TriangleList;
+        let main_pipeline = pipeline("3d main", &main_pipeline_layout, &main_module, "vs_main", &triangle_buffers, triangle_list, depth_state(true, wgpu::CompareFunction::Less, faces_behind_edges), multisampled, Some(("fs_main", COLOR_FORMAT.into())));
+        let shadow_pipeline = pipeline("3d shadow", &uniform_only_layout, &main_module, "vs_shadow", &triangle_buffers, triangle_list, depth_state(true, wgpu::CompareFunction::Less, wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 }), single_sample, None);
+        let depth_prepass_pipeline = pipeline("3d pre", &uniform_only_layout, &main_module, "vs_pre", &triangle_buffers, triangle_list, depth_state(true, wgpu::CompareFunction::Less, Default::default()), single_sample, None);
+        let premultiplied_blend = wgpu::ColorTargetState { format: COLOR_FORMAT, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL };
+        let edge_pipeline = pipeline("3d lines", &uniform_only_layout, &main_module, "vs_line", &line_buffers, wgpu::PrimitiveTopology::LineList, depth_state(false, wgpu::CompareFunction::LessEqual, Default::default()), multisampled, Some(("fs_line", premultiplied_blend)));
+        let ssao_pipeline = pipeline("3d ssao", &ssao_pipeline_layout, &ssao_module, "vs_quad", &[], triangle_list, None, single_sample, Some(("fs_ssao", AO_FORMAT.into())));
+        let blur_pipeline = pipeline("3d blur", &blur_pipeline_layout, &blur_module, "vs_quad", &[], triangle_list, None, single_sample, Some(("fs_blur", AO_FORMAT.into())));
+        Renderer3d { main_pipeline, shadow_pipeline, depth_prepass_pipeline, edge_pipeline, ssao_pipeline, blur_pipeline, uniform_buffer, uniform_bind_group, shadow_map, shadow_sampler, main_layout, ssao_layout, blur_layout }
     }
 
-    pub fn render(&self, dev: &wgpu::Device, queue: &wgpu::Queue, t: &Target, geo: &Geo, s: &Shot, o: &Opts) {
-        let sun = norm(SUN);
-        let sr = s.shadow_r;
-        let f = s.focus;
-        let l_eye = [f[0] + sun[0] * sr * 2.0, f[1] + sun[1] * sr * 2.0, f[2] + sun[2] * sr * 2.0];
-        let light = mul(&ortho(-sr, sr, -sr, sr, 0.1, sr * 4.0), &look_at(l_eye, f, [0.0, 0.0, 1.0]));
-        let u = Uniform {
-            mvp: mul(&s.proj, &s.view),
+    pub fn render(&self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, mesh: &GpuMesh, viewpoint: &Viewpoint, options: &RenderOptions) {
+        let sun = normalize(SUN);
+        let shadow_radius = viewpoint.shadow_radius;
+        let focus = viewpoint.focus;
+        let light_eye = [focus[0] + sun[0] * shadow_radius * 2.0, focus[1] + sun[1] * shadow_radius * 2.0, focus[2] + sun[2] * shadow_radius * 2.0];
+        let light = mat_mul(&ortho(-shadow_radius, shadow_radius, -shadow_radius, shadow_radius, 0.1, shadow_radius * 4.0), &look_at(light_eye, focus, [0.0, 0.0, 1.0]));
+        let uniform = Uniform {
+            mvp: mat_mul(&viewpoint.proj, &viewpoint.view),
             light,
-            proj: s.proj,
-            inv_proj: invert(&s.proj),
-            sun: [sun[0], sun[1], sun[2], 2.0 * sr / SHADOW_SIZE as f32 * 1.5],
-            eye: [s.eye[0], s.eye[1], s.eye[2], 0.0],
+            proj: viewpoint.proj,
+            inv_proj: invert(&viewpoint.proj),
+            sun: [sun[0], sun[1], sun[2], 2.0 * shadow_radius / SHADOW_MAP_SIZE as f32 * 1.5],
+            eye: [viewpoint.eye[0], viewpoint.eye[1], viewpoint.eye[2], 0.0],
             sky: [SKY[0], SKY[1], SKY[2], 0.0],
-            fog: [s.fog[0], s.fog[1], o.shadows as u8 as f32, 0.55],
-            ao: [t.size[0] as f32, t.size[1] as f32, s.ao_radius, s.ao_fade],
-            flags: [o.ao as u8 as f32, 0.0, 0.0, 0.0],
+            fog: [viewpoint.fog[0], viewpoint.fog[1], options.shadows as u8 as f32, 0.55],
+            ao: [target.size[0] as f32, target.size[1] as f32, viewpoint.ao_radius, viewpoint.ao_fade],
+            flags: [options.ao as u8 as f32, 0.0, 0.0, 0.0],
         };
-        queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&u));
-        let mut enc = dev.create_command_encoder(&Default::default());
-        let depth_pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, draw: bool| {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let depth_pass = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, depth_pipeline: &wgpu::RenderPipeline, draw: bool| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("3d depth"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
@@ -359,18 +367,18 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let (Some((b, n)), true) = (&geo.tri, draw) {
-                pass.set_pipeline(pipe);
-                pass.set_bind_group(0, &self.ubind, &[]);
-                pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..*n, 0..1);
+            if let (Some((buffer, vertex_count)), true) = (&mesh.triangles, draw) {
+                pass.set_pipeline(depth_pipeline);
+                pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..*vertex_count, 0..1);
             }
         };
-        depth_pass(&mut enc, &self.shadow, &self.shadow_pipe, o.shadows);
-        if o.ao {
-            depth_pass(&mut enc, &t.depth1, &self.pre, true);
-            for (view, pipe, bind) in [(&t.ao_raw, &self.ssao, &t.ssao_bind), (&t.ao, &self.blur, &t.blur_bind)] {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        depth_pass(&mut encoder, &self.shadow_map, &self.shadow_pipeline, options.shadows);
+        if options.ao {
+            depth_pass(&mut encoder, &target.prepass_depth, &self.depth_prepass_pipeline, true);
+            for (view, ao_pipeline, bind_group) in [(&target.ao_raw, &self.ssao_pipeline, &target.ssao_bind_group), (&target.ao_blurred, &self.blur_pipeline, &target.blur_bind_group)] {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("3d ao"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store } })],
                     depth_stencil_attachment: None,
@@ -378,91 +386,92 @@ impl Gpu {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(pipe);
-                pass.set_bind_group(0, &self.ubind, &[]);
-                pass.set_bind_group(1, bind, &[]);
+                pass.set_pipeline(ao_pipeline);
+                pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+                pass.set_bind_group(1, bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
         }
         {
-            let c = o.clear;
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let clear = options.clear_color;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("3d main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.color,
+                    view: &target.msaa_color,
                     depth_slice: None,
-                    resolve_target: Some(&t.resolve),
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0], g: c[1], b: c[2], a: c[3] }), store: wgpu::StoreOp::Discard },
+                    resolve_target: Some(&target.resolved_color),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: clear[0], g: clear[1], b: clear[2], a: clear[3] }), store: wgpu::StoreOp::Discard },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &target.msaa_depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some((b, n)) = &geo.tri {
-                pass.set_pipeline(&self.main);
-                pass.set_bind_group(0, &self.ubind, &[]);
-                pass.set_bind_group(1, &t.main_bind, &[]);
-                pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..*n, 0..1);
+            if let Some((buffer, vertex_count)) = &mesh.triangles {
+                pass.set_pipeline(&self.main_pipeline);
+                pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+                pass.set_bind_group(1, &target.main_bind_group, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..*vertex_count, 0..1);
             }
-            if let (Some((b, n)), true) = (&geo.lines, o.edges) {
-                pass.set_pipeline(&self.line);
-                pass.set_bind_group(0, &self.ubind, &[]);
-                pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..*n, 0..1);
+            if let (Some((buffer, vertex_count)), true) = (&mesh.edge_lines, options.edges) {
+                pass.set_pipeline(&self.edge_pipeline);
+                pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..*vertex_count, 0..1);
             }
         }
-        queue.submit([enc.finish()]);
+        queue.submit([encoder.finish()]);
     }
 }
 
-fn texture(dev: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages) -> wgpu::TextureView {
-    dev.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: samples,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-    })
-    .create_view(&Default::default())
+fn texture(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat, sample_count: u32, usage: wgpu::TextureUsages) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
 }
 
-impl Target {
-    /// `old`: the egui texture id to reuse.
-    pub fn new(g: &Gpu, dev: &wgpu::Device, renderer: &mut egui_wgpu::Renderer, size: [u32; 2], old: Option<egui::TextureId>) -> Target {
-        use wgpu::TextureUsages as T;
-        let color = texture(dev, "3d color", size, COLOR, MSAA, T::RENDER_ATTACHMENT);
-        let depth = texture(dev, "3d depth", size, DEPTH, MSAA, T::RENDER_ATTACHMENT);
-        let resolve = texture(dev, "3d resolve", size, COLOR, 1, T::RENDER_ATTACHMENT | T::TEXTURE_BINDING);
-        let depth1 = texture(dev, "3d depth1", size, DEPTH, 1, T::RENDER_ATTACHMENT | T::TEXTURE_BINDING);
-        let ao_raw = texture(dev, "3d ao raw", size, AO, 1, T::RENDER_ATTACHMENT | T::TEXTURE_BINDING);
-        let ao = texture(dev, "3d ao", size, AO, 1, T::RENDER_ATTACHMENT | T::TEXTURE_BINDING);
-        let bind = |layout, views: &[wgpu::BindingResource]| {
-            let entries: Vec<wgpu::BindGroupEntry> = views.iter().enumerate().map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() }).collect();
-            dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+impl RenderTarget {
+    /// `reused_texture_id`: an egui texture id to point at the new picture instead of registering a new one.
+    pub fn new(renderer: &Renderer3d, device: &wgpu::Device, egui_renderer: &mut egui_wgpu::Renderer, size: [u32; 2], reused_texture_id: Option<egui::TextureId>) -> RenderTarget {
+        use wgpu::TextureUsages as Usage;
+        let msaa_color = texture(device, "3d color", size, COLOR_FORMAT, MSAA_SAMPLES, Usage::RENDER_ATTACHMENT);
+        let msaa_depth = texture(device, "3d depth", size, DEPTH_FORMAT, MSAA_SAMPLES, Usage::RENDER_ATTACHMENT);
+        let resolved_color = texture(device, "3d resolve", size, COLOR_FORMAT, 1, Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING);
+        let prepass_depth = texture(device, "3d depth1", size, DEPTH_FORMAT, 1, Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING);
+        let ao_raw = texture(device, "3d ao raw", size, AO_FORMAT, 1, Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING);
+        let ao_blurred = texture(device, "3d ao", size, AO_FORMAT, 1, Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING);
+        let bind_group = |layout, resources: &[wgpu::BindingResource]| {
+            let entries: Vec<wgpu::BindGroupEntry> = resources.iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource: resource.clone() }).collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
         };
-        use wgpu::BindingResource::{Sampler, TextureView as V};
-        let main_bind = bind(&g.main_bgl, &[V(&g.shadow), Sampler(&g.cmp), V(&ao)]);
-        let ssao_bind = bind(&g.ssao_bgl, &[V(&depth1)]);
-        let blur_bind = bind(&g.blur_bgl, &[V(&ao_raw), V(&depth1)]);
-        let id = match old {
+        use wgpu::BindingResource::{Sampler, TextureView};
+        let main_bind_group = bind_group(&renderer.main_layout, &[TextureView(&renderer.shadow_map), Sampler(&renderer.shadow_sampler), TextureView(&ao_blurred)]);
+        let ssao_bind_group = bind_group(&renderer.ssao_layout, &[TextureView(&prepass_depth)]);
+        let blur_bind_group = bind_group(&renderer.blur_layout, &[TextureView(&ao_raw), TextureView(&prepass_depth)]);
+        let texture_id = match reused_texture_id {
             Some(id) => {
-                renderer.update_egui_texture_from_wgpu_texture(dev, &resolve, wgpu::FilterMode::Linear, id);
+                egui_renderer.update_egui_texture_from_wgpu_texture(device, &resolved_color, wgpu::FilterMode::Linear, id);
                 id
             }
-            None => renderer.register_native_texture(dev, &resolve, wgpu::FilterMode::Linear),
+            None => egui_renderer.register_native_texture(device, &resolved_color, wgpu::FilterMode::Linear),
         };
-        Target { size, id, color, depth, resolve, depth1, ao_raw, ao, main_bind, ssao_bind, blur_bind }
+        RenderTarget { size, texture_id, msaa_color, msaa_depth, resolved_color, prepass_depth, ao_raw, ao_blurred, main_bind_group, ssao_bind_group, blur_bind_group }
     }
 }
 
 // ---------- maths (column-major, depth 0..1) ----------
 
-pub type M4 = [[f32; 4]; 4];
+pub type Mat4 = [[f32; 4]; 4];
 
 pub fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
@@ -470,37 +479,47 @@ pub fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-pub fn norm(a: [f32; 3]) -> [f32; 3] {
-    let l = dot(a, a).sqrt().max(1e-9);
-    [a[0] / l, a[1] / l, a[2] / l]
+pub fn normalize(a: [f32; 3]) -> [f32; 3] {
+    let length = dot(a, a).sqrt().max(1e-9);
+    [a[0] / length, a[1] / length, a[2] / length]
 }
-pub fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-pub fn mul(a: &M4, b: &M4) -> M4 {
-    let mut r = [[0.0; 4]; 4];
-    for c in 0..4 {
+pub fn mat_mul(a: &Mat4, b: &Mat4) -> Mat4 {
+    let mut product = [[0.0; 4]; 4];
+    for column in 0..4 {
         for row in 0..4 {
-            r[c][row] = (0..4).map(|k| a[k][row] * b[c][k]).sum();
+            product[column][row] = (0..4).map(|k| a[k][row] * b[column][k]).sum();
         }
     }
-    r
+    product
 }
-pub fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> M4 {
-    let f = norm(sub(target, eye));
-    let s = norm(cross(f, up));
-    let u = cross(s, f);
-    [[s[0], u[0], -f[0], 0.0], [s[1], u[1], -f[1], 0.0], [s[2], u[2], -f[2], 0.0], [-dot(s, eye), -dot(u, eye), dot(f, eye), 1.0]]
+pub fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Mat4 {
+    let forward = normalize(subtract(target, eye));
+    let side = normalize(cross(forward, up));
+    let true_up = cross(side, forward);
+    [
+        [side[0], true_up[0], -forward[0], 0.0],
+        [side[1], true_up[1], -forward[1], 0.0],
+        [side[2], true_up[2], -forward[2], 0.0],
+        [-dot(side, eye), -dot(true_up, eye), dot(forward, eye), 1.0],
+    ]
 }
-pub fn perspective(fovy: f32, aspect: f32, n: f32, f: f32) -> M4 {
-    let t = 1.0 / (fovy / 2.0).tan();
-    [[t / aspect, 0.0, 0.0, 0.0], [0.0, t, 0.0, 0.0], [0.0, 0.0, f / (n - f), -1.0], [0.0, 0.0, n * f / (n - f), 0.0]]
+pub fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let focal = 1.0 / (fovy / 2.0).tan();
+    [[focal / aspect, 0.0, 0.0, 0.0], [0.0, focal, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]]
 }
-pub fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> M4 {
-    [[2.0 / (r - l), 0.0, 0.0, 0.0], [0.0, 2.0 / (t - b), 0.0, 0.0], [0.0, 0.0, 1.0 / (n - f), 0.0], [-(r + l) / (r - l), -(t + b) / (t - b), n / (n - f), 1.0]]
+pub fn ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    [
+        [2.0 / (right - left), 0.0, 0.0, 0.0],
+        [0.0, 2.0 / (top - bottom), 0.0, 0.0],
+        [0.0, 0.0, 1.0 / (near - far), 0.0],
+        [-(right + left) / (right - left), -(top + bottom) / (top - bottom), near / (near - far), 1.0],
+    ]
 }
 /// General 4×4 inverse (cofactors), in f64 for the far planes of perspective matrices.
-pub fn invert(m: &M4) -> M4 {
+pub fn invert(m: &Mat4) -> Mat4 {
     let a: Vec<f64> = (0..16).map(|i| m[i / 4][i % 4] as f64).collect();
     let mut inv = [0f64; 16];
     inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
@@ -520,11 +539,11 @@ pub fn invert(m: &M4) -> M4 {
     inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
     inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
     let det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
-    let mut r = [[0f32; 4]; 4];
+    let mut inverse = [[0f32; 4]; 4];
     for i in 0..16 {
-        r[i / 4][i % 4] = (inv[i] / det) as f32;
+        inverse[i / 4][i % 4] = (inv[i] / det) as f32;
     }
-    r
+    inverse
 }
 
 #[cfg(test)]
@@ -533,14 +552,14 @@ mod tests {
 
     #[test]
     fn inverse_undoes_projection() {
-        for p in [perspective(0.7, 1.6, 0.5, 900.0), ortho(-3.0, 5.0, -2.0, 4.0, 0.1, 60.0)] {
-            let m = mul(&invert(&p), &p);
-            for c in 0..4 {
-                for r in 0..4 {
-                    assert!((m[c][r] - (c == r) as u8 as f32).abs() < 1e-3, "{m:?}");
+        for projection in [perspective(0.7, 1.6, 0.5, 900.0), ortho(-3.0, 5.0, -2.0, 4.0, 0.1, 60.0)] {
+            let identity = mat_mul(&invert(&projection), &projection);
+            for column in 0..4 {
+                for row in 0..4 {
+                    assert!((identity[column][row] - (column == row) as u8 as f32).abs() < 1e-3, "{identity:?}");
                 }
             }
         }
-        assert_eq!(kernel().matches("vec3f(").count(), KERNEL);
+        assert_eq!(ssao_kernel_wgsl().matches("vec3f(").count(), SSAO_KERNEL_SIZE);
     }
 }

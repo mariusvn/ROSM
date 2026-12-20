@@ -6,501 +6,550 @@ use std::f64::consts::TAU;
 
 pub type R = Result<(), String>;
 
-pub(crate) fn ring(w: &Way) -> &[u32] {
-    if w.is_closed() { &w.nodes[..w.nodes.len() - 1] } else { &w.nodes }
+/// The way's nodes without the closing repeat of a closed way.
+pub(crate) fn ring_nodes(way: &Way) -> &[u32] {
+    if way.is_closed() { &way.nodes[..way.nodes.len() - 1] } else { &way.nodes }
 }
 
-pub(crate) fn sel_ways(ds: &DataSet, sel: &[Prim]) -> Vec<u32> {
-    sel.iter().filter_map(|p| if let Prim::Way(w) = *p { Some(w) } else { None }).filter(|&w| !ds.ways[w as usize].meta.deleted).collect()
+pub(crate) fn selected_ways(ds: &DataSet, selection: &[Prim]) -> Vec<u32> {
+    selection
+        .iter()
+        .filter_map(|prim| if let Prim::Way(way_index) = *prim { Some(way_index) } else { None })
+        .filter(|&way_index| !ds.ways[way_index as usize].meta.deleted)
+        .collect()
 }
 
-pub(crate) fn sel_nodes(ds: &DataSet, sel: &[Prim]) -> Vec<u32> {
-    sel.iter().filter_map(|p| if let Prim::Node(n) = *p { Some(n) } else { None }).filter(|&n| !ds.nodes[n as usize].meta.deleted).collect()
+pub(crate) fn selected_nodes(ds: &DataSet, selection: &[Prim]) -> Vec<u32> {
+    selection
+        .iter()
+        .filter_map(|prim| if let Prim::Node(node_index) = *prim { Some(node_index) } else { None })
+        .filter(|&node_index| !ds.nodes[node_index as usize].meta.deleted)
+        .collect()
 }
 
-/// Way node list after replacing nodes with `map` (None = remove), dropping consecutive repeats.
+/// Way node list after replacing nodes with `replacement` (None = remove), dropping consecutive repeats.
 /// Returns None when the way no longer has 2 distinct nodes.
-pub(crate) fn remap(w: &Way, map: impl Fn(u32) -> Option<u32>) -> Option<Vec<u32>> {
-    let closed = w.is_closed();
-    let mut out: Vec<u32> = Vec::with_capacity(w.nodes.len());
-    for &n in ring(w) {
-        if let Some(m) = map(n) {
-            if out.last() != Some(&m) {
-                out.push(m);
+pub(crate) fn remap_way_nodes(way: &Way, replacement: impl Fn(u32) -> Option<u32>) -> Option<Vec<u32>> {
+    let closed = way.is_closed();
+    let mut remapped: Vec<u32> = Vec::with_capacity(way.nodes.len());
+    for &node in ring_nodes(way) {
+        if let Some(new_node) = replacement(node) {
+            if remapped.last() != Some(&new_node) {
+                remapped.push(new_node);
             }
         }
     }
     if closed {
-        while out.len() > 1 && out.first() == out.last() {
-            out.pop();
+        while remapped.len() > 1 && remapped.first() == remapped.last() {
+            remapped.pop();
         }
-        if out.len() >= 3 {
-            out.push(out[0]);
+        if remapped.len() >= 3 {
+            remapped.push(remapped[0]);
         }
     }
-    (out.len() >= 2).then_some(out)
+    (remapped.len() >= 2).then_some(remapped)
 }
 
-pub(crate) fn rel_member_replace(e: &mut Edit, from: Prim, to: Option<Prim>) {
-    let rels = e.ds().parent_rels(from);
-    rel_member_replace_in(e, from, to, &rels);
+/// In every relation holding `from`, replaces it with `to`, or removes it when `to` is None or already a member.
+/// Relations left empty are deleted.
+pub(crate) fn replace_relation_member(edit: &mut Edit, from: Prim, to: Option<Prim>) {
+    let relations = edit.ds().parent_rels(from);
+    replace_relation_member_in(edit, from, to, &relations);
 }
 
-/// `rel_member_replace` limited to `rels`, the relations known to hold `from` (see `member_index`).
-fn rel_member_replace_in(e: &mut Edit, from: Prim, to: Option<Prim>, rels: &[u32]) {
-    let (kind, id) = (from.kind(), e.ds().meta(from).id);
-    let to_id = to.map(|t| e.ds().meta(t).id);
-    for &r in rels {
-        let rel = &e.ds().rels[r as usize];
-        if rel.meta.deleted || !rel.members.iter().any(|m| m.kind == kind && m.id == id) {
+/// `replace_relation_member` limited to `relations`, the relations known to hold `from` (see `relations_by_member`).
+fn replace_relation_member_in(edit: &mut Edit, from: Prim, to: Option<Prim>, relations: &[u32]) {
+    let (kind, from_id) = (from.kind(), edit.ds().meta(from).id);
+    let to_id = to.map(|target| edit.ds().meta(target).id);
+    for &relation_index in relations {
+        let relation = &edit.ds().rels[relation_index as usize];
+        if relation.meta.deleted || !relation.members.iter().any(|member| member.kind == kind && member.id == from_id) {
             continue;
         }
-        let mut ms = rel.members.clone();
-        let has_to = to_id.is_some_and(|t| ms.iter().any(|m| m.kind == kind && m.id == t));
+        let mut members = relation.members.clone();
+        let already_member = to_id.is_some_and(|target_id| members.iter().any(|member| member.kind == kind && member.id == target_id));
         match to_id {
-            Some(t) if !has_to => ms.iter_mut().filter(|m| m.kind == kind && m.id == id).for_each(|m| m.id = t),
-            _ => ms.retain(|m| !(m.kind == kind && m.id == id)),
+            Some(target_id) if !already_member => {
+                members.iter_mut().filter(|member| member.kind == kind && member.id == from_id).for_each(|member| member.id = target_id)
+            }
+            _ => members.retain(|member| !(member.kind == kind && member.id == from_id)),
         }
-        if ms.is_empty() {
-            e.delete(Prim::Rel(r));
+        if members.is_empty() {
+            edit.delete(Prim::Rel(relation_index));
         } else {
-            e.set_members(r, ms);
+            edit.set_members(relation_index, members);
         }
     }
 }
 
 /// Member (kind, id) -> live relations holding it, built once instead of scanning every relation per object.
-fn member_index(ds: &DataSet) -> AHashMap<(Kind, i64), Vec<u32>> {
-    let mut idx: AHashMap<(Kind, i64), Vec<u32>> = AHashMap::new();
-    for (r, rel) in ds.rels.iter().enumerate().filter(|(_, r)| !r.meta.deleted) {
-        for m in &rel.members {
-            let v = idx.entry((m.kind, m.id)).or_default();
-            if v.last() != Some(&(r as u32)) {
-                v.push(r as u32);
+fn relations_by_member(ds: &DataSet) -> AHashMap<(Kind, i64), Vec<u32>> {
+    let mut index: AHashMap<(Kind, i64), Vec<u32>> = AHashMap::new();
+    for (relation_index, relation) in ds.rels.iter().enumerate().filter(|(_, relation)| !relation.meta.deleted) {
+        for member in &relation.members {
+            let holders = index.entry((member.kind, member.id)).or_default();
+            if holders.last() != Some(&(relation_index as u32)) {
+                holders.push(relation_index as u32);
             }
         }
     }
-    idx
+    index
 }
 
 /// Deletes the selection and what only it used: untagged nodes of deleted ways, ways left with
 /// fewer than 2 nodes, empty relations. Removes deleted members from relations.
-pub fn delete(e: &mut Edit, sel: &[Prim]) -> R {
-    let ds = e.ds();
-    let mut gone: AHashSet<Prim> = sel.iter().copied().filter(|&p| ds.is_live(p)).collect();
-    if gone.is_empty() {
-        return Err("Rien à supprimer".into());
+pub fn delete(edit: &mut Edit, selection: &[Prim]) -> R {
+    let ds = edit.ds();
+    let mut to_delete: AHashSet<Prim> = selection.iter().copied().filter(|&prim| ds.is_live(prim)).collect();
+    if to_delete.is_empty() {
+        return Err(i18n::tr!("Nothing to delete").into());
     }
-    let idx = member_index(ds);
-    let none: Vec<u32> = Vec::new();
-    let rels_of = |ds: &DataSet, p: Prim| idx.get(&(p.kind(), ds.meta(p).id)).unwrap_or(&none);
-    let in_rel = |ds: &DataSet, p: Prim| rels_of(ds, p).iter().any(|&r| !ds.rels[r as usize].meta.deleted);
-    for w in sel_ways(ds, sel) {
-        for &n in &ds.ways[w as usize].nodes {
-            let p = Prim::Node(n);
-            if ds.tags(p).is_empty() && ds.parent_ways(n).iter().all(|x| gone.contains(&Prim::Way(*x))) && !in_rel(ds, p) {
-                gone.insert(p);
+    let member_index = relations_by_member(ds);
+    let no_relations: Vec<u32> = Vec::new();
+    let relations_of = |ds: &DataSet, prim: Prim| member_index.get(&(prim.kind(), ds.meta(prim).id)).unwrap_or(&no_relations);
+    let in_live_relation =
+        |ds: &DataSet, prim: Prim| relations_of(ds, prim).iter().any(|&relation_index| !ds.rels[relation_index as usize].meta.deleted);
+    for way_index in selected_ways(ds, selection) {
+        for &node_index in &ds.ways[way_index as usize].nodes {
+            let node = Prim::Node(node_index);
+            let only_in_deleted_ways = ds.parent_ways(node_index).iter().all(|&parent| to_delete.contains(&Prim::Way(parent)));
+            if ds.tags(node).is_empty() && only_in_deleted_ways && !in_live_relation(ds, node) {
+                to_delete.insert(node);
             }
         }
     }
-    let nodes: Vec<u32> = gone.iter().filter_map(|p| if let Prim::Node(n) = *p { Some(n) } else { None }).collect();
-    let mut touched: AHashSet<u32> = AHashSet::new();
-    for &n in &nodes {
-        touched.extend(e.ds().parent_ways(n).into_iter().filter(|w| !gone.contains(&Prim::Way(*w))));
+    let deleted_nodes: Vec<u32> =
+        to_delete.iter().filter_map(|prim| if let Prim::Node(node_index) = *prim { Some(node_index) } else { None }).collect();
+    let mut shortened_ways: AHashSet<u32> = AHashSet::new();
+    for &node_index in &deleted_nodes {
+        shortened_ways.extend(edit.ds().parent_ways(node_index).into_iter().filter(|&way_index| !to_delete.contains(&Prim::Way(way_index))));
     }
-    for w in touched {
-        match remap(&e.ds().ways[w as usize], |n| (!gone.contains(&Prim::Node(n))).then_some(n)) {
-            Some(nodes) => e.set_way_nodes(w, nodes),
+    for way_index in shortened_ways {
+        match remap_way_nodes(&edit.ds().ways[way_index as usize], |node| (!to_delete.contains(&Prim::Node(node))).then_some(node)) {
+            Some(remaining_nodes) => edit.set_way_nodes(way_index, remaining_nodes),
             None => {
-                let rest: Vec<u32> = e.ds().ways[w as usize].nodes.clone();
-                gone.insert(Prim::Way(w));
-                let rels = rels_of(e.ds(), Prim::Way(w)).clone();
-                rel_member_replace_in(e, Prim::Way(w), None, &rels);
-                e.delete(Prim::Way(w));
-                for n in rest {
-                    let p = Prim::Node(n);
-                    if !gone.contains(&p) && e.ds().tags(p).is_empty() && e.ds().parent_ways(n).is_empty() && !in_rel(e.ds(), p) {
-                        gone.insert(p);
+                let former_nodes: Vec<u32> = edit.ds().ways[way_index as usize].nodes.clone();
+                to_delete.insert(Prim::Way(way_index));
+                let relations = relations_of(edit.ds(), Prim::Way(way_index)).clone();
+                replace_relation_member_in(edit, Prim::Way(way_index), None, &relations);
+                edit.delete(Prim::Way(way_index));
+                for node_index in former_nodes {
+                    let node = Prim::Node(node_index);
+                    let ds = edit.ds();
+                    if !to_delete.contains(&node) && ds.tags(node).is_empty() && ds.parent_ways(node_index).is_empty() && !in_live_relation(ds, node) {
+                        to_delete.insert(node);
                     }
                 }
             }
         }
     }
-    let mut order: Vec<Prim> = gone.into_iter().collect();
-    order.sort(); // nodes, then ways, then relations
-    for &p in order.iter().rev() {
-        if e.ds().is_live(p) {
-            let rels = rels_of(e.ds(), p).clone();
-            rel_member_replace_in(e, p, None, &rels);
-            e.delete(p);
+    let mut deletion_order: Vec<Prim> = to_delete.into_iter().collect();
+    deletion_order.sort(); // nodes, then ways, then relations; deleted in reverse so parents go first
+    for &prim in deletion_order.iter().rev() {
+        if edit.ds().is_live(prim) {
+            let relations = relations_of(edit.ds(), prim).clone();
+            replace_relation_member_in(edit, prim, None, &relations);
+            edit.delete(prim);
         }
     }
     Ok(())
 }
 
-fn rot(p: [f64; 2], a: f64) -> [f64; 2] {
-    let (s, c) = a.sin_cos();
-    [p[0] * c - p[1] * s, p[0] * s + p[1] * c]
+fn rotate(point: [f64; 2], angle: f64) -> [f64; 2] {
+    let (sin, cos) = angle.sin_cos();
+    [point[0] * cos - point[1] * sin, point[0] * sin + point[1] * cos]
+}
+
+fn centroid(points: &[[f64; 2]]) -> [f64; 2] {
+    let count = points.len() as f64;
+    points.iter().fold([0.0, 0.0], |sum, point| [sum[0] + point[0] / count, sum[1] + point[1] / count])
 }
 
 /// Q: makes every corner of each selected way a right angle (or straight).
-pub fn orthogonalize(e: &mut Edit, sel: &[Prim]) -> R {
-    let ways = sel_ways(e.ds(), sel);
+pub fn orthogonalize(edit: &mut Edit, selection: &[Prim]) -> R {
+    let ways = selected_ways(edit.ds(), selection);
     if ways.is_empty() {
-        return Err("Sélectionnez une ou plusieurs ways".into());
+        return Err(i18n::tr!("Select one or more ways").into());
     }
-    for w in ways {
-        let way = e.ds().ways[w as usize].clone();
+    for way_index in ways {
+        let way = edit.ds().ways[way_index as usize].clone();
         let closed = way.is_closed();
-        let ids = ring(&way).to_vec();
-        let n = ids.len();
-        if n < 3 {
-            return Err("Une way à orthogonaliser a besoin d'au moins 3 nœuds".into());
+        let node_ids = ring_nodes(&way).to_vec();
+        let node_count = node_ids.len();
+        if node_count < 3 {
+            return Err(i18n::tr!("A way to orthogonalize needs at least 3 nodes").into());
         }
-        let pts: Vec<[f64; 2]> = ids.iter().map(|&i| e.ds().nodes[i as usize].pos).collect();
-        let c = pts.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n as f64, a[1] + p[1] / n as f64]);
-        let m = if closed { n } else { n - 1 };
-        let edge = |q: &[[f64; 2]], i: usize| (q[i], q[(i + 1) % n]);
-        let (mut sx, mut sy) = (0.0, 0.0);
-        for i in 0..m {
-            let (a, b) = edge(&pts, i);
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let (l, ang) = (dx.hypot(dy), dy.atan2(dx));
-            sx += l * (4.0 * ang).cos();
-            sy += l * (4.0 * ang).sin();
+        let points: Vec<[f64; 2]> = node_ids.iter().map(|&node| edit.ds().nodes[node as usize].pos).collect();
+        let center = centroid(&points);
+        let edge_count = if closed { node_count } else { node_count - 1 };
+        let edge = |corners: &[[f64; 2]], i: usize| (corners[i], corners[(i + 1) % node_count]);
+        // Main direction: length-weighted mean of the edge angles taken modulo 90° (angle × 4 on the unit circle).
+        let (mut sum_x, mut sum_y) = (0.0, 0.0);
+        for i in 0..edge_count {
+            let (start, end) = edge(&points, i);
+            let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+            let (length, angle) = (dx.hypot(dy), dy.atan2(dx));
+            sum_x += length * (4.0 * angle).cos();
+            sum_y += length * (4.0 * angle).sin();
         }
-        let th = sy.atan2(sx) / 4.0;
-        let mut q: Vec<[f64; 2]> = pts.iter().map(|p| rot([p[0] - c[0], p[1] - c[1]], -th)).collect();
-        let horiz: Vec<bool> = (0..m).map(|i| {
-            let (a, b) = edge(&q, i);
-            (b[0] - a[0]).abs() >= (b[1] - a[1]).abs()
-        }).collect();
-        let start = if closed {
-            match (0..m).find(|&i| horiz[i] != horiz[(i + m - 1) % m]) {
-                Some(s) => s,
-                None => return Err("La way est déjà droite".into()),
+        let main_angle = sum_y.atan2(sum_x) / 4.0;
+        // Work in a frame where the main direction is the x axis.
+        let mut aligned: Vec<[f64; 2]> =
+            points.iter().map(|point| rotate([point[0] - center[0], point[1] - center[1]], -main_angle)).collect();
+        let horizontal: Vec<bool> = (0..edge_count)
+            .map(|i| {
+                let (start, end) = edge(&aligned, i);
+                (end[0] - start[0]).abs() >= (end[1] - start[1]).abs()
+            })
+            .collect();
+        let first_edge = if closed {
+            match (0..edge_count).find(|&i| horizontal[i] != horizontal[(i + edge_count - 1) % edge_count]) {
+                Some(corner_edge) => corner_edge,
+                None => return Err(i18n::tr!("The way is already straight").into()),
             }
         } else {
             0
         };
-        // runs of consecutive edges of the same direction: (horizontal?, edges)
+        // Runs of consecutive edges with the same direction: (horizontal, edge indices).
         let mut runs: Vec<(bool, Vec<usize>)> = Vec::new();
-        for k in 0..m {
-            let i = (start + k) % m;
+        for offset in 0..edge_count {
+            let i = (first_edge + offset) % edge_count;
             match runs.last_mut() {
-                Some(r) if r.0 == horiz[i] => r.1.push(i),
-                _ => runs.push((horiz[i], vec![i])),
+                Some(run) if run.0 == horizontal[i] => run.1.push(i),
+                _ => runs.push((horizontal[i], vec![i])),
             }
         }
-        let mut fix_x: Vec<Option<f64>> = vec![None; n];
-        let mut fix_y: Vec<Option<f64>> = vec![None; n];
-        for (h, edges) in &runs {
-            let (mut sum, mut tot) = (0.0, 0.0);
+        // Each run becomes one straight line at the length-weighted mean of its edges' positions.
+        let mut fixed_x: Vec<Option<f64>> = vec![None; node_count];
+        let mut fixed_y: Vec<Option<f64>> = vec![None; node_count];
+        for (is_horizontal, edges) in &runs {
+            let (mut weighted_sum, mut total_length) = (0.0, 0.0);
             for &i in edges {
-                let (a, b) = edge(&q, i);
-                let l = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-9);
-                let v = if *h { (a[1] + b[1]) / 2.0 } else { (a[0] + b[0]) / 2.0 };
-                sum += v * l;
-                tot += l;
+                let (start, end) = edge(&aligned, i);
+                let length = (end[0] - start[0]).hypot(end[1] - start[1]).max(1e-9);
+                let offset = if *is_horizontal { (start[1] + end[1]) / 2.0 } else { (start[0] + end[0]) / 2.0 };
+                weighted_sum += offset * length;
+                total_length += length;
             }
-            let v = sum / tot;
+            let line_offset = weighted_sum / total_length;
             for &i in edges {
-                for j in [i, (i + 1) % n] {
-                    if *h { fix_y[j] = Some(v) } else { fix_x[j] = Some(v) }
+                for j in [i, (i + 1) % node_count] {
+                    if *is_horizontal { fixed_y[j] = Some(line_offset) } else { fixed_x[j] = Some(line_offset) }
                 }
             }
         }
-        for j in 0..n {
-            if let Some(x) = fix_x[j] {
-                q[j][0] = x;
+        for j in 0..node_count {
+            if let Some(x) = fixed_x[j] {
+                aligned[j][0] = x;
             }
-            if let Some(y) = fix_y[j] {
-                q[j][1] = y;
+            if let Some(y) = fixed_y[j] {
+                aligned[j][1] = y;
             }
         }
-        for (j, &id) in ids.iter().enumerate() {
-            let p = rot(q[j], th);
-            e.move_node(id, [p[0] + c[0], p[1] + c[1]]);
+        for (j, &node) in node_ids.iter().enumerate() {
+            let rotated_back = rotate(aligned[j], main_angle);
+            edit.move_node(node, [rotated_back[0] + center[0], rotated_back[1] + center[1]]);
         }
     }
     Ok(())
 }
 
 /// O: places the nodes of a closed way evenly on a circle.
-pub fn circle(e: &mut Edit, sel: &[Prim]) -> R {
-    let ways = sel_ways(e.ds(), sel);
-    let [w] = ways[..] else { return Err("Sélectionnez une way fermée".into()) };
-    let way = e.ds().ways[w as usize].clone();
+pub fn circle(edit: &mut Edit, selection: &[Prim]) -> R {
+    let ways = selected_ways(edit.ds(), selection);
+    let [way_index] = ways[..] else { return Err(i18n::tr!("Select a closed way").into()) };
+    let way = edit.ds().ways[way_index as usize].clone();
     if !way.is_closed() {
-        return Err("Sélectionnez une way fermée".into());
+        return Err(i18n::tr!("Select a closed way").into());
     }
-    let ids = ring(&way).to_vec();
-    let pts: Vec<[f64; 2]> = ids.iter().map(|&i| e.ds().nodes[i as usize].pos).collect();
-    let n = pts.len();
-    let (mut a2, mut cx, mut cy) = (0.0, 0.0, 0.0);
-    for i in 0..n {
-        let (p, q) = (pts[i], pts[(i + 1) % n]);
-        let cr = p[0] * q[1] - q[0] * p[1];
-        a2 += cr;
-        cx += (p[0] + q[0]) * cr;
-        cy += (p[1] + q[1]) * cr;
+    let node_ids = ring_nodes(&way).to_vec();
+    let points: Vec<[f64; 2]> = node_ids.iter().map(|&node| edit.ds().nodes[node as usize].pos).collect();
+    let count = points.len();
+    // Polygon centroid (shoelace); falls back to the mean of the nodes for a degenerate ring.
+    let (mut double_area, mut centroid_x, mut centroid_y) = (0.0, 0.0, 0.0);
+    for i in 0..count {
+        let (current, next) = (points[i], points[(i + 1) % count]);
+        let cross = current[0] * next[1] - next[0] * current[1];
+        double_area += cross;
+        centroid_x += (current[0] + next[0]) * cross;
+        centroid_y += (current[1] + next[1]) * cross;
     }
-    let c = if a2.abs() < 1e-9 { pts.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n as f64, a[1] + p[1] / n as f64]) } else { [cx / (3.0 * a2), cy / (3.0 * a2)] };
-    let r = pts.iter().map(|p| (p[0] - c[0]).hypot(p[1] - c[1])).sum::<f64>() / n as f64;
-    let a0 = (pts[0][1] - c[1]).atan2(pts[0][0] - c[0]);
-    let dir = if a2 >= 0.0 { 1.0 } else { -1.0 };
-    for (i, &id) in ids.iter().enumerate() {
-        let a = a0 + dir * TAU * i as f64 / n as f64;
-        e.move_node(id, [c[0] + r * a.cos(), c[1] + r * a.sin()]);
+    let center = if double_area.abs() < 1e-9 {
+        centroid(&points)
+    } else {
+        [centroid_x / (3.0 * double_area), centroid_y / (3.0 * double_area)]
+    };
+    let radius = points.iter().map(|point| (point[0] - center[0]).hypot(point[1] - center[1])).sum::<f64>() / count as f64;
+    let first_angle = (points[0][1] - center[1]).atan2(points[0][0] - center[0]);
+    let direction = if double_area >= 0.0 { 1.0 } else { -1.0 };
+    for (i, &node) in node_ids.iter().enumerate() {
+        let angle = first_angle + direction * TAU * i as f64 / count as f64;
+        edit.move_node(node, [center[0] + radius * angle.cos(), center[1] + radius * angle.sin()]);
     }
     Ok(())
 }
 
 /// L: puts the selected nodes (or the nodes of the selected way) on the line through the two farthest ones.
-pub fn align_line(e: &mut Edit, sel: &[Prim]) -> R {
-    let ds = e.ds();
-    let mut ids = sel_nodes(ds, sel);
-    if ids.len() < 3 {
-        if let [w] = sel_ways(ds, sel)[..] {
-            ids = ring(&ds.ways[w as usize]).to_vec();
+pub fn align_line(edit: &mut Edit, selection: &[Prim]) -> R {
+    let ds = edit.ds();
+    let mut node_ids = selected_nodes(ds, selection);
+    if node_ids.len() < 3 {
+        if let [way_index] = selected_ways(ds, selection)[..] {
+            node_ids = ring_nodes(&ds.ways[way_index as usize]).to_vec();
         }
     }
-    if ids.len() < 3 {
-        return Err("Sélectionnez au moins 3 nœuds ou une way".into());
+    if node_ids.len() < 3 {
+        return Err(i18n::tr!("Select at least 3 nodes or a way").into());
     }
-    let pts: Vec<[f64; 2]> = ids.iter().map(|&i| ds.nodes[i as usize].pos).collect();
-    let (mut best, mut ab) = (-1.0, (0, 1));
-    for i in 0..pts.len() {
-        for j in i + 1..pts.len() {
-            let d = (pts[i][0] - pts[j][0]).hypot(pts[i][1] - pts[j][1]);
-            if d > best {
-                best = d;
-                ab = (i, j);
+    let points: Vec<[f64; 2]> = node_ids.iter().map(|&node| ds.nodes[node as usize].pos).collect();
+    let (mut longest, mut farthest_pair) = (-1.0, (0, 1));
+    for i in 0..points.len() {
+        for j in i + 1..points.len() {
+            let distance = (points[i][0] - points[j][0]).hypot(points[i][1] - points[j][1]);
+            if distance > longest {
+                longest = distance;
+                farthest_pair = (i, j);
             }
         }
     }
-    let (a, b) = (pts[ab.0], pts[ab.1]);
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let l2 = dx * dx + dy * dy;
-    if l2 == 0.0 {
-        return Err("Les nœuds sont confondus".into());
+    let (start, end) = (points[farthest_pair.0], points[farthest_pair.1]);
+    let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+    let squared_length = dx * dx + dy * dy;
+    if squared_length == 0.0 {
+        return Err(i18n::tr!("The nodes are all at the same position").into());
     }
-    for (k, &id) in ids.iter().enumerate() {
-        let p = pts[k];
-        let t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
-        e.move_node(id, [a[0] + t * dx, a[1] + t * dy]);
+    for (k, &node) in node_ids.iter().enumerate() {
+        let point = points[k];
+        let along = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared_length;
+        edit.move_node(node, [start[0] + along * dx, start[1] + along * dy]);
     }
     Ok(())
 }
 
 /// R: reverses the node order of the selected ways.
-pub fn reverse(e: &mut Edit, sel: &[Prim]) -> R {
-    let ways = sel_ways(e.ds(), sel);
+pub fn reverse(edit: &mut Edit, selection: &[Prim]) -> R {
+    let ways = selected_ways(edit.ds(), selection);
     if ways.is_empty() {
-        return Err("Sélectionnez une ou plusieurs ways".into());
+        return Err(i18n::tr!("Select one or more ways").into());
     }
-    for w in ways {
-        let mut nodes = e.ds().ways[w as usize].nodes.clone();
+    for way_index in ways {
+        let mut nodes = edit.ds().ways[way_index as usize].nodes.clone();
         nodes.reverse();
-        e.set_way_nodes(w, nodes);
+        edit.set_way_nodes(way_index, nodes);
     }
     Ok(())
 }
 
 /// P: splits a way at the selected node(s). Each new part gets the tags and the relation memberships.
-pub fn split(e: &mut Edit, sel: &[Prim]) -> R {
-    let ds = e.ds();
-    let nodes = sel_nodes(ds, sel);
-    if nodes.is_empty() {
-        return Err("Sélectionnez le ou les nœuds où couper".into());
+pub fn split(edit: &mut Edit, selection: &[Prim]) -> R {
+    let ds = edit.ds();
+    let split_nodes = selected_nodes(ds, selection);
+    if split_nodes.is_empty() {
+        return Err(i18n::tr!("Select the node(s) to split at").into());
     }
-    let chosen = sel_ways(ds, sel);
-    let mut cands: Vec<u32> = nodes.iter().flat_map(|&n| ds.parent_ways(n)).filter(|w| chosen.is_empty() || chosen.contains(w)).collect();
-    cands.sort_unstable();
-    cands.dedup();
-    cands.retain(|&w| {
-        let way = &ds.ways[w as usize];
-        let interior = |n: &u32| if way.is_closed() { way.nodes.contains(n) } else { way.nodes[1..way.nodes.len() - 1].contains(n) };
-        let k = nodes.iter().filter(|n| interior(n)).count();
-        if way.is_closed() { k >= 2 } else { k >= 1 }
+    let chosen_ways = selected_ways(ds, selection);
+    let mut candidates: Vec<u32> = split_nodes
+        .iter()
+        .flat_map(|&node| ds.parent_ways(node))
+        .filter(|way_index| chosen_ways.is_empty() || chosen_ways.contains(way_index))
+        .collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates.retain(|&way_index| {
+        let way = &ds.ways[way_index as usize];
+        let is_interior =
+            |node: &u32| if way.is_closed() { way.nodes.contains(node) } else { way.nodes[1..way.nodes.len() - 1].contains(node) };
+        let interior_count = split_nodes.iter().filter(|node| is_interior(node)).count();
+        if way.is_closed() { interior_count >= 2 } else { interior_count >= 1 }
     });
-    let w = match cands[..] {
-        [w] => w,
-        [] => return Err("Aucune way à couper à ce(s) nœud(s) (une way fermée demande 2 nœuds)".into()),
-        _ => return Err("Plusieurs ways passent par ce nœud : sélectionnez aussi la way à couper".into()),
+    let way_index = match candidates[..] {
+        [way_index] => way_index,
+        [] => return Err(i18n::tr!("No way to split at these nodes (a closed way needs 2 nodes)").into()),
+        _ => return Err(i18n::tr!("Several ways pass through this node: also select the way to split").into()),
     };
-    let way = ds.ways[w as usize].clone();
-    let mut list = way.nodes.clone();
+    let way = ds.ways[way_index as usize].clone();
+    let mut node_list = way.nodes.clone();
     if way.is_closed() {
-        let s = list.iter().position(|n| nodes.contains(n)).unwrap();
-        list.pop();
-        list.rotate_left(s);
-        list.push(list[0]);
+        // Start the ring at a split node so that every part is a contiguous run.
+        let first_split = node_list.iter().position(|node| split_nodes.contains(node)).unwrap();
+        node_list.pop();
+        node_list.rotate_left(first_split);
+        node_list.push(node_list[0]);
     }
-    let mut parts: Vec<Vec<u32>> = vec![vec![list[0]]];
-    for (i, &n) in list.iter().enumerate().skip(1) {
-        parts.last_mut().unwrap().push(n);
-        if i + 1 < list.len() && nodes.contains(&n) {
-            parts.push(vec![n]);
+    let mut parts: Vec<Vec<u32>> = vec![vec![node_list[0]]];
+    for (i, &node) in node_list.iter().enumerate().skip(1) {
+        parts.last_mut().unwrap().push(node);
+        if i + 1 < node_list.len() && split_nodes.contains(&node) {
+            parts.push(vec![node]);
         }
     }
-    let keep = (0..parts.len()).max_by_key(|&i| parts[i].len()).unwrap();
-    let rels = e.ds().parent_rels(Prim::Way(w));
-    let wid = way.meta.id;
-    let mut new_ids = Vec::new();
-    for (i, p) in parts.iter().enumerate() {
-        if i == keep {
-            e.set_way_nodes(w, p.clone());
+    // The longest part keeps the original way (and its history).
+    let kept_part = (0..parts.len()).max_by_key(|&i| parts[i].len()).unwrap();
+    let relations = edit.ds().parent_rels(Prim::Way(way_index));
+    let original_id = way.meta.id;
+    let mut new_way_ids = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i == kept_part {
+            edit.set_way_nodes(way_index, part.clone());
         } else {
-            let nw = e.add_way(p.clone(), way.tags.clone());
-            new_ids.push(e.ds().ways[nw as usize].meta.id);
+            let new_way = edit.add_way(part.clone(), way.tags.clone());
+            new_way_ids.push(edit.ds().ways[new_way as usize].meta.id);
         }
     }
-    for r in rels {
-        let mut ms = Vec::new();
-        for m in &e.ds().rels[r as usize].members {
-            ms.push(m.clone());
-            if m.kind == Kind::Way && m.id == wid {
-                ms.extend(new_ids.iter().map(|&id| Member { kind: Kind::Way, id, role: m.role }));
+    for relation_index in relations {
+        let mut members = Vec::new();
+        for member in &edit.ds().rels[relation_index as usize].members {
+            members.push(member.clone());
+            if member.kind == Kind::Way && member.id == original_id {
+                members.extend(new_way_ids.iter().map(|&id| Member { kind: Kind::Way, id, role: member.role }));
             }
         }
-        e.set_members(r, ms);
+        edit.set_members(relation_index, members);
     }
     Ok(())
 }
 
 /// Union of the tags of `prims`; differing values are joined with ';' (as JOSM proposes).
-pub fn merged_tags(e: &mut Edit, prims: &[Prim]) -> Tags {
-    let mut out: Vec<(Sym, Vec<Sym>)> = Vec::new();
-    for &p in prims {
-        for &(k, v) in &e.ds().tags(p).0 {
-            match out.iter_mut().find(|x| x.0 == k) {
-                Some(x) if !x.1.contains(&v) => x.1.push(v),
+pub fn merged_tags(edit: &mut Edit, prims: &[Prim]) -> Tags {
+    let mut values_by_key: Vec<(Sym, Vec<Sym>)> = Vec::new();
+    for &prim in prims {
+        for &(key, value) in &edit.ds().tags(prim).0 {
+            match values_by_key.iter_mut().find(|entry| entry.0 == key) {
+                Some(entry) if !entry.1.contains(&value) => entry.1.push(value),
                 Some(_) => {}
-                None => out.push((k, vec![v])),
+                None => values_by_key.push((key, vec![value])),
             }
         }
     }
-    let pairs: Vec<(Sym, Sym)> = out
+    let pairs: Vec<(Sym, Sym)> = values_by_key
         .into_iter()
-        .map(|(k, vs)| {
-            if vs.len() == 1 {
-                (k, vs[0])
+        .map(|(key, values)| {
+            if values.len() == 1 {
+                (key, values[0])
             } else {
-                let joined = vs.iter().map(|&v| e.ds().strings.str(v)).collect::<Vec<_>>().join(";");
-                (k, e.ds.strings.intern(&joined))
+                let joined = values.iter().map(|&value| edit.ds().strings.str(value)).collect::<Vec<_>>().join(";");
+                (key, edit.ds.strings.intern(&joined))
             }
         })
         .collect();
     Tags(pairs)
 }
 
-fn oldest(ds: &DataSet, ps: &[Prim]) -> Prim {
-    *ps.iter().filter(|p| ds.meta(**p).id > 0).min_by_key(|p| ds.meta(**p).id).unwrap_or(&ps[0])
+/// The primitive with the smallest positive (already uploaded) id, else the first one.
+fn oldest_primitive(ds: &DataSet, prims: &[Prim]) -> Prim {
+    *prims.iter().filter(|prim| ds.meta(**prim).id > 0).min_by_key(|prim| ds.meta(**prim).id).unwrap_or(&prims[0])
 }
 
 /// C: joins ways that share end nodes into one (kept on the oldest way).
-pub fn combine(e: &mut Edit, sel: &[Prim]) -> R {
-    let ways = sel_ways(e.ds(), sel);
+pub fn combine(edit: &mut Edit, selection: &[Prim]) -> R {
+    let ways = selected_ways(edit.ds(), selection);
     if ways.len() < 2 {
-        return Err("Sélectionnez au moins 2 ways".into());
+        return Err(i18n::tr!("Select at least 2 ways").into());
     }
-    let ds = e.ds();
-    let mut rest: Vec<u32> = ways[1..].to_vec();
+    let ds = edit.ds();
+    let mut remaining: Vec<u32> = ways[1..].to_vec();
     let mut chain = ds.ways[ways[0] as usize].nodes.clone();
-    while !rest.is_empty() {
-        let found = rest.iter().enumerate().find_map(|(i, &w)| {
-            let n = &ds.ways[w as usize].nodes;
-            let (f, l) = (n[0], *n.last().unwrap());
-            let (cf, cl) = (chain[0], *chain.last().unwrap());
-            if f == cl {
-                Some((i, n[1..].to_vec(), true))
-            } else if l == cl {
-                Some((i, n[..n.len() - 1].iter().rev().copied().collect(), true))
-            } else if l == cf {
-                Some((i, n[..n.len() - 1].to_vec(), false))
-            } else if f == cf {
-                Some((i, n[1..].iter().rev().copied().collect(), false))
+    while !remaining.is_empty() {
+        // (index in `remaining`, nodes to add, whether they go at the end of the chain)
+        let found = remaining.iter().enumerate().find_map(|(i, &way_index)| {
+            let nodes = &ds.ways[way_index as usize].nodes;
+            let (way_first, way_last) = (nodes[0], *nodes.last().unwrap());
+            let (chain_first, chain_last) = (chain[0], *chain.last().unwrap());
+            if way_first == chain_last {
+                Some((i, nodes[1..].to_vec(), true))
+            } else if way_last == chain_last {
+                Some((i, nodes[..nodes.len() - 1].iter().rev().copied().collect(), true))
+            } else if way_last == chain_first {
+                Some((i, nodes[..nodes.len() - 1].to_vec(), false))
+            } else if way_first == chain_first {
+                Some((i, nodes[1..].iter().rev().copied().collect(), false))
             } else {
                 None
             }
         });
-        let Some((i, part, at_end)) = found else { return Err("Ces ways ne se suivent pas (extrémités non communes)".into()) };
+        let Some((i, part, at_end)) = found else {
+            return Err(i18n::tr!("These ways do not connect end to end").into());
+        };
         if at_end {
             chain.extend(part);
         } else {
-            let mut c = part;
-            c.extend(chain);
-            chain = c;
+            let mut prepended = part;
+            prepended.extend(chain);
+            chain = prepended;
         }
-        rest.remove(i);
+        remaining.remove(i);
     }
-    let prims: Vec<Prim> = ways.iter().map(|&w| Prim::Way(w)).collect();
-    let target = oldest(e.ds(), &prims);
-    let tags = merged_tags(e, &prims);
-    let Prim::Way(t) = target else { unreachable!() };
-    e.set_way_nodes(t, chain);
-    e.set_tags(target, tags);
-    for p in prims.into_iter().filter(|&p| p != target) {
-        rel_member_replace(e, p, Some(target));
-        e.delete(p);
+    let prims: Vec<Prim> = ways.iter().map(|&way_index| Prim::Way(way_index)).collect();
+    let target = oldest_primitive(edit.ds(), &prims);
+    let tags = merged_tags(edit, &prims);
+    let Prim::Way(target_way) = target else { unreachable!() };
+    edit.set_way_nodes(target_way, chain);
+    edit.set_tags(target, tags);
+    for prim in prims.into_iter().filter(|&prim| prim != target) {
+        replace_relation_member(edit, prim, Some(target));
+        edit.delete(prim);
     }
     Ok(())
 }
 
 /// M: merges the selected nodes into the oldest one, placed at the last selected node.
-pub fn merge_nodes(e: &mut Edit, sel: &[Prim]) -> R {
-    let nodes = sel_nodes(e.ds(), sel);
+pub fn merge_nodes(edit: &mut Edit, selection: &[Prim]) -> R {
+    let nodes = selected_nodes(edit.ds(), selection);
     if nodes.len() < 2 {
-        return Err("Sélectionnez au moins 2 nœuds".into());
+        return Err(i18n::tr!("Select at least 2 nodes").into());
     }
-    let prims: Vec<Prim> = nodes.iter().map(|&n| Prim::Node(n)).collect();
-    let target = oldest(e.ds(), &prims);
-    let Prim::Node(t) = target else { unreachable!() };
-    let pos = e.ds().nodes[*nodes.last().unwrap() as usize].pos;
-    let tags = merged_tags(e, &prims);
-    let mut ways: Vec<u32> = nodes.iter().flat_map(|&n| e.ds().parent_ways(n)).collect();
-    ways.sort_unstable();
-    ways.dedup();
-    for w in ways {
-        match remap(&e.ds().ways[w as usize], |n| Some(if nodes.contains(&n) { t } else { n })) {
-            Some(list) => e.set_way_nodes(w, list),
+    let prims: Vec<Prim> = nodes.iter().map(|&node| Prim::Node(node)).collect();
+    let target = oldest_primitive(edit.ds(), &prims);
+    let Prim::Node(target_node) = target else { unreachable!() };
+    let merged_position = edit.ds().nodes[*nodes.last().unwrap() as usize].pos;
+    let tags = merged_tags(edit, &prims);
+    let mut parent_ways: Vec<u32> = nodes.iter().flat_map(|&node| edit.ds().parent_ways(node)).collect();
+    parent_ways.sort_unstable();
+    parent_ways.dedup();
+    for way_index in parent_ways {
+        let remapped = remap_way_nodes(&edit.ds().ways[way_index as usize], |node| Some(if nodes.contains(&node) { target_node } else { node }));
+        match remapped {
+            Some(node_list) => edit.set_way_nodes(way_index, node_list),
             None => {
-                rel_member_replace(e, Prim::Way(w), None);
-                e.delete(Prim::Way(w));
+                replace_relation_member(edit, Prim::Way(way_index), None);
+                edit.delete(Prim::Way(way_index));
             }
         }
     }
-    e.move_node(t, pos);
-    e.set_tags(target, tags);
-    for p in prims.into_iter().filter(|&p| p != target) {
-        rel_member_replace(e, p, Some(target));
-        e.delete(p);
+    edit.move_node(target_node, merged_position);
+    edit.set_tags(target, tags);
+    for prim in prims.into_iter().filter(|&prim| prim != target) {
+        replace_relation_member(edit, prim, Some(target));
+        edit.delete(prim);
     }
     Ok(())
 }
 
-/// J: inserts each selected node into the way segments passing within `tol` (Mercator metres).
-pub fn join_node_to_way(e: &mut Edit, sel: &[Prim], tol: f64) -> R {
-    let nodes = sel_nodes(e.ds(), sel);
+/// J: inserts each selected node into the way segments passing within `tolerance` (Mercator metres).
+pub fn join_node_to_way(edit: &mut Edit, selection: &[Prim], tolerance: f64) -> R {
+    let nodes = selected_nodes(edit.ds(), selection);
     if nodes.is_empty() {
-        return Err("Sélectionnez un nœud".into());
+        return Err(i18n::tr!("Select a node").into());
     }
-    let mut done = false;
-    for n in nodes {
-        let p = e.ds().nodes[n as usize].pos;
-        let cands: Vec<u32> = e.ds().query([p[0] - tol, p[1] - tol, p[0] + tol, p[1] + tol]).filter_map(|x| if let Prim::Way(w) = x { Some(w) } else { None }).collect();
-        for w in cands {
-            let way = &e.ds().ways[w as usize];
-            let mut list = way.nodes.clone();
+    let mut joined_any = false;
+    for node in nodes {
+        let position = edit.ds().nodes[node as usize].pos;
+        let search_box = [position[0] - tolerance, position[1] - tolerance, position[0] + tolerance, position[1] + tolerance];
+        let nearby_ways: Vec<u32> =
+            edit.ds().query(search_box).filter_map(|prim| if let Prim::Way(way_index) = prim { Some(way_index) } else { None }).collect();
+        for way_index in nearby_ways {
+            let way = &edit.ds().ways[way_index as usize];
+            let mut node_list = way.nodes.clone();
             let mut i = 0;
             let mut changed = false;
-            while i + 1 < list.len() {
-                let (a, b) = (list[i], list[i + 1]);
-                if a != n && b != n {
-                    let (d, t) = seg_dist(p, e.ds().nodes[a as usize].pos, e.ds().nodes[b as usize].pos);
-                    if d <= tol && t > 0.0 && t < 1.0 {
-                        list.insert(i + 1, n);
+            while i + 1 < node_list.len() {
+                let (segment_start, segment_end) = (node_list[i], node_list[i + 1]);
+                if segment_start != node && segment_end != node {
+                    let start_position = edit.ds().nodes[segment_start as usize].pos;
+                    let end_position = edit.ds().nodes[segment_end as usize].pos;
+                    let (distance, along) = seg_dist(position, start_position, end_position);
+                    if distance <= tolerance && along > 0.0 && along < 1.0 {
+                        node_list.insert(i + 1, node);
                         changed = true;
                         i += 1;
                     }
@@ -508,94 +557,95 @@ pub fn join_node_to_way(e: &mut Edit, sel: &[Prim], tol: f64) -> R {
                 i += 1;
             }
             if changed {
-                e.set_way_nodes(w, list);
-                done = true;
+                edit.set_way_nodes(way_index, node_list);
+                joined_any = true;
             }
         }
     }
-    if done { Ok(()) } else { Err("Aucune way assez proche du nœud".into()) }
+    if joined_any { Ok(()) } else { Err(i18n::tr!("No way close enough to the node").into()) }
 }
 
 /// G: gives each way but the first its own copy of the selected node(s).
-pub fn unglue(e: &mut Edit, sel: &[Prim]) -> R {
-    let nodes = sel_nodes(e.ds(), sel);
-    let mut done = false;
-    for n in nodes {
-        let ways = e.ds().parent_ways(n);
-        let pos = e.ds().nodes[n as usize].pos;
-        for &w in ways.iter().skip(1) {
-            let copy = e.add_node(pos, Tags::default());
-            let list = e.ds().ways[w as usize].nodes.iter().map(|&x| if x == n { copy } else { x }).collect();
-            e.set_way_nodes(w, list);
-            done = true;
+pub fn unglue(edit: &mut Edit, selection: &[Prim]) -> R {
+    let nodes = selected_nodes(edit.ds(), selection);
+    let mut unglued_any = false;
+    for node in nodes {
+        let parent_ways = edit.ds().parent_ways(node);
+        let position = edit.ds().nodes[node as usize].pos;
+        for &way_index in parent_ways.iter().skip(1) {
+            let copy = edit.add_node(position, Tags::default());
+            let node_list = edit.ds().ways[way_index as usize].nodes.iter().map(|&other| if other == node { copy } else { other }).collect();
+            edit.set_way_nodes(way_index, node_list);
+            unglued_any = true;
         }
     }
-    if done { Ok(()) } else { Err("Sélectionnez un nœud partagé par plusieurs ways".into()) }
+    if unglued_any { Ok(()) } else { Err(i18n::tr!("Select a node shared by several ways").into()) }
 }
 
-fn dp(pts: &[[f64; 2]], keep: &mut [bool], a: usize, b: usize, tol: f64) {
-    if b <= a + 1 {
+/// Douglas–Peucker between `first` and `last`: marks in `keep` the points that deviate more than `tolerance`.
+/// A point already kept (tagged, junction) also splits the range, so the line still passes through it.
+fn douglas_peucker(points: &[[f64; 2]], keep: &mut [bool], first: usize, last: usize, tolerance: f64) {
+    if last <= first + 1 {
         return;
     }
-    let (mut far, mut dmax) = (a, -1.0);
-    for i in a + 1..b {
-        let d = seg_dist(pts[i], pts[a], pts[b]).0;
-        if d > dmax {
-            dmax = d;
-            far = i;
+    let (mut farthest, mut max_distance) = (first, -1.0);
+    for i in first + 1..last {
+        let distance = seg_dist(points[i], points[first], points[last]).0;
+        if distance > max_distance {
+            max_distance = distance;
+            farthest = i;
         }
     }
-    if dmax > tol || keep[far] {
-        keep[far] = true;
-        dp(pts, keep, a, far, tol);
-        dp(pts, keep, far, b, tol);
+    if max_distance > tolerance || keep[farthest] {
+        keep[farthest] = true;
+        douglas_peucker(points, keep, first, farthest, tolerance);
+        douglas_peucker(points, keep, farthest, last, tolerance);
     }
 }
 
 /// Shift+Y: removes nodes that deviate less than `metres` from the simplified line (Douglas–Peucker).
 /// Tagged nodes and junctions are kept.
-pub fn simplify(e: &mut Edit, sel: &[Prim], metres: f64) -> R {
-    let ways = sel_ways(e.ds(), sel);
+pub fn simplify(edit: &mut Edit, selection: &[Prim], metres: f64) -> R {
+    let ways = selected_ways(edit.ds(), selection);
     if ways.is_empty() {
-        return Err("Sélectionnez une ou plusieurs ways".into());
+        return Err(i18n::tr!("Select one or more ways").into());
     }
     let mut removed: Vec<u32> = Vec::new();
-    for w in ways {
-        let way = e.ds().ways[w as usize].clone();
-        let list = &way.nodes;
-        if list.len() < 3 {
+    for way_index in ways {
+        let way = edit.ds().ways[way_index as usize].clone();
+        let node_list = &way.nodes;
+        if node_list.len() < 3 {
             continue;
         }
-        let pts: Vec<[f64; 2]> = list.iter().map(|&n| e.ds().nodes[n as usize].pos).collect();
-        let tol = metres * merc_scale(pts[0]);
-        let mut keep: Vec<bool> = list.iter().map(|&n| !e.ds().nodes[n as usize].tags.is_empty() || e.ds().node_use(n) > 1).collect();
-        let last = list.len() - 1;
+        let points: Vec<[f64; 2]> = node_list.iter().map(|&node| edit.ds().nodes[node as usize].pos).collect();
+        let tolerance = metres * merc_scale(points[0]);
+        let mut keep: Vec<bool> =
+            node_list.iter().map(|&node| !edit.ds().nodes[node as usize].tags.is_empty() || edit.ds().node_use(node) > 1).collect();
+        let last = node_list.len() - 1;
         keep[0] = true;
         keep[last] = true;
         if way.is_closed() {
-            // second anchor: the node farthest from the first, so the ring cannot collapse
-            let far = (1..last).max_by(|&i, &j| {
-                let d = |k: usize| (pts[k][0] - pts[0][0]).hypot(pts[k][1] - pts[0][1]);
-                d(i).total_cmp(&d(j))
-            }).unwrap();
-            keep[far] = true;
-            dp(&pts, &mut keep, 0, far, tol);
-            dp(&pts, &mut keep, far, last, tol);
+            // Second anchor: the node farthest from the first, so the ring cannot collapse.
+            let distance_from_first = |k: usize| (points[k][0] - points[0][0]).hypot(points[k][1] - points[0][1]);
+            let farthest = (1..last).max_by(|&i, &j| distance_from_first(i).total_cmp(&distance_from_first(j))).unwrap();
+            keep[farthest] = true;
+            douglas_peucker(&points, &mut keep, 0, farthest, tolerance);
+            douglas_peucker(&points, &mut keep, farthest, last, tolerance);
         } else {
-            dp(&pts, &mut keep, 0, last, tol);
+            douglas_peucker(&points, &mut keep, 0, last, tolerance);
         }
-        let new: Vec<u32> = list.iter().zip(&keep).filter(|x| *x.1).map(|x| *x.0).collect();
-        if new.len() < list.len() {
-            removed.extend(list.iter().zip(&keep).filter(|x| !*x.1).map(|x| *x.0));
-            e.set_way_nodes(w, new);
+        let kept_nodes: Vec<u32> = node_list.iter().zip(&keep).filter(|(_, kept)| **kept).map(|(node, _)| *node).collect();
+        if kept_nodes.len() < node_list.len() {
+            removed.extend(node_list.iter().zip(&keep).filter(|(_, kept)| !**kept).map(|(node, _)| *node));
+            edit.set_way_nodes(way_index, kept_nodes);
         }
     }
     if removed.is_empty() {
-        return Err("Rien à simplifier".into());
+        return Err(i18n::tr!("Nothing to simplify").into());
     }
-    for n in removed {
-        if e.ds().parent_ways(n).is_empty() && e.ds().parent_rels(Prim::Node(n)).is_empty() {
-            e.delete(Prim::Node(n));
+    for node in removed {
+        if edit.ds().parent_ways(node).is_empty() && edit.ds().parent_rels(Prim::Node(node)).is_empty() {
+            edit.delete(Prim::Node(node));
         }
     }
     Ok(())
@@ -605,57 +655,60 @@ pub fn simplify(e: &mut Edit, sel: &[Prim], metres: f64) -> R {
 mod tests {
     use super::*;
 
-    fn square(ds: &mut DataSet, pts: &[[f64; 2]]) -> u32 {
-        let mut e = ds.edit();
-        let mut ids: Vec<u32> = pts.iter().map(|&p| e.add_node(p, Tags::default())).collect();
-        ids.push(ids[0]);
-        let w = e.add_way(ids, Tags::default());
-        e.commit("add");
-        w
+    fn add_closed_way(ds: &mut DataSet, points: &[[f64; 2]]) -> u32 {
+        let mut edit = ds.edit();
+        let mut node_ids: Vec<u32> = points.iter().map(|&point| edit.add_node(point, Tags::default())).collect();
+        node_ids.push(node_ids[0]);
+        let way_index = edit.add_way(node_ids, Tags::default());
+        edit.commit("add");
+        way_index
     }
 
-    fn line(ds: &mut DataSet, pts: &[[f64; 2]]) -> u32 {
-        let mut e = ds.edit();
-        let ids: Vec<u32> = pts.iter().map(|&p| e.add_node(p, Tags::default())).collect();
-        let w = e.add_way(ids, Tags::default());
-        e.commit("add");
-        w
+    fn add_open_way(ds: &mut DataSet, points: &[[f64; 2]]) -> u32 {
+        let mut edit = ds.edit();
+        let node_ids: Vec<u32> = points.iter().map(|&point| edit.add_node(point, Tags::default())).collect();
+        let way_index = edit.add_way(node_ids, Tags::default());
+        edit.commit("add");
+        way_index
     }
 
-    fn run(ds: &mut DataSet, f: impl FnOnce(&mut Edit) -> R) -> R {
-        let mut e = ds.edit();
-        let r = f(&mut e);
-        e.commit("op");
-        r
+    fn run(ds: &mut DataSet, action: impl FnOnce(&mut Edit) -> R) -> R {
+        let mut edit = ds.edit();
+        let result = action(&mut edit);
+        edit.commit("op");
+        result
     }
 
     #[test]
     fn delete_removes_members_and_empty_relations() {
         let mut ds = DataSet::new();
-        let a = line(&mut ds, &[[0.0, 0.0], [1.0, 0.0]]);
-        let b = line(&mut ds, &[[0.0, 1.0], [1.0, 1.0]]);
-        let (ia, ib) = (ds.ways[a as usize].meta.id, ds.ways[b as usize].meta.id);
-        let mut e = ds.edit();
-        let role = e.intern("outer");
-        let both = e.add_rel(vec![Member { kind: Kind::Way, id: ia, role }, Member { kind: Kind::Way, id: ib, role }], Tags::default());
-        let only_a = e.add_rel(vec![Member { kind: Kind::Way, id: ia, role }], Tags::default());
-        e.commit("rels");
-        run(&mut ds, |e| delete(e, &[Prim::Way(a)])).unwrap();
-        assert_eq!(ds.rels[both as usize].members.iter().map(|m| m.id).collect::<Vec<_>>(), vec![ib]);
+        let way_a = add_open_way(&mut ds, &[[0.0, 0.0], [1.0, 0.0]]);
+        let way_b = add_open_way(&mut ds, &[[0.0, 1.0], [1.0, 1.0]]);
+        let (id_a, id_b) = (ds.ways[way_a as usize].meta.id, ds.ways[way_b as usize].meta.id);
+        let mut edit = ds.edit();
+        let role = edit.intern("outer");
+        let both = edit.add_rel(
+            vec![Member { kind: Kind::Way, id: id_a, role }, Member { kind: Kind::Way, id: id_b, role }],
+            Tags::default(),
+        );
+        let only_a = edit.add_rel(vec![Member { kind: Kind::Way, id: id_a, role }], Tags::default());
+        edit.commit("rels");
+        run(&mut ds, |edit| delete(edit, &[Prim::Way(way_a)])).unwrap();
+        assert_eq!(ds.rels[both as usize].members.iter().map(|member| member.id).collect::<Vec<_>>(), vec![id_b]);
         assert!(ds.rels[only_a as usize].meta.deleted);
-        assert!(ds.ways[a as usize].meta.deleted && !ds.ways[b as usize].meta.deleted);
+        assert!(ds.ways[way_a as usize].meta.deleted && !ds.ways[way_b as usize].meta.deleted);
         // the deleted way's untagged nodes go with it
-        assert!(ds.nodes.iter().filter(|n| n.meta.deleted).count() == 2);
+        assert!(ds.nodes.iter().filter(|node| node.meta.deleted).count() == 2);
     }
 
     #[test]
     fn orthogonalize_makes_right_angles() {
         let mut ds = DataSet::new();
-        let w = square(&mut ds, &[[0.0, 0.0], [10.0, 0.5], [10.3, 9.0], [-0.4, 10.0]]);
-        run(&mut ds, |e| orthogonalize(e, &[Prim::Way(w)])).unwrap();
-        let p: Vec<[f64; 2]> = ds.ways[w as usize].nodes[..4].iter().map(|&n| ds.nodes[n as usize].pos).collect();
+        let way_index = add_closed_way(&mut ds, &[[0.0, 0.0], [10.0, 0.5], [10.3, 9.0], [-0.4, 10.0]]);
+        run(&mut ds, |edit| orthogonalize(edit, &[Prim::Way(way_index)])).unwrap();
+        let corners: Vec<[f64; 2]> = ds.ways[way_index as usize].nodes[..4].iter().map(|&node| ds.nodes[node as usize].pos).collect();
         for i in 0..4 {
-            let (a, b, c) = (p[i], p[(i + 1) % 4], p[(i + 2) % 4]);
+            let (a, b, c) = (corners[i], corners[(i + 1) % 4], corners[(i + 2) % 4]);
             let dot = (a[0] - b[0]) * (c[0] - b[0]) + (a[1] - b[1]) * (c[1] - b[1]);
             assert!(dot.abs() < 1e-6, "corner {i} not square: {dot}");
         }
@@ -664,55 +717,55 @@ mod tests {
     #[test]
     fn split_and_combine_roundtrip() {
         let mut ds = DataSet::new();
-        let w = line(&mut ds, &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
-        let mid = ds.ways[w as usize].nodes[2];
-        run(&mut ds, |e| split(e, &[Prim::Node(mid)])).unwrap();
-        let live: Vec<u32> = (0..ds.ways.len() as u32).filter(|&i| ds.is_live(Prim::Way(i))).collect();
-        assert_eq!(live.len(), 2);
-        assert_eq!(ds.ways[w as usize].nodes.len(), 3);
-        run(&mut ds, |e| combine(e, &[Prim::Way(live[1]), Prim::Way(live[0])])).unwrap();
-        let live: Vec<u32> = (0..ds.ways.len() as u32).filter(|&i| ds.is_live(Prim::Way(i))).collect();
-        assert_eq!(live.len(), 1);
-        assert_eq!(ds.ways[live[0] as usize].nodes.len(), 4);
+        let way_index = add_open_way(&mut ds, &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+        let middle_node = ds.ways[way_index as usize].nodes[2];
+        run(&mut ds, |edit| split(edit, &[Prim::Node(middle_node)])).unwrap();
+        let live_ways: Vec<u32> = (0..ds.ways.len() as u32).filter(|&i| ds.is_live(Prim::Way(i))).collect();
+        assert_eq!(live_ways.len(), 2);
+        assert_eq!(ds.ways[way_index as usize].nodes.len(), 3);
+        run(&mut ds, |edit| combine(edit, &[Prim::Way(live_ways[1]), Prim::Way(live_ways[0])])).unwrap();
+        let live_ways: Vec<u32> = (0..ds.ways.len() as u32).filter(|&i| ds.is_live(Prim::Way(i))).collect();
+        assert_eq!(live_ways.len(), 1);
+        assert_eq!(ds.ways[live_ways[0] as usize].nodes.len(), 4);
     }
 
     #[test]
     fn delete_way_takes_its_orphan_nodes() {
         let mut ds = DataSet::new();
-        let a = line(&mut ds, &[[0.0, 0.0], [1.0, 0.0]]);
-        let shared = ds.ways[a as usize].nodes[1];
-        let mut e = ds.edit();
-        let c = e.add_node([2.0, 0.0], Tags::default());
-        let b = e.add_way(vec![shared, c], Tags::default());
-        e.commit("add");
-        run(&mut ds, |e| delete(e, &[Prim::Way(a)])).unwrap();
-        assert!(!ds.is_live(Prim::Node(ds.ways[a as usize].nodes[0])));
+        let way_a = add_open_way(&mut ds, &[[0.0, 0.0], [1.0, 0.0]]);
+        let shared = ds.ways[way_a as usize].nodes[1];
+        let mut edit = ds.edit();
+        let end_node = edit.add_node([2.0, 0.0], Tags::default());
+        let way_b = edit.add_way(vec![shared, end_node], Tags::default());
+        edit.commit("add");
+        run(&mut ds, |edit| delete(edit, &[Prim::Way(way_a)])).unwrap();
+        assert!(!ds.is_live(Prim::Node(ds.ways[way_a as usize].nodes[0])));
         assert!(ds.is_live(Prim::Node(shared)));
         // deleting a node of a 2-node way deletes the way
-        run(&mut ds, |e| delete(e, &[Prim::Node(c)])).unwrap();
-        assert!(!ds.is_live(Prim::Way(b)));
+        run(&mut ds, |edit| delete(edit, &[Prim::Node(end_node)])).unwrap();
+        assert!(!ds.is_live(Prim::Way(way_b)));
         assert!(!ds.is_live(Prim::Node(shared)));
     }
 
     #[test]
     fn merge_and_unglue() {
         let mut ds = DataSet::new();
-        let a = line(&mut ds, &[[0.0, 0.0], [1.0, 0.0]]);
-        let b = line(&mut ds, &[[1.0, 0.1], [2.0, 0.0]]);
-        let (na, nb) = (ds.ways[a as usize].nodes[1], ds.ways[b as usize].nodes[0]);
-        run(&mut ds, |e| merge_nodes(e, &[Prim::Node(na), Prim::Node(nb)])).unwrap();
-        assert_eq!(ds.ways[b as usize].nodes[0], ds.ways[a as usize].nodes[1]);
-        let j = ds.ways[a as usize].nodes[1];
-        assert_eq!(ds.node_use(j), 2);
-        run(&mut ds, |e| unglue(e, &[Prim::Node(j)])).unwrap();
-        assert_eq!(ds.node_use(j), 1);
+        let way_a = add_open_way(&mut ds, &[[0.0, 0.0], [1.0, 0.0]]);
+        let way_b = add_open_way(&mut ds, &[[1.0, 0.1], [2.0, 0.0]]);
+        let (end_of_a, start_of_b) = (ds.ways[way_a as usize].nodes[1], ds.ways[way_b as usize].nodes[0]);
+        run(&mut ds, |edit| merge_nodes(edit, &[Prim::Node(end_of_a), Prim::Node(start_of_b)])).unwrap();
+        assert_eq!(ds.ways[way_b as usize].nodes[0], ds.ways[way_a as usize].nodes[1]);
+        let junction = ds.ways[way_a as usize].nodes[1];
+        assert_eq!(ds.node_use(junction), 2);
+        run(&mut ds, |edit| unglue(edit, &[Prim::Node(junction)])).unwrap();
+        assert_eq!(ds.node_use(junction), 1);
     }
 
     #[test]
     fn simplify_drops_collinear() {
         let mut ds = DataSet::new();
-        let w = line(&mut ds, &[[0.0, 0.0], [1.0, 0.01], [2.0, 0.0], [3.0, 5.0]]);
-        run(&mut ds, |e| simplify(e, &[Prim::Way(w)], 0.5)).unwrap();
-        assert_eq!(ds.ways[w as usize].nodes.len(), 3);
+        let way_index = add_open_way(&mut ds, &[[0.0, 0.0], [1.0, 0.01], [2.0, 0.0], [3.0, 5.0]]);
+        run(&mut ds, |edit| simplify(edit, &[Prim::Way(way_index)], 0.5)).unwrap();
+        assert_eq!(ds.ways[way_index as usize].nodes.len(), 3);
     }
 }

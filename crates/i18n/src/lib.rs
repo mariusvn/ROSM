@@ -76,6 +76,31 @@ pub fn format_decimal(value: f64, decimals: usize) -> String {
     }
 }
 
+/// Whether `count` takes the plural form: English pluralises 0 ("0 nodes"), French does not ("0 nœud").
+pub fn is_plural(count: usize) -> bool {
+    match language() {
+        Language::English => count != 1,
+        Language::French => count > 1,
+    }
+}
+
+/// `number` with thousands grouped the way the active language writes them ("1,234,567" or "1 234 567").
+pub fn group_digits(number: i64) -> String {
+    let separator = match language() {
+        Language::English => ',',
+        Language::French => ' ',
+    };
+    let digits = number.unsigned_abs().to_string();
+    let mut grouped = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            grouped.push(separator);
+        }
+        grouped.push(digit);
+    }
+    if number < 0 { format!("-{grouped}") } else { grouped }
+}
+
 /// Translates an English UI string; `tr!("Text {name}", name = value)` also fills named placeholders.
 #[macro_export]
 macro_rules! tr {
@@ -180,5 +205,7 @@ mod tests {
         assert_eq!(tr!("{count} objects in {layer}", count = 3, layer = "Data"), "3 objects in Data");
         assert_eq!(Language::from_code("fr"), Some(Language::French));
         assert_eq!(Language::from_code("xx"), None);
+        assert_eq!(group_digits(-1234567), "-1,234,567");
+        assert!(is_plural(0) && !is_plural(1) && is_plural(2));
     }
 }

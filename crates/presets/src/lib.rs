@@ -7,45 +7,46 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::HashMap;
 
-struct El {
+struct XmlElement {
     name: String,
-    attrs: Vec<(String, String)>,
-    kids: Vec<El>,
+    attributes: Vec<(String, String)>,
+    children: Vec<XmlElement>,
 }
 
-impl El {
-    fn get(&self, k: &str) -> Option<&str> {
-        self.attrs.iter().find(|a| a.0 == k).map(|a| a.1.as_str())
+impl XmlElement {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.attributes.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
     }
 }
 
-fn parse_dom(text: &str) -> Result<El> {
-    let mut r = Reader::from_str(text);
-    let mut stack = vec![El { name: String::new(), attrs: vec![], kids: vec![] }];
+fn parse_dom(text: &str) -> Result<XmlElement> {
+    let mut reader = Reader::from_str(text);
+    // the bottom element is a document root holding the top-level element
+    let mut open_elements = vec![XmlElement { name: String::new(), attributes: vec![], children: vec![] }];
     loop {
-        match r.read_event()? {
-            ev @ (Event::Start(_) | Event::Empty(_)) => {
-                let (e, empty) = match &ev {
-                    Event::Start(e) => (e, false),
-                    Event::Empty(e) => (e, true),
+        match reader.read_event()? {
+            event @ (Event::Start(_) | Event::Empty(_)) => {
+                let (start, is_empty) = match &event {
+                    Event::Start(start) => (start, false),
+                    Event::Empty(start) => (start, true),
                     _ => unreachable!(),
                 };
-                let mut attrs = Vec::new();
-                for a in e.attributes() {
-                    let a = a?;
-                    attrs.push((a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned()));
+                let mut attributes = Vec::new();
+                for attribute in start.attributes() {
+                    let attribute = attribute?;
+                    attributes.push((attribute.key.as_ref().to_string(), attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned()));
                 }
-                let el = El { name: e.name().as_ref().to_string(), attrs, kids: vec![] };
-                if empty {
-                    stack.last_mut().unwrap().kids.push(el);
+                let element = XmlElement { name: start.name().as_ref().to_string(), attributes, children: vec![] };
+                if is_empty {
+                    open_elements.last_mut().unwrap().children.push(element);
                 } else {
-                    stack.push(el);
+                    open_elements.push(element);
                 }
             }
             Event::End(_) => {
-                let el = stack.pop().unwrap();
-                match stack.last_mut() {
-                    Some(p) => p.kids.push(el),
+                let element = open_elements.pop().unwrap();
+                match open_elements.last_mut() {
+                    Some(parent) => parent.children.push(element),
                     None => anyhow::bail!("unbalanced XML"),
                 }
             }
@@ -53,8 +54,8 @@ fn parse_dom(text: &str) -> Result<El> {
             _ => {}
         }
     }
-    let mut root = stack.pop().unwrap();
-    root.kids.pop().ok_or_else(|| anyhow::anyhow!("empty preset file"))
+    let mut document = open_elements.pop().unwrap();
+    document.children.pop().ok_or_else(|| anyhow::anyhow!("empty preset file"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -143,24 +144,25 @@ pub enum Target {
 impl Item {
     /// Tags the preset always sets (its fixed keys, and keys it matches with a single value).
     pub fn fixed_tags(&self) -> Vec<(&str, &str)> {
-        let mut out: Vec<(&str, &str)> = self.fields.iter().filter_map(|f| if let Field::Key { key, value } = f { Some((key.as_str(), value.as_str())) } else { None }).collect();
-        for (k, vals, _) in &self.matchers {
-            if let [v] = &vals[..] {
-                if !out.iter().any(|(ok, _)| ok == k) {
-                    out.push((k.as_str(), v.as_str()));
+        let mut tags: Vec<(&str, &str)> =
+            self.fields.iter().filter_map(|field| if let Field::Key { key, value } = field { Some((key.as_str(), value.as_str())) } else { None }).collect();
+        for (key, values, _) in &self.matchers {
+            if let [value] = &values[..] {
+                if !tags.iter().any(|(existing_key, _)| existing_key == key) {
+                    tags.push((key.as_str(), value.as_str()));
                 }
             }
         }
-        out
+        tags
     }
 
     pub fn path(&self) -> String {
         if self.group.is_empty() { self.name.clone() } else { format!("{}/{}", self.group, self.name) }
     }
 
-    pub fn applies_to(&self, t: Target) -> bool {
+    pub fn applies_to(&self, target: Target) -> bool {
         self.types.is_empty()
-            || self.types.iter().any(|&x| match (x, t) {
+            || self.types.iter().any(|&preset_type| match (preset_type, target) {
                 (Type::Node, Target::Node) | (Type::Relation, Target::Relation) | (Type::Multipolygon, Target::Multipolygon) => true,
                 (Type::Way, Target::Way | Target::ClosedWay) => true,
                 (Type::ClosedWay, Target::ClosedWay) => true,
@@ -172,35 +174,37 @@ impl Item {
     /// Match score of these tags (None: the preset does not describe them).
     pub fn score(&self, tags: &dyn Fn(&str) -> Option<String>) -> Option<u32> {
         let mut score = 0;
-        let mut any = false;
-        for (k, v, m) in &self.matchers {
-            let have = tags(k);
-            let ok_key = have.is_some();
-            let ok_val = match &have {
-                Some(h) => v.is_empty() || v.iter().any(|v| v == h || h.split(';').any(|x| x == v)),
+        let mut any_matched = false;
+        for (key, accepted_values, match_kind) in &self.matchers {
+            let actual_value = tags(key);
+            let key_matches = actual_value.is_some();
+            let value_matches = match &actual_value {
+                Some(actual) => {
+                    accepted_values.is_empty() || accepted_values.iter().any(|accepted| accepted == actual || actual.split(';').any(|part| part == accepted))
+                }
                 None => false,
             };
-            match m {
-                Match::KeyRequired if !ok_key => return None,
-                Match::KeyValueRequired if !ok_val => return None,
+            match match_kind {
+                Match::KeyRequired if !key_matches => return None,
+                Match::KeyValueRequired if !value_matches => return None,
                 Match::KeyRequired => score += 1,
                 Match::KeyValueRequired => score += 2,
-                Match::Key if ok_key => score += 1,
-                Match::KeyValue if ok_val => score += 2,
+                Match::Key if key_matches => score += 1,
+                Match::KeyValue if value_matches => score += 2,
                 _ => continue,
             }
-            any = true;
+            any_matched = true;
         }
-        any.then_some(score)
+        any_matched.then_some(score)
     }
 }
 
-fn split_list(s: &str, delim: char) -> Vec<String> {
-    s.split(delim).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+fn split_list(text: &str, delimiter: char) -> Vec<String> {
+    text.split(delimiter).map(|entry| entry.trim().to_string()).filter(|entry| !entry.is_empty()).collect()
 }
 
-fn parse_match(s: Option<&str>, default: Match) -> Match {
-    match s {
+fn parse_match(attribute: Option<&str>, default: Match) -> Match {
+    match attribute {
         Some("none") => Match::None,
         Some("key") => Match::Key,
         Some("key!") => Match::KeyRequired,
@@ -210,22 +214,23 @@ fn parse_match(s: Option<&str>, default: Match) -> Match {
     }
 }
 
-struct Ctx<'a> {
-    chunks: HashMap<String, &'a El>,
+/// Chunks by id, for `reference` elements; references nest at most 8 deep.
+struct ParseContext<'a> {
+    chunks: HashMap<String, &'a XmlElement>,
 }
 
-impl<'a> Ctx<'a> {
-    fn choices(&self, e: &El, out: &mut Vec<Choice>, depth: u32) {
-        for k in &e.kids {
-            match k.name.as_str() {
+impl<'a> ParseContext<'a> {
+    fn list_entries(&self, element: &XmlElement, choices: &mut Vec<Choice>, depth: u32) {
+        for child in &element.children {
+            match child.name.as_str() {
                 "list_entry" => {
-                    let v = k.get("value").unwrap_or("").to_string();
-                    let l = k.get("display_value").map(str::to_string).unwrap_or_else(|| v.clone());
-                    out.push(Choice { value: v, label: l });
+                    let value = child.get("value").unwrap_or("").to_string();
+                    let label = child.get("display_value").map(str::to_string).unwrap_or_else(|| value.clone());
+                    choices.push(Choice { value, label });
                 }
                 "reference" if depth < 8 => {
-                    if let Some(c) = k.get("ref").and_then(|r| self.chunks.get(r)) {
-                        self.choices(c, out, depth + 1);
+                    if let Some(chunk) = child.get("ref").and_then(|chunk_id| self.chunks.get(chunk_id)) {
+                        self.list_entries(chunk, choices, depth + 1);
                     }
                 }
                 _ => {}
@@ -233,74 +238,75 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn list(&self, e: &El, default_delim: char) -> (Vec<Choice>, char) {
-        let delim = e.get("delimiter").and_then(|d| d.chars().next()).unwrap_or(default_delim);
-        let mut out = Vec::new();
-        if let Some(vals) = e.get("values") {
-            let vals = split_list(vals, delim);
-            let labels = e.get("display_values").map(|d| split_list(d, delim)).unwrap_or_default();
-            for (i, v) in vals.iter().enumerate() {
-                out.push(Choice { value: v.clone(), label: labels.get(i).cloned().unwrap_or_else(|| v.clone()) });
+    /// Choices of a combo or multiselect: its `values` attribute, then its list_entry children.
+    fn choices(&self, element: &XmlElement, default_delimiter: char) -> (Vec<Choice>, char) {
+        let delimiter = element.get("delimiter").and_then(|text| text.chars().next()).unwrap_or(default_delimiter);
+        let mut choices = Vec::new();
+        if let Some(values_text) = element.get("values") {
+            let values = split_list(values_text, delimiter);
+            let labels = element.get("display_values").map(|text| split_list(text, delimiter)).unwrap_or_default();
+            for (i, value) in values.iter().enumerate() {
+                choices.push(Choice { value: value.clone(), label: labels.get(i).cloned().unwrap_or_else(|| value.clone()) });
             }
         }
-        self.choices(e, &mut out, 0);
-        (out, delim)
+        self.list_entries(element, &mut choices, 0);
+        (choices, delimiter)
     }
 
-    fn fields(&self, e: &El, item: &mut Item, depth: u32) {
-        for k in &e.kids {
-            let key = k.get("key").unwrap_or("").to_string();
-            let label = k.get("text").map(str::to_string).unwrap_or_else(|| key.clone());
-            let m = |d| parse_match(k.get("match"), d);
-            let field = match k.name.as_str() {
+    fn fields(&self, element: &XmlElement, item: &mut Item, depth: u32) {
+        for child in &element.children {
+            let key = child.get("key").unwrap_or("").to_string();
+            let label = child.get("text").map(str::to_string).unwrap_or_else(|| key.clone());
+            let match_kind = |default| parse_match(child.get("match"), default);
+            let field = match child.name.as_str() {
                 "key" => {
-                    let value = k.get("value").unwrap_or("").to_string();
-                    item.matchers.push((key.clone(), vec![value.clone()], m(Match::KeyValueRequired)));
+                    let value = child.get("value").unwrap_or("").to_string();
+                    item.matchers.push((key.clone(), vec![value.clone()], match_kind(Match::KeyValueRequired)));
                     Field::Key { key, value }
                 }
                 "text" => {
-                    item.matchers.push((key.clone(), vec![], m(Match::None)));
-                    Field::Text { key, label, default: k.get("default").map(str::to_string) }
+                    item.matchers.push((key.clone(), vec![], match_kind(Match::None)));
+                    Field::Text { key, label, default: child.get("default").map(str::to_string) }
                 }
                 "combo" => {
-                    let (choices, _) = self.list(k, ',');
-                    item.matchers.push((key.clone(), choices.iter().map(|c| c.value.clone()).collect(), m(Match::None)));
-                    Field::Combo { key, label, choices, editable: k.get("editable") != Some("false"), default: k.get("default").map(str::to_string) }
+                    let (choices, _) = self.choices(child, ',');
+                    item.matchers.push((key.clone(), choices.iter().map(|choice| choice.value.clone()).collect(), match_kind(Match::None)));
+                    Field::Combo { key, label, choices, editable: child.get("editable") != Some("false"), default: child.get("default").map(str::to_string) }
                 }
                 "multiselect" => {
-                    let (choices, delimiter) = self.list(k, ';');
-                    item.matchers.push((key.clone(), vec![], m(Match::None)));
+                    let (choices, delimiter) = self.choices(child, ';');
+                    item.matchers.push((key.clone(), vec![], match_kind(Match::None)));
                     Field::Multi { key, label, choices, delimiter }
                 }
                 "check" => {
-                    item.matchers.push((key.clone(), vec![k.get("value_on").unwrap_or("yes").to_string()], m(Match::None)));
+                    item.matchers.push((key.clone(), vec![child.get("value_on").unwrap_or("yes").to_string()], match_kind(Match::None)));
                     Field::Check {
                         key,
                         label,
-                        on: k.get("value_on").unwrap_or("yes").to_string(),
-                        off: k.get("value_off").unwrap_or("no").to_string(),
-                        default_on: k.get("default") == Some("on"),
+                        on: child.get("value_on").unwrap_or("yes").to_string(),
+                        off: child.get("value_off").unwrap_or("no").to_string(),
+                        default_on: child.get("default") == Some("on"),
                     }
                 }
                 "label" => Field::Label(label),
-                "link" => match k.get("wiki").map(|w| format!("https://wiki.openstreetmap.org/wiki/{w}")).or_else(|| k.get("href").map(str::to_string)) {
-                    Some(u) => Field::Link(u),
+                "link" => match child.get("wiki").map(|page| format!("https://wiki.openstreetmap.org/wiki/{page}")).or_else(|| child.get("href").map(str::to_string)) {
+                    Some(url) => Field::Link(url),
                     None => continue,
                 },
-                "preset_link" => Field::PresetLink(k.get("preset_name").unwrap_or("").to_string()),
+                "preset_link" => Field::PresetLink(child.get("preset_name").unwrap_or("").to_string()),
                 "space" | "item_separator" => Field::Space,
                 "optional" => {
-                    item.fields.push(Field::Optional(k.get("text").unwrap_or("Optional").to_string()));
-                    self.fields(k, item, depth);
+                    item.fields.push(Field::Optional(child.get("text").unwrap_or(i18n::tr!("Optional")).to_string()));
+                    self.fields(child, item, depth);
                     continue;
                 }
                 "checkgroup" => {
-                    self.fields(k, item, depth);
+                    self.fields(child, item, depth);
                     continue;
                 }
                 "reference" if depth < 8 => {
-                    if let Some(c) = k.get("ref").and_then(|r| self.chunks.get(r)) {
-                        self.fields(c, item, depth + 1);
+                    if let Some(chunk) = child.get("ref").and_then(|chunk_id| self.chunks.get(chunk_id)) {
+                        self.fields(chunk, item, depth + 1);
                     }
                     continue;
                 }
@@ -310,22 +316,23 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn walk(&self, e: &El, group: &str, items: &mut Vec<Item>, menu: &mut Vec<Menu>) {
-        for k in &e.kids {
-            match k.name.as_str() {
+    fn walk(&self, element: &XmlElement, group: &str, items: &mut Vec<Item>, menu: &mut Vec<Menu>) {
+        for child in &element.children {
+            match child.name.as_str() {
                 "group" => {
-                    let name = k.get("name").unwrap_or("?");
+                    let name = child.get("name").unwrap_or("?");
                     let path = if group.is_empty() { name.to_string() } else { format!("{group}/{name}") };
-                    let mut sub = Vec::new();
-                    self.walk(k, &path, items, &mut sub);
-                    menu.push(Menu::Group(name.to_string(), sub));
+                    let mut submenu = Vec::new();
+                    self.walk(child, &path, items, &mut submenu);
+                    menu.push(Menu::Group(name.to_string(), submenu));
                 }
                 "item" => {
-                    let types = k
+                    let types = child
                         .get("type")
-                        .map(|t| {
-                            t.split(',')
-                                .filter_map(|x| match x.trim() {
+                        .map(|type_list| {
+                            type_list
+                                .split(',')
+                                .filter_map(|type_name| match type_name.trim() {
                                     "node" => Some(Type::Node),
                                     "way" => Some(Type::Way),
                                     "closedway" => Some(Type::ClosedWay),
@@ -336,8 +343,8 @@ impl<'a> Ctx<'a> {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let mut item = Item { name: k.get("name").unwrap_or("?").to_string(), group: group.to_string(), types, fields: vec![], matchers: vec![] };
-                    self.fields(k, &mut item, 0);
+                    let mut item = Item { name: child.get("name").unwrap_or("?").to_string(), group: group.to_string(), types, fields: vec![], matchers: vec![] };
+                    self.fields(child, &mut item, 0);
                     menu.push(Menu::Item(items.len()));
                     items.push(item);
                 }
@@ -348,14 +355,14 @@ impl<'a> Ctx<'a> {
     }
 }
 
-fn collect_chunks<'a>(e: &'a El, out: &mut HashMap<String, &'a El>) {
-    for k in &e.kids {
-        if k.name == "chunk" {
-            if let Some(id) = k.get("id") {
-                out.insert(id.to_string(), k);
+fn collect_chunks<'a>(element: &'a XmlElement, chunks: &mut HashMap<String, &'a XmlElement>) {
+    for child in &element.children {
+        if child.name == "chunk" {
+            if let Some(id) = child.get("id") {
+                chunks.insert(id.to_string(), child);
             }
         } else {
-            collect_chunks(k, out);
+            collect_chunks(child, chunks);
         }
     }
 }
@@ -365,51 +372,58 @@ impl Presets {
         let root = parse_dom(text)?;
         let mut chunks = HashMap::new();
         collect_chunks(&root, &mut chunks);
-        let ctx = Ctx { chunks };
-        let mut p = Presets::default();
-        ctx.walk(&root, "", &mut p.items, &mut p.menu);
-        Ok(p)
+        let context = ParseContext { chunks };
+        let mut presets = Presets::default();
+        context.walk(&root, "", &mut presets.items, &mut presets.menu);
+        Ok(presets)
     }
 
     /// Best preset for these tags and this kind of object.
-    pub fn best(&self, t: Target, tags: &dyn Fn(&str) -> Option<String>) -> Option<usize> {
+    pub fn best(&self, target: Target, tags: &dyn Fn(&str) -> Option<String>) -> Option<usize> {
         self.items
             .iter()
             .enumerate()
-            .filter(|(_, it)| it.applies_to(t))
-            .filter_map(|(i, it)| it.score(tags).map(|s| (s, i)))
-            .max_by_key(|&(s, i)| (s, std::cmp::Reverse(i)))
-            .map(|x| x.1)
+            .filter(|(_, item)| item.applies_to(target))
+            .filter_map(|(index, item)| item.score(tags).map(|score| (score, index)))
+            // highest score, then the first in file order
+            .max_by_key(|&(score, index)| (score, std::cmp::Reverse(index)))
+            .map(|(_, index)| index)
     }
 
     /// Search by name, group path and fixed tags, best matches first.
-    pub fn search(&self, q: &str, t: Option<Target>) -> Vec<usize> {
-        let q = q.trim().to_lowercase();
-        let words: Vec<&str> = q.split_whitespace().collect();
+    pub fn search(&self, query: &str, target: Option<Target>) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
         let mut hits: Vec<(u32, usize)> = self
             .items
             .iter()
             .enumerate()
-            .filter(|(_, it)| t.is_none_or(|t| it.applies_to(t)))
-            .filter_map(|(i, it)| {
-                let name = it.name.to_lowercase();
-                let hay = format!("{} {} {}", name, it.group.to_lowercase(), it.fields.iter().filter_map(|f| match f {
-                    Field::Key { key, value } => Some(format!("{key}={value}")),
-                    _ => None,
-                }).collect::<Vec<_>>().join(" "));
-                if !words.iter().all(|w| hay.contains(w)) {
+            .filter(|(_, item)| target.is_none_or(|target| item.applies_to(target)))
+            .filter_map(|(index, item)| {
+                let name = item.name.to_lowercase();
+                let fixed_tags = item
+                    .fields
+                    .iter()
+                    .filter_map(|field| match field {
+                        Field::Key { key, value } => Some(format!("{key}={value}")),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let searchable_text = format!("{} {} {}", name, item.group.to_lowercase(), fixed_tags);
+                if !words.iter().all(|word| searchable_text.contains(word)) {
                     return None;
                 }
-                let rank = if name == q { 0 } else if name.starts_with(&q) { 1 } else if name.contains(&q) { 2 } else { 3 };
-                Some((rank, i))
+                let rank = if name == query { 0 } else if name.starts_with(&query) { 1 } else if name.contains(&query) { 2 } else { 3 };
+                Some((rank, index))
             })
             .collect();
         hits.sort();
-        hits.into_iter().map(|x| x.1).collect()
+        hits.into_iter().map(|(_, index)| index).collect()
     }
 
     pub fn by_name(&self, name: &str) -> Option<usize> {
-        self.items.iter().position(|i| i.name == name)
+        self.items.iter().position(|item| item.name == name)
     }
 }
 
@@ -424,27 +438,27 @@ mod tests {
 
     #[test]
     fn parses_josm_defaults() {
-        let p = josm();
-        assert!(p.items.len() > 800, "{} items", p.items.len());
-        let res = p.search("residential", Some(Target::Way));
-        assert!(!res.is_empty());
+        let presets = josm();
+        assert!(presets.items.len() > 800, "{} items", presets.items.len());
+        let results = presets.search("residential", Some(Target::Way));
+        assert!(!results.is_empty());
         // chunks are inlined: road presets carry the surface combo
-        let road = &p.items[p.by_name("Residential").expect("Residential")];
-        assert!(road.fields.iter().any(|f| f.key() == Some("surface")));
+        let road = &presets.items[presets.by_name("Residential").expect("Residential")];
+        assert!(road.fields.iter().any(|field| field.key() == Some("surface")));
     }
 
     #[test]
     fn matches_tags() {
-        let p = josm();
-        let tags = |k: &str| match k {
+        let presets = josm();
+        let tags = |key: &str| match key {
             "highway" => Some("residential".to_string()),
             "name" => Some("Rue X".to_string()),
             _ => None,
         };
-        let best = p.best(Target::Way, &tags).expect("a preset");
-        assert_eq!(p.items[best].name, "Residential");
-        let b = |k: &str| (k == "building").then(|| "yes".to_string());
-        let best = p.best(Target::ClosedWay, &b).expect("building preset");
-        assert!(p.items[best].name.contains("Building"), "{}", p.items[best].name);
+        let best = presets.best(Target::Way, &tags).expect("a preset");
+        assert_eq!(presets.items[best].name, "Residential");
+        let building_tags = |key: &str| (key == "building").then(|| "yes".to_string());
+        let best = presets.best(Target::ClosedWay, &building_tags).expect("building preset");
+        assert!(presets.items[best].name.contains("Building"), "{}", presets.items[best].name);
     }
 }
