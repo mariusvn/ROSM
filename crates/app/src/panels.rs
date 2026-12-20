@@ -943,6 +943,14 @@ fn tag_row(ui: &mut Ui, row: Option<usize>, key: &mut String, value: &mut String
     (key_cell, value_cell)
 }
 
+/// Replaces the text of a focused field by `completion`, with the cursor at its end.
+fn complete(ctx: &egui::Context, field: egui::Id, text: &mut String, completion: &str) {
+    *text = completion.to_string();
+    let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
+    state.store(ctx, field);
+}
+
 /// Up to 6 candidates that extend what was typed.
 fn completions(candidates: &[String], typed: &str) -> Vec<String> {
     if typed.is_empty() {
@@ -1040,7 +1048,8 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     ui.painter().text(egui::pos2(rect.left() + key_column_width + 6.0, rect.center().y), Align2::LEFT_CENTER, tr!("Value"), body_font(), theme::WEAK);
 
     let (known_keys, known_values) = tags_state.vocabulary.as_ref().map(|vocabulary| (&vocabulary.1[..], Some(&vocabulary.2))).unwrap_or((&[], None));
-    let tab_pressed = ui.input(|i| i.key_pressed(Key::Tab));
+    // Tab moves the focus to the next field, so completion is on the down arrow
+    let complete_pressed = ui.input(|input| input.key_pressed(Key::ArrowDown));
     let copy_pressed = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Copy)));
     let mut suggestions: Vec<String> = Vec::new();
     let focus_request = &mut tags_state.focus_request;
@@ -1061,15 +1070,15 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
         }
         if key_cell.has_focus() {
             suggestions = completions(known_keys, &row.key);
-            if tab_pressed && !suggestions.is_empty() {
-                row.key = suggestions[0].clone();
+            if complete_pressed && !suggestions.is_empty() {
+                complete(ui.ctx(), key_cell.id, &mut row.key, &suggestions[0]);
             }
         }
         if value_cell.has_focus() {
             let values_for_key = known_values.and_then(|values| values.get(&row.key)).map(|values| &values[..]).unwrap_or(&[]);
             suggestions = completions(values_for_key, &row.value);
-            if tab_pressed && !suggestions.is_empty() {
-                row.value = suggestions[0].clone();
+            if complete_pressed && !suggestions.is_empty() {
+                complete(ui.ctx(), value_cell.id, &mut row.value, &suggestions[0]);
             }
         }
         if key_cell.lost_focus() && row.key != row.original_key && !row.key.trim().is_empty() {
@@ -1087,15 +1096,15 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
         let (key_cell, value_cell) = tag_row(ui, None, &mut tags_state.new_key, &mut tags_state.new_value, (tr!("key"), tr!("value")), false, &mut tags_state.focus_request);
         if key_cell.has_focus() {
             suggestions = completions(known_keys, &tags_state.new_key);
-            if tab_pressed && !suggestions.is_empty() {
-                tags_state.new_key = suggestions[0].clone();
+            if complete_pressed && !suggestions.is_empty() {
+                complete(ui.ctx(), key_cell.id, &mut tags_state.new_key, &suggestions[0]);
             }
         }
         if value_cell.has_focus() {
             let values_for_key = known_values.and_then(|values| values.get(tags_state.new_key.trim())).map(|values| &values[..]).unwrap_or(&[]);
             suggestions = completions(values_for_key, &tags_state.new_value);
-            if tab_pressed && !suggestions.is_empty() {
-                tags_state.new_value = suggestions[0].clone();
+            if complete_pressed && !suggestions.is_empty() {
+                complete(ui.ctx(), value_cell.id, &mut tags_state.new_value, &suggestions[0]);
             }
         }
         if value_cell.lost_focus() && !tags_state.new_key.trim().is_empty() && !tags_state.new_value.trim().is_empty() {
@@ -1108,7 +1117,7 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
         }
     }
     if !suggestions.is_empty() {
-        weak_message(ui, &tr!("Tab: {suggestions}", suggestions = suggestions.join(", ")));
+        weak_message(ui, &tr!("Down arrow: {suggestions}", suggestions = suggestions.join(", ")));
     }
 
     // memberships

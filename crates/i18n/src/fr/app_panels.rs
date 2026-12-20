@@ -61,7 +61,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("<different>", "<différent>"),
     ("key", "clé"),
     ("value", "valeur"),
-    ("Tab: {suggestions}", "Tab : {suggestions}"),
+    ("Down arrow: {suggestions}", "Flèche bas : {suggestions}"),
     ("Copied {tag}", "Copié : {tag}"),
     ("Not a member of any relation", "Membre d'aucune relation"),
     ("Memberships: select a single object", "Appartenances : sélectionnez un seul objet"),
