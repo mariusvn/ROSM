@@ -577,8 +577,17 @@ pub fn detached(app: &mut App, ctx: &egui::Context) {
     }
     for id in app.panels.open_panels_in(Dock::Separate) {
         let state = app.panels.states[id as usize];
-        let viewport = egui::ViewportBuilder::default().with_title(id.title()).with_inner_size([360.0, state.height.max(300.0)]);
-        let (dock_requested, closed) = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("panel", id as usize)), viewport, |ui, _| {
+        let viewport_id = egui::ViewportId::from_hash_of(("panel", id as usize));
+        // hidden until painted once, as eframe does for the main window: Windows shows a new window at a
+        // default size for a moment otherwise
+        let painted_id = egui::Id::new(("painted", viewport_id));
+        let painted = ctx.data(|data| data.get_temp::<bool>(painted_id)).unwrap_or(false);
+        if !painted {
+            ctx.data_mut(|data| data.insert_temp(painted_id, true));
+            ctx.request_repaint();
+        }
+        let viewport = egui::ViewportBuilder::default().with_title(id.title()).with_inner_size([360.0, state.height.max(300.0)]).with_visible(painted);
+        let (dock_requested, closed) = ctx.show_viewport_immediate(viewport_id, viewport, |ui, _| {
             let mut dock_requested = None;
             egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL)).show_inside(ui, |ui| dock_requested = window_contents(app, ui, id));
             (dock_requested, ui.input(|input| input.viewport().close_requested()))

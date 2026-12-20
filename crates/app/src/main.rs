@@ -101,6 +101,9 @@ fn bench(path: &str, read_area: Option<[f64; 4]>) {
     );
 }
 
+/// The saved window state was maximized: `App` maximizes the window at its first frame (see `main`).
+pub static START_MAXIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> eframe::Result {
     env_logger::init();
     let args = match parse_args() {
@@ -119,6 +122,12 @@ fn main() -> eframe::Result {
         stencil_buffer: 8,
         // automated runs (checks) must not read or overwrite the user's saved layout
         persistence_path: args.screenshot.as_ref().map(|_| std::env::temp_dir().join("rosm-check-state.ron")),
+        // On Windows, winit shows a hidden window when it creates it maximized, then eframe hides it again until
+        // the first frame: a blink at every start. Create it unmaximized and maximize it at the first frame.
+        window_builder: Some(Box::new(|mut builder| {
+            START_MAXIMIZED.store(builder.maximized.take() == Some(true), std::sync::atomic::Ordering::Relaxed);
+            builder
+        })),
         ..Default::default()
     };
     if let Some(path) = &options.persistence_path {

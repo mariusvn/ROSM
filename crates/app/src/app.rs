@@ -1601,6 +1601,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let frame_start = std::time::Instant::now();
         let ctx = ui.ctx().clone();
+        if crate::START_MAXIMIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Maximized(true));
+        }
         self.receive();
         self.net_receive();
         self.imagery.receive(&ctx);
