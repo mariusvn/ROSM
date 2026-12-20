@@ -244,6 +244,7 @@ dependencies = [
  "base64 0.22.1",
  "form_urlencoded",
  "getrandom 0.3.4",
+ "i18n",
  "keyring",
  "osm",
  "quick-xml 0.42.0",
@@ -550,6 +551,7 @@ name = "b3d"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "i18n",
  "osm",
 ]
 
@@ -1757,6 +1759,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "i18n"
+version = "0.1.0"
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2687,6 +2693,7 @@ dependencies = [
  "anyhow",
  "bzip2",
  "flate2",
+ "i18n",
  "lzma-rs",
  "osmpbf",
  "quick-xml 0.42.0",
@@ -2947,6 +2954,7 @@ name = "presets"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "i18n",
  "quick-xml 0.42.0",
 ]
 
@@ -3328,6 +3336,7 @@ dependencies = [
  "egui-wgpu",
  "egui_extras",
  "env_logger",
+ "i18n",
  "image",
  "log",
  "osm",
