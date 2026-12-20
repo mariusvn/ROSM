@@ -180,7 +180,7 @@ fn oneway_arrows(painter: &Painter, points: &[Pos2], direction: i8) {
     if crate::style::theme() == crate::style::Theme::Carto {
         return carto_oneway_arrows(painter, points, direction);
     }
-    let stroke = Stroke::new(1.4, label_palette().oneway_arrow);
+    let stroke = Stroke::new(1.4_f32, label_palette().oneway_arrow);
     let mut until_next = 45.0f32;
     for segment in points.windows(2) {
         let (a, b) = (segment[0], segment[1]);
@@ -220,7 +220,7 @@ fn carto_oneway_arrows(painter: &Painter, points: &[Pos2], direction: i8) {
             let center = a + (b - a) * (distance / length);
             if painter.clip_rect().contains(center) {
                 let tip = center + forward * 5.0;
-                painter.line_segment([center - forward * 5.0, tip - forward * 2.0], Stroke::new(1.0, color));
+                painter.line_segment([center - forward * 5.0, tip - forward * 2.0], Stroke::new(1.0_f32, color));
                 painter.add(Shape::convex_polygon(vec![tip, tip - forward * 4.0 + normal * 2.0, tip - forward * 4.0 - normal * 2.0], color, Stroke::NONE));
             }
             distance += 180.0;

@@ -159,7 +159,7 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     let to_screen_rect = |view: &View, bbox_mercator: [f64; 4]| Rect::from_two_pos(view.to_screen([bbox_mercator[0], bbox_mercator[1]]), view.to_screen([bbox_mercator[2], bbox_mercator[3]]));
     if let Some(layer) = app.layer() {
         for downloaded_bbox in &layer.dataset.bounds {
-            painter.rect(to_screen_rect(&download.view, *downloaded_bbox), 0.0, Color32::from_rgba_unmultiplied(90, 90, 90, 60), Stroke::new(1.0, theme::WEAK), StrokeKind::Middle);
+            painter.rect(to_screen_rect(&download.view, *downloaded_bbox), 0.0, Color32::from_rgba_unmultiplied(90, 90, 90, 60), Stroke::new(1.0_f32, theme::WEAK), StrokeKind::Middle);
         }
     }
     // navigation: secondary or middle drag pans, wheel zooms around the pointer
@@ -186,11 +186,11 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     if let Some(bbox_mercator) = download.bbox_mercator {
         let fits = area_square_degrees(mercator_to_wgs84(bbox_mercator)) <= api::MAX_AREA;
         let area_color = if fits { theme::ACCENT } else { theme::ERROR };
-        painter.rect(to_screen_rect(&download.view, bbox_mercator), 0.0, area_color.gamma_multiply(0.18), Stroke::new(1.5, area_color), StrokeKind::Middle);
+        painter.rect(to_screen_rect(&download.view, bbox_mercator), 0.0, area_color.gamma_multiply(0.18), Stroke::new(1.5_f32, area_color), StrokeKind::Middle);
     }
     // zoom buttons, top right, and the mouse help, bottom left
     let zoom_box = Rect::from_min_size(rect.right_top() + Vec2::new(-32.0, 6.0), Vec2::new(26.0, 50.0));
-    painter.rect(zoom_box, 3.0, crate::dialog::BG, Stroke::new(1.0, theme::GROUP_SEP), StrokeKind::Inside);
+    painter.rect(zoom_box, 3.0, crate::dialog::BG, Stroke::new(1.0_f32, theme::GROUP_SEP), StrokeKind::Inside);
     for (i, (icon, zoom_step)) in [(crate::icons::icon!("zoom-in"), 1), (crate::icons::icon!("zoom-out"), -1)].into_iter().enumerate() {
         let button_rect = Rect::from_min_size(zoom_box.min + Vec2::new(2.0, 2.0 + 24.0 * i as f32), Vec2::splat(22.0));
         let tooltip = if zoom_step > 0 { tr!("Zoom In") } else { tr!("Zoom Out") };
@@ -203,7 +203,7 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     let help_rect = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -6.0 - help_galley.size().y - 4.0), help_galley.size() + Vec2::new(12.0, 4.0));
     painter.rect_filled(help_rect, 2.0, Color32::from_rgba_unmultiplied(19, 21, 24, 217));
     painter.galley(help_rect.min + Vec2::new(6.0, 2.0), help_galley, theme::STATUS_TEXT);
-    painter.rect_stroke(rect, 2.0, Stroke::new(1.0, crate::dialog::BOX_LINE), StrokeKind::Inside);
+    painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, crate::dialog::BOX_LINE), StrokeKind::Inside);
     painter.text(rect.right_bottom() - Vec2::new(6.0, 4.0), egui::Align2::RIGHT_BOTTOM, tr!("© OpenStreetMap contributors"), egui::FontId::proportional(10.0), theme::WEAK);
     if response.hovered() && download.drag_start.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

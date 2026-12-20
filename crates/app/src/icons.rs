@@ -42,10 +42,10 @@ pub fn button_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: ImageSource<'stati
     };
     let painter = ui.painter();
     if let Some((fill, border)) = background {
-        painter.rect(rect, 3.0, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+        painter.rect(rect, 3.0, fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
     }
     if response.has_focus() {
-        painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::FOCUS), StrokeKind::Inside);
+        painter.rect_stroke(rect, 3.0, Stroke::new(1.0_f32, theme::FOCUS), StrokeKind::Inside);
     }
     let icon_size = if rect.width() >= 24.0 { 16.0 } else { 10.0 };
     paint(ui, icon, rect.center(), icon_size, icon_color);

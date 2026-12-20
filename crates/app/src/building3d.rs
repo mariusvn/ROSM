@@ -508,7 +508,7 @@ fn appearance_row(
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
             ui.painter().rect_filled(rect.shrink(1.0), 3.0, Color32::from_rgb((colour >> 16) as u8, (colour >> 8) as u8, colour as u8));
             if selected || response.hovered() {
-                ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.5, if selected { theme::ACCENT } else { theme::TEXT }), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.5_f32, if selected { theme::ACCENT } else { theme::TEXT }), egui::StrokeKind::Inside);
             }
             let response = response.on_hover_text(format!("{colour_key}={hex}"));
             if response.hovered() {
@@ -566,7 +566,7 @@ fn roof_tiles(
                 let (rect, response) = ui.allocate_exact_size(Vec2::new(tile_width, tile_height), Sense::click());
                 let selected = current_shape == Some(shape);
                 let background = if response.hovered() { theme::HOVER } else { theme::FIELD };
-                ui.painter().rect(rect, 3.0, background, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
+                ui.painter().rect(rect, 3.0, background, Stroke::new(if selected { 1.5 } else { 1.0_f32 }, if selected { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
                 if let Some(&texture_id) = texture_ids.get(k) {
                     let picture_rect = Rect::from_min_size(rect.min + Vec2::new(3.0, 3.0), picture_size);
                     ui.painter().image(texture_id, picture_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -659,9 +659,9 @@ fn height_gauge(ui: &mut Ui, editor: &mut Editor, hint: Option<&Hint>, preview_t
         editor.gauge_drag = None;
     }
     let [min_height, wall_top, top] = marks;
-    painter.line_segment([Pos2::new(rect.left() + 2.0, screen_y(0.0)), Pos2::new(rect.right() - 2.0, screen_y(0.0))], Stroke::new(1.0, theme::WEAK));
+    painter.line_segment([Pos2::new(rect.left() + 2.0, screen_y(0.0)), Pos2::new(rect.right() - 2.0, screen_y(0.0))], Stroke::new(1.0_f32, theme::WEAK));
     let (building_left, building_right) = (rect.left() + 6.0, rect.left() + 32.0);
-    painter.rect(Rect::from_min_max(Pos2::new(building_left, screen_y(wall_top)), Pos2::new(building_right, screen_y(min_height))), 0.0, WALL_FILL, Stroke::new(1.0, Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.rect(Rect::from_min_max(Pos2::new(building_left, screen_y(wall_top)), Pos2::new(building_right, screen_y(min_height))), 0.0, WALL_FILL, Stroke::new(1.0_f32, Color32::from_gray(60)), egui::StrokeKind::Inside);
     if top > wall_top + 0.05 {
         let roof = vec![Pos2::new(building_left, screen_y(wall_top)), Pos2::new(building_right, screen_y(wall_top)), Pos2::new((building_left + building_right) / 2.0, screen_y(top))];
         painter.add(egui::Shape::convex_polygon(roof, RIDGE, Stroke::NONE));
@@ -695,7 +695,7 @@ fn direction_compass(ui: &mut Ui, editor: &mut Editor, hint: &Hint, preview_tags
     let painter = ui.painter_at(rect);
     let center = rect.center();
     let radius = rect.width() / 2.0 - 3.0;
-    painter.circle(center, radius, theme::FIELD, Stroke::new(1.0, if response.hovered() { theme::HOVER_BORDER } else { theme::BORDER }));
+    painter.circle(center, radius, theme::FIELD, Stroke::new(1.0_f32, if response.hovered() { theme::HOVER_BORDER } else { theme::BORDER }));
     painter.text(center - Vec2::new(0.0, radius - 7.0), egui::Align2::CENTER_CENTER, "N", egui::FontId::proportional(10.0), theme::WEAK);
     // point at a bearing (degrees clockwise from north) and a fraction of the radius
     let point_at = |bearing: f64, fraction: f32| {
@@ -712,7 +712,7 @@ fn direction_compass(ui: &mut Ui, editor: &mut Editor, hint: &Hint, preview_tags
         }
     }
     for &bearing in &snap_bearings {
-        painter.line_segment([point_at(bearing, 0.78), point_at(bearing, 1.0)], Stroke::new(1.5, theme::ACCENT));
+        painter.line_segment([point_at(bearing, 0.78), point_at(bearing, 1.0)], Stroke::new(1.5_f32, theme::ACCENT));
     }
     if let Some(pointer) = pressed_position(&response) {
         let mut bearing = ((pointer.x - center.x) as f64).atan2((center.y - pointer.y) as f64).to_degrees().rem_euclid(360.0);
@@ -737,7 +737,7 @@ fn direction_compass(ui: &mut Ui, editor: &mut Editor, hint: &Hint, preview_tags
     let shown_bearing = editor.compass_drag.unwrap_or(hint.direction);
     if !shown_bearing.is_nan() {
         let tip = point_at(shown_bearing, 0.8);
-        painter.line_segment([center, tip], Stroke::new(2.2, RIDGE));
+        painter.line_segment([center, tip], Stroke::new(2.2_f32, RIDGE));
         let angle = (tip - center).angle();
         painter.add(egui::Shape::convex_polygon(vec![tip + Vec2::angled(angle) * 3.0, tip - Vec2::angled(angle - 0.5) * 7.0, tip - Vec2::angled(angle + 0.5) * 7.0], RIDGE, Stroke::NONE));
     } else {
@@ -745,12 +745,12 @@ fn direction_compass(ui: &mut Ui, editor: &mut Editor, hint: &Hint, preview_tags
         let ridge_bearing = hint.frame[2].atan2(hint.frame[3]).to_degrees();
         let faint = Color32::from_rgba_unmultiplied(0xC8, 0x64, 0x3B, 150);
         if hint.shape != Roof::Skillion {
-            painter.line_segment([point_at(ridge_bearing, 0.55), point_at(ridge_bearing + 180.0, 0.55)], Stroke::new(2.0, faint));
+            painter.line_segment([point_at(ridge_bearing, 0.55), point_at(ridge_bearing + 180.0, 0.55)], Stroke::new(2.0_f32, faint));
         }
         let slope_sides: &[f64] = if hint.shape == Roof::Skillion { &[-90.0] } else { &[90.0, -90.0] };
         for &side in slope_sides {
             let (from, to) = (point_at(ridge_bearing + side, 0.15), point_at(ridge_bearing + side, 0.62));
-            painter.line_segment([from, to], Stroke::new(1.5, faint));
+            painter.line_segment([from, to], Stroke::new(1.5_f32, faint));
             let angle = (to - from).angle();
             painter.add(egui::Shape::convex_polygon(vec![to, to - Vec2::angled(angle - 0.5) * 5.0, to - Vec2::angled(angle + 0.5) * 5.0], faint, Stroke::NONE));
         }
@@ -776,9 +776,9 @@ fn pitch_dial(ui: &mut Ui, editor: &mut Editor, pitch: f64, preview_tags: &mut O
     };
     let mut fan = vec![origin];
     fan.extend((0..=15).map(|i| point_at(MAX_PITCH * i as f64 / 15.0, 1.0)));
-    painter.add(egui::Shape::convex_polygon(fan, theme::FIELD, Stroke::new(1.0, if response.hovered() { theme::HOVER_BORDER } else { theme::BORDER })));
+    painter.add(egui::Shape::convex_polygon(fan, theme::FIELD, Stroke::new(1.0_f32, if response.hovered() { theme::HOVER_BORDER } else { theme::BORDER })));
     for tick in (0..=75).step_by(15) {
-        painter.line_segment([point_at(tick as f64, 0.88), point_at(tick as f64, 1.0)], Stroke::new(1.0, theme::WEAK));
+        painter.line_segment([point_at(tick as f64, 0.88), point_at(tick as f64, 1.0)], Stroke::new(1.0_f32, theme::WEAK));
         if tick % 30 == 0 {
             painter.text(point_at(tick as f64, 1.12), egui::Align2::CENTER_CENTER, format!("{tick}°"), egui::FontId::proportional(9.5), theme::WEAK);
         }
@@ -799,8 +799,8 @@ fn pitch_dial(ui: &mut Ui, editor: &mut Editor, pitch: f64, preview_tags: &mut O
     let shown_pitch = editor.pitch_dial_drag.unwrap_or(pitch);
     let tip = point_at(shown_pitch, 0.8);
     painter.add(egui::Shape::convex_polygon(vec![origin, tip, Pos2::new(tip.x, origin.y)], WALL_FILL, Stroke::NONE));
-    painter.line_segment([origin, tip], Stroke::new(if editor.pitch_dial_drag.is_some() { 3.5 } else { 3.0 }, RIDGE));
-    painter.line_segment([origin, Pos2::new(origin.x + radius, origin.y)], Stroke::new(1.0, theme::TEXT));
+    painter.line_segment([origin, tip], Stroke::new(if editor.pitch_dial_drag.is_some() { 3.5 } else { 3.0_f32 }, RIDGE));
+    painter.line_segment([origin, Pos2::new(origin.x + radius, origin.y)], Stroke::new(1.0_f32, theme::TEXT));
     let value_color = if editor.pitch_dial_drag.is_some() { theme::ACCENT } else { theme::TEXT };
     painter.text(rect.right_top() + Vec2::new(-2.0, 2.0), egui::Align2::RIGHT_TOP, format!("{}°", quick::fmt(shown_pitch.round())), theme::semibold(12.0), value_color);
     response.on_hover_text(tr!("Roof pitch: drag (5° steps, Shift: free), written as roof:height on each building"));
@@ -842,7 +842,7 @@ pub fn hints(app: &App, painter: &egui::Painter) {
             let (ridge_start_screen, ridge_end_screen) = (to_screen(ridge_start[0], ridge_start[1]), to_screen(ridge_end[0], ridge_end[1]));
             // a roof turned by roof:direction has its frame askew to the walls: keep the ridge inside
             for (from, to) in segment_parts_inside(&hint.outer, ridge_start, ridge_end) {
-                painter.line_segment([to_screen(from[0], from[1]), to_screen(to[0], to[1])], Stroke::new(2.2, RIDGE));
+                painter.line_segment([to_screen(from[0], from[1]), to_screen(to[0], to[1])], Stroke::new(2.2_f32, RIDGE));
             }
             if matches!(shape, Roof::Hipped | Roof::Mansard) {
                 for corner in &hint.outer {
@@ -850,7 +850,7 @@ pub fn hints(app: &App, painter: &egui::Painter) {
                     let corner_screen = to_screen(corner[0], corner[1]);
                     let ridge_end_nearby = if along_ridge < 0.0 { ridge_start_screen } else { ridge_end_screen };
                     if corner_screen.distance(ridge_end_nearby) < 400.0 {
-                        painter.add(egui::Shape::dashed_line(&[corner_screen, ridge_end_nearby], Stroke::new(1.2, RIDGE), 4.0, 3.0));
+                        painter.add(egui::Shape::dashed_line(&[corner_screen, ridge_end_nearby], Stroke::new(1.2_f32, RIDGE), 4.0, 3.0));
                     }
                 }
             }
@@ -895,7 +895,7 @@ fn segment_parts_inside(ring: &[[f64; 2]], a: [f64; 2], b: [f64; 2]) -> Vec<([f6
 }
 
 fn slope_arrow(painter: &egui::Painter, from: Pos2, to: Pos2) {
-    painter.line_segment([from, to], Stroke::new(2.0, RIDGE));
+    painter.line_segment([from, to], Stroke::new(2.0_f32, RIDGE));
     let angle = (to - from).angle();
     let wing = |angle_offset: f32| to - Vec2::angled(angle + angle_offset) * 10.0;
     painter.add(egui::Shape::convex_polygon(vec![to, wing(-0.45), wing(0.45)], RIDGE, Stroke::NONE));

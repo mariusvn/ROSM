@@ -88,7 +88,7 @@ pub fn apply(ctx: &egui::Context) {
     visuals.extreme_bg_color = FIELD;
     visuals.faint_bg_color = hex_color(0x1f2226);
     visuals.code_bg_color = HOVER;
-    visuals.window_stroke = Stroke::new(1.0, HOVER_BORDER);
+    visuals.window_stroke = Stroke::new(1.0_f32, HOVER_BORDER);
     visuals.window_shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) };
     visuals.popup_shadow = Shadow { offset: [0, 3], blur: 8, spread: 0, color: Color32::from_black_alpha(100) };
     visuals.window_corner_radius = CornerRadius::same(3);
@@ -97,14 +97,14 @@ pub fn apply(ctx: &egui::Context) {
     visuals.error_fg_color = ERROR;
     visuals.warn_fg_color = WARN;
     visuals.selection.bg_fill = SEL_BG;
-    visuals.selection.stroke = Stroke::new(1.0, LINK);
-    visuals.text_cursor.stroke = Stroke::new(1.5, FOCUS);
+    visuals.selection.stroke = Stroke::new(1.0_f32, LINK);
+    visuals.text_cursor.stroke = Stroke::new(1.5_f32, FOCUS);
     let corner = CornerRadius::same(2);
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = PANEL;
     widgets.noninteractive.weak_bg_fill = PANEL;
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     widgets.noninteractive.corner_radius = corner;
     for (state, fill, border) in [
         (&mut widgets.inactive, hex_color(0x25282d), hex_color(0x363a41)),
@@ -115,13 +115,13 @@ pub fn apply(ctx: &egui::Context) {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.corner_radius = corner;
-        state.bg_stroke = Stroke::new(1.0, border);
+        state.bg_stroke = Stroke::new(1.0_f32, border);
         state.expansion = 0.0;
     }
-    widgets.inactive.fg_stroke = Stroke::new(1.0, MENU_TEXT);
-    widgets.hovered.fg_stroke = Stroke::new(1.0, hex_color(0xdfe3e8));
-    widgets.active.fg_stroke = Stroke::new(1.0, hex_color(0xdfe3e8));
-    widgets.open.fg_stroke = Stroke::new(1.0, hex_color(0xdfe3e8));
+    widgets.inactive.fg_stroke = Stroke::new(1.0_f32, MENU_TEXT);
+    widgets.hovered.fg_stroke = Stroke::new(1.0_f32, hex_color(0xdfe3e8));
+    widgets.active.fg_stroke = Stroke::new(1.0_f32, hex_color(0xdfe3e8));
+    widgets.open.fg_stroke = Stroke::new(1.0_f32, hex_color(0xdfe3e8));
     ctx.set_visuals(visuals);
     ctx.global_style_mut(|style| {
         style.text_styles = [

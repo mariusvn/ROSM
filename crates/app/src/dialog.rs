@@ -53,7 +53,7 @@ impl<'a> DialogHeader<'a> {
 pub fn frame() -> Frame {
     Frame::new()
         .fill(BG)
-        .stroke(Stroke::new(1.0, OUTLINE))
+        .stroke(Stroke::new(1.0_f32, OUTLINE))
         .corner_radius(4)
         .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(140) })
 }
@@ -88,7 +88,7 @@ fn header(ui: &mut Ui, head: &DialogHeader) -> bool {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, HEAD);
-    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, HEAD_LINE));
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, HEAD_LINE));
     let mut title_x = rect.left() + 12.0;
     if let Some((icon, color)) = &head.icon {
         icons::paint(ui, icon.clone(), egui::pos2(title_x + 8.0, rect.center().y), 16.0, *color);
@@ -126,7 +126,7 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
         });
     let rect = footer_response.response.rect;
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, ROW_LINE));
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, ROW_LINE));
     footer_response.inner
 }
 
@@ -160,8 +160,8 @@ pub fn button_key(ui: &mut Ui, text: &str, shortcut: Option<&str>, kind: ButtonK
         for (state, (fill, border)) in [(&mut widgets.inactive, rest), (&mut widgets.hovered, hover), (&mut widgets.active, down)] {
             state.weak_bg_fill = fill;
             state.bg_fill = fill;
-            state.bg_stroke = Stroke::new(1.0, border);
-            state.fg_stroke = Stroke::new(1.0, text_color);
+            state.bg_stroke = Stroke::new(1.0_f32, border);
+            state.fg_stroke = Stroke::new(1.0_f32, text_color);
             state.corner_radius = CornerRadius::same(3);
         }
         ui.spacing_mut().button_padding = egui::vec2(12.0, 2.0);
@@ -194,7 +194,7 @@ pub fn label_note(ui: &mut Ui, text: &str, note: &str) {
 /// A bordered list (unsaved layers, autosave files); `add` draws `row`s.
 pub fn list_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
-        .stroke(Stroke::new(1.0, BOX_LINE))
+        .stroke(Stroke::new(1.0_f32, BOX_LINE))
         .corner_radius(2)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -208,7 +208,7 @@ pub fn list_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn row(ui: &mut Ui, first: bool, icon: Option<ImageSource<'static>>, text: &str, monospace: bool, note: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
     if !first {
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, ROW_LINE));
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, ROW_LINE));
     }
     let mut text_x = rect.left() + 8.0;
     if let Some(icon) = icon {
@@ -229,7 +229,7 @@ pub fn alert<R>(ui: &mut Ui, error: bool, title: &str, add: impl FnOnce(&mut Ui)
         (hex_color(0x5a4a2a), hex_color(0x262118), theme::WARN, icons::icon!("warning"))
     };
     Frame::new()
-        .stroke(Stroke::new(1.0, border))
+        .stroke(Stroke::new(1.0_f32, border))
         .fill(fill)
         .corner_radius(2)
         .inner_margin(Margin::symmetric(10, 8))
@@ -258,7 +258,7 @@ pub fn error_line(ui: &mut Ui, text: &str) {
 
 /// Red outline on a field whose value is refused.
 pub fn mark_invalid(ui: &Ui, field: &Response) {
-    ui.painter().rect_stroke(field.rect, 2.0, Stroke::new(1.0, hex_color(0xc0504d)), StrokeKind::Inside);
+    ui.painter().rect_stroke(field.rect, 2.0, Stroke::new(1.0_f32, hex_color(0xc0504d)), StrokeKind::Inside);
 }
 
 pub struct Cell {
@@ -286,7 +286,7 @@ pub fn table<const N: usize>(ui: &mut Ui, column_fractions: &[f32; N], head: Opt
     let header_rows = usize::from(head.is_some());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(table_width, row_height * (rows.len() + header_rows) as f32), Sense::hover());
     let painter = ui.painter();
-    let line = Stroke::new(1.0, ROW_LINE);
+    let line = Stroke::new(1.0_f32, ROW_LINE);
     let column_lefts: Vec<f32> = column_fractions
         .iter()
         .scan(rect.left(), |next_left, fraction| {
@@ -302,7 +302,7 @@ pub fn table<const N: usize>(ui: &mut Ui, column_fractions: &[f32; N], head: Opt
         for (i, text) in head.iter().enumerate() {
             painter.text(egui::pos2(column_lefts[i] + 8.0, head_rect.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), theme::WEAK);
         }
-        painter.hline(rect.x_range(), head_rect.bottom() - 0.5, Stroke::new(1.0, theme::TABLE_HEAD_LINE));
+        painter.hline(rect.x_range(), head_rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::TABLE_HEAD_LINE));
     }
     for (row_index, cells) in rows.iter().enumerate() {
         let top = rect.top() + row_height * (row_index + header_rows) as f32;
@@ -329,7 +329,7 @@ pub fn table<const N: usize>(ui: &mut Ui, column_fractions: &[f32; N], head: Opt
     for &column_left in &column_lefts[1..] {
         painter.vline(column_left, rect.y_range(), line);
     }
-    painter.rect_stroke(rect, 2.0, Stroke::new(1.0, BOX_LINE), StrokeKind::Inside);
+    painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, BOX_LINE), StrokeKind::Inside);
 }
 
 /// Two-way segmented switch ("Map | Coordinates"); returns true when `second` changed.
@@ -338,7 +338,7 @@ pub fn segmented_switch(ui: &mut Ui, second: &mut bool, labels: [&str; 2]) -> bo
     let font = egui::FontId::proportional(12.0);
     let widths: Vec<f32> = labels.iter().map(|label| ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_string(), font.clone(), theme::TEXT).size().x) + 24.0).collect();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(widths.iter().sum(), 22.0), Sense::hover());
-    let separator = Stroke::new(1.0, hex_color(0x34383f));
+    let separator = Stroke::new(1.0_f32, hex_color(0x34383f));
     let mut segment_left = rect.left();
     for (i, label) in labels.iter().enumerate() {
         let segment_rect = Rect::from_x_y_ranges(segment_left..=segment_left + widths[i], rect.y_range());

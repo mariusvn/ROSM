@@ -321,7 +321,7 @@ fn weak_message(ui: &mut Ui, text: &str) {
 /// Bar of 24 px icon buttons under a panel, with a hairline on top.
 fn button_bar(ui: &mut Ui, add_buttons: impl FnOnce(&mut Ui)) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, theme::BORDER));
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
     let inner = rect.shrink2(Vec2::new(6.0, 5.0));
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.spacing_mut().item_spacing.x = 4.0;
@@ -353,7 +353,7 @@ fn title_strip(app: &mut App, ui: &mut Ui, id: PanelId) {
     app.panels.title_strips.push((state.dock, id, rect));
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, theme::HEADER);
-    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::BORDER));
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
     // caret: down when open, right when collapsed
     let caret_center = egui::pos2(rect.left() + 10.5, rect.center().y);
     let caret_points = if state.collapsed {
@@ -425,7 +425,7 @@ fn column_inner(app: &mut App, ui: &mut Ui, dock: Dock) {
             // the section's bottom border doubles as a handle to resize it
             let (handle_rect, handle) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             let handle_hot = handle.hovered() || handle.dragged();
-            ui.painter().hline(handle_rect.x_range(), handle_rect.top() + 0.5, Stroke::new(1.0, if handle_hot { theme::SEL_BORDER } else { theme::BORDER }));
+            ui.painter().hline(handle_rect.x_range(), handle_rect.top() + 0.5, Stroke::new(1.0_f32, if handle_hot { theme::SEL_BORDER } else { theme::BORDER }));
             if handle_hot {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
@@ -470,7 +470,7 @@ pub fn bottom_band(app: &mut App, ui: &mut Ui) {
             let handle_rect = Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + 4.0, rect.bottom()));
             let handle = ui.interact(handle_rect, ui.id().with(("bottom-split", id as usize)), Sense::drag());
             let handle_hot = handle.hovered() || handle.dragged();
-            ui.painter().vline(x + 2.0, rect.y_range(), Stroke::new(1.0, if handle_hot { theme::SEL_BORDER } else { theme::BORDER }));
+            ui.painter().vline(x + 2.0, rect.y_range(), Stroke::new(1.0_f32, if handle_hot { theme::SEL_BORDER } else { theme::BORDER }));
             if handle_hot {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
@@ -517,7 +517,7 @@ pub fn drop_overlay(app: &mut App, ctx: &egui::Context) {
             zone.shrink(4.0),
             4.0,
             if is_target { theme::ACCENT.gamma_multiply(0.22) } else { egui::Color32::from_black_alpha(40) },
-            Stroke::new(if is_target { 2.0 } else { 1.0 }, if is_target { theme::ACCENT } else { theme::BORDER }),
+            Stroke::new(if is_target { 2.0 } else { 1.0_f32 }, if is_target { theme::ACCENT } else { theme::BORDER }),
             egui::StrokeKind::Inside,
         );
         painter.text(zone.center(), Align2::CENTER_CENTER, dock.label(), theme::semibold(13.0), if is_target { theme::SEL_TEXT } else { theme::WEAK });
@@ -532,13 +532,13 @@ pub fn drop_overlay(app: &mut App, ctx: &egui::Context) {
                 let y = if after { strip.bottom() } else { strip.top() };
                 [egui::pos2(strip.left(), y), egui::pos2(strip.right(), y)]
             };
-            painter.line_segment(insertion_line, Stroke::new(3.0, theme::ACCENT));
+            painter.line_segment(insertion_line, Stroke::new(3.0_f32, theme::ACCENT));
         }
     } else {
-        painter.rect_stroke(Rect::from_min_size(pointer - Vec2::new(40.0, 10.0), Vec2::new(320.0, 240.0)), 4.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(Rect::from_min_size(pointer - Vec2::new(40.0, 10.0), Vec2::new(320.0, 240.0)), 4.0, Stroke::new(1.5_f32, theme::ACCENT), egui::StrokeKind::Inside);
     }
     let ghost = Rect::from_min_size(pointer + Vec2::new(12.0, 8.0), Vec2::new(180.0, 22.0));
-    painter.rect(ghost, 3.0, theme::HEADER, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    painter.rect(ghost, 3.0, theme::HEADER, Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
     painter.text(ghost.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, id.title(), theme::semibold(12.0), theme::MENU_TEXT);
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     if ctx.input(|i| i.pointer.primary_released()) {
@@ -635,9 +635,9 @@ fn paint_visibility_checkbox(ui: &Ui, checkbox_rect: Rect, checked: bool, hovere
     if checked {
         ui.painter().rect_filled(checkbox_rect, 2.0, theme::ACCENT);
         let center = checkbox_rect.center();
-        ui.painter().add(Shape::line(vec![center + Vec2::new(-3.5, 0.0), center + Vec2::new(-1.0, 2.5), center + Vec2::new(3.5, -2.5)], Stroke::new(1.5, egui::Color32::WHITE)));
+        ui.painter().add(Shape::line(vec![center + Vec2::new(-3.5, 0.0), center + Vec2::new(-1.0, 2.5), center + Vec2::new(3.5, -2.5)], Stroke::new(1.5_f32, egui::Color32::WHITE)));
     } else {
-        ui.painter().rect(checkbox_rect, 2.0, theme::FIELD, Stroke::new(1.0, if hovered { theme::WEAK } else { theme::DISABLED }), egui::StrokeKind::Inside);
+        ui.painter().rect(checkbox_rect, 2.0, theme::FIELD, Stroke::new(1.0_f32, if hovered { theme::WEAK } else { theme::DISABLED }), egui::StrokeKind::Inside);
     }
 }
 
@@ -911,7 +911,7 @@ fn tag_row(ui: &mut Ui, row: Option<usize>, key: &mut String, value: &mut String
     let key_cell = tag_cell(&mut key_ui, cell_id(row, "k"), key, key_rect.width(), hints.0, text_color, focus_request);
     let mut value_ui = ui.new_child(UiBuilder::new().max_rect(value_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let value_cell = tag_cell(&mut value_ui, cell_id(row, "v"), value, value_rect.width(), hints.1, text_color, focus_request);
-    let hairline = Stroke::new(1.0, theme::BORDER);
+    let hairline = Stroke::new(1.0_f32, theme::BORDER);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, hairline);
     ui.painter().vline(rect.left() + key_column_width + 0.5, rect.y_range(), hairline);
     (key_cell, value_cell)
@@ -1008,8 +1008,8 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
     let key_column_width = (rect.width() * 0.42).floor();
     ui.painter().rect_filled(rect, 0.0, theme::TABLE_HEAD);
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::TABLE_HEAD_LINE));
-    ui.painter().vline(rect.left() + key_column_width + 0.5, rect.y_range(), Stroke::new(1.0, theme::BORDER));
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::TABLE_HEAD_LINE));
+    ui.painter().vline(rect.left() + key_column_width + 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::BORDER));
     ui.painter().text(egui::pos2(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, tr!("Key"), body_font(), theme::WEAK);
     ui.painter().text(egui::pos2(rect.left() + key_column_width + 6.0, rect.center().y), Align2::LEFT_CENTER, tr!("Value"), body_font(), theme::WEAK);
 

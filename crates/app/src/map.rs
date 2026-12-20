@@ -543,7 +543,7 @@ fn scale_bar(painter: &egui::Painter, view: &View) {
     let bar_width = (bar_metres / view.metres_per_point()) as f32;
     let origin = view.rect.left_top() + egui::vec2(12.5, 10.0);
     let color = crate::theme::ICON;
-    let stroke = Stroke::new(1.0, color);
+    let stroke = Stroke::new(1.0_f32, color);
     painter.add(Shape::line(vec![origin, origin + egui::vec2(0.0, 7.5), origin + egui::vec2(bar_width, 7.5), origin + egui::vec2(bar_width, 0.0)], stroke));
     painter.line_segment([origin + egui::vec2(bar_width / 2.0, 3.0), origin + egui::vec2(bar_width / 2.0, 7.5)], stroke);
     let mut label = if bar_metres >= 1000.0 { format!("{} km", bar_metres / 1000.0) } else { format!("{bar_metres} m") };
@@ -559,7 +559,7 @@ fn attribution(painter: &egui::Painter, rect: Rect, text: String) {
     let galley = painter.layout_no_wrap(text, font, crate::theme::WEAK);
     let padding = egui::vec2(16.0, 6.0);
     let box_rect = Rect::from_min_size(rect.right_bottom() - egui::vec2(10.0, 10.0) - galley.size() - padding, galley.size() + padding);
-    painter.rect(box_rect, 3.0, crate::theme::BAR, Stroke::new(1.0, crate::theme::GROUP_SEP), egui::StrokeKind::Inside);
+    painter.rect(box_rect, 3.0, crate::theme::BAR, Stroke::new(1.0_f32, crate::theme::GROUP_SEP), egui::StrokeKind::Inside);
     painter.galley(box_rect.min + egui::vec2(8.0, 3.0), galley, crate::theme::WEAK);
 }
 
@@ -575,10 +575,10 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     if let Some(hovered) = app.map.hover.filter(|hovered| !layer.selection.contains(hovered)) {
         match hovered {
             Primitive::Way(way) => {
-                painter.add(Shape::line(way_screen_points(dataset, view, way), Stroke::new(1.0, HOVER)));
+                painter.add(Shape::line(way_screen_points(dataset, view, way), Stroke::new(1.0_f32, HOVER)));
             }
             Primitive::Node(node) => {
-                painter.rect_stroke(Rect::from_center_size(view.to_screen(dataset.nodes[node as usize].pos), egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.0, HOVER), egui::StrokeKind::Middle);
+                painter.rect_stroke(Rect::from_center_size(view.to_screen(dataset.nodes[node as usize].pos), egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.0_f32, HOVER), egui::StrokeKind::Middle);
             }
             Primitive::Relation(_) => {}
         }
@@ -588,14 +588,14 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
         match prim {
             Primitive::Way(way) => {
                 let points = way_screen_points(dataset, view, way);
-                painter.add(Shape::line(points.clone(), Stroke::new(4.5, Color32::WHITE)));
-                painter.add(Shape::line(points.clone(), Stroke::new(2.5, SEL)));
+                painter.add(Shape::line(points.clone(), Stroke::new(4.5_f32, Color32::WHITE)));
+                painter.add(Shape::line(points.clone(), Stroke::new(2.5_f32, SEL)));
                 selected_way_nodes.extend(&dataset.ways[way as usize].nodes);
                 // "+" on each segment midpoint long enough to drag a new node from
                 for segment in points.windows(2) {
                     if (segment[1] - segment[0]).length() >= 4.0 * NODE_PICK_RADIUS {
                         let midpoint = segment[0].lerp(segment[1], 0.5);
-                        let stroke = Stroke::new(1.0, Color32::from_gray(230));
+                        let stroke = Stroke::new(1.0_f32, Color32::from_gray(230));
                         painter.line_segment([midpoint - egui::vec2(3.0, 0.0), midpoint + egui::vec2(3.0, 0.0)], stroke);
                         painter.line_segment([midpoint - egui::vec2(0.0, 3.0), midpoint + egui::vec2(0.0, 3.0)], stroke);
                     }
@@ -614,11 +614,11 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     }
     if let (Drag::RubberBand { start } | Drag::ZoomBox { start }, Some(hover)) = (&app.map.drag, hover_pos) {
         let box_rect = Rect::from_two_pos(*start, hover);
-        painter.rect(box_rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Middle);
+        painter.rect(box_rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0_f32, Color32::WHITE), egui::StrokeKind::Middle);
     }
     if let (Mode::Draw, Some(last), Some(hover)) = (app.mode, app.map.last_drawn_node, hover_pos) {
         let from = view.to_screen(dataset.nodes[last as usize].pos);
-        painter.add(Shape::dashed_line(&[from, hover], Stroke::new(1.5, Color32::from_rgb(255, 230, 120)), 6.0, 4.0));
+        painter.add(Shape::dashed_line(&[from, hover], Stroke::new(1.5_f32, Color32::from_rgb(255, 230, 120)), 6.0, 4.0));
     }
     crate::building3d::hints(app, painter);
 }

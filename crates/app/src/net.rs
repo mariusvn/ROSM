@@ -577,12 +577,12 @@ fn geometry_signature(data: &DataSet, prim: osm::Primitive) -> String {
 fn change_counts(ui: &mut egui::Ui, cells: &[(usize, &str, Color32); 3]) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect(rect, 2.0, Color32::from_rgb(0x19, 0x1b, 0x1f), egui::Stroke::new(1.0, crate::dialog::BOX_LINE), egui::StrokeKind::Inside);
+    painter.rect(rect, 2.0, Color32::from_rgb(0x19, 0x1b, 0x1f), egui::Stroke::new(1.0_f32, crate::dialog::BOX_LINE), egui::StrokeKind::Inside);
     let cell_width = rect.width() / 3.0;
     for (i, &(count, label, color)) in cells.iter().enumerate() {
         let x = rect.left() + cell_width * i as f32;
         if i > 0 {
-            painter.vline(x, rect.y_range(), egui::Stroke::new(1.0, crate::dialog::BOX_LINE));
+            painter.vline(x, rect.y_range(), egui::Stroke::new(1.0_f32, crate::dialog::BOX_LINE));
         }
         let number_color = if count == 0 { Color32::from_rgb(0x6f, 0x75, 0x7e) } else { crate::theme::TEXT };
         painter.text(egui::pos2(x + 10.0, rect.top() + 7.0), egui::Align2::LEFT_TOP, count.to_string(), crate::theme::semibold(13.0), number_color);
