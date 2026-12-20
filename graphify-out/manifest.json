@@ -1,0 +1,320 @@
+{
+  ".github/workflows/ci.yml": {
+    "mtime": 1797770728.8281734,
+    "seen": 1797789113.2339597,
+    "ast_hash": "956bf7d9f3041e2bf6d52699b58d0e5d",
+    "semantic_hash": "956bf7d9f3041e2bf6d52699b58d0e5d"
+  },
+  "Cargo.toml": {
+    "mtime": 1797781038.0549889,
+    "seen": 1797789113.2339642,
+    "ast_hash": "44c9999aaf8806c91447f36cbe6d374f",
+    "semantic_hash": "44c9999aaf8806c91447f36cbe6d374f"
+  },
+  "crates/api/Cargo.toml": {
+    "mtime": 1797772840.991496,
+    "seen": 1797789113.2339668,
+    "ast_hash": "8560ce3cb55a3c4eac187e64d130c639",
+    "semantic_hash": "8560ce3cb55a3c4eac187e64d130c639"
+  },
+  "crates/api/src/lib.rs": {
+    "mtime": 1797788150.0971496,
+    "seen": 1797789113.233968,
+    "ast_hash": "34297d3822a204b703f839de550b7bd6",
+    "semantic_hash": "34297d3822a204b703f839de550b7bd6"
+  },
+  "crates/app/Cargo.toml": {
+    "mtime": 1797788075.7310634,
+    "seen": 1797789113.2339692,
+    "ast_hash": "150c75ae4365762e807fe2a13a0f2d27",
+    "semantic_hash": "150c75ae4365762e807fe2a13a0f2d27"
+  },
+  "crates/app/src/app.rs": {
+    "mtime": 1797788558.7459702,
+    "seen": 1797789113.23397,
+    "ast_hash": "1ac0c9f9dcbb23586cd908f2d3192755",
+    "semantic_hash": "1ac0c9f9dcbb23586cd908f2d3192755"
+  },
+  "crates/app/src/building3d.rs": {
+    "mtime": 1797785343.148417,
+    "seen": 1797789113.233971,
+    "ast_hash": "677c01824d2e6eb06a8f06ea3fe1de77",
+    "semantic_hash": "677c01824d2e6eb06a8f06ea3fe1de77"
+  },
+  "crates/app/src/carto_style.rs": {
+    "mtime": 1797780072.6517305,
+    "seen": 1797789113.233972,
+    "ast_hash": "91a668428a841feef66c8bd10c360091",
+    "semantic_hash": "91a668428a841feef66c8bd10c360091"
+  },
+  "crates/app/src/carto_symbols.rs": {
+    "mtime": 1797776623.8013704,
+    "seen": 1797789113.2339728,
+    "ast_hash": "de49e8831bd1ba3b47482878adc6fceb",
+    "semantic_hash": "de49e8831bd1ba3b47482878adc6fceb"
+  },
+  "crates/app/src/dialog.rs": {
+    "mtime": 1797787819.5571861,
+    "seen": 1797789113.2339735,
+    "ast_hash": "17112e04d61dea0eb9e72b307489c6c3",
+    "semantic_hash": "17112e04d61dea0eb9e72b307489c6c3"
+  },
+  "crates/app/src/download.rs": {
+    "mtime": 1797787736.5300052,
+    "seen": 1797789113.233974,
+    "ast_hash": "10bf2cc11898a92b8d06c3329235b710",
+    "semantic_hash": "10bf2cc11898a92b8d06c3329235b710"
+  },
+  "crates/app/src/icons.rs": {
+    "mtime": 1797776351.9822054,
+    "seen": 1797789113.2339747,
+    "ast_hash": "84cecf7619aba1e9b6a88fbbd6567277",
+    "semantic_hash": "84cecf7619aba1e9b6a88fbbd6567277"
+  },
+  "crates/app/src/imagery.rs": {
+    "mtime": 1797788125.439157,
+    "seen": 1797789113.2339756,
+    "ast_hash": "ed3e8514cf34fc19b209528beccddea0",
+    "semantic_hash": "ed3e8514cf34fc19b209528beccddea0"
+  },
+  "crates/app/src/josm_style.rs": {
+    "mtime": 1797779633.8233528,
+    "seen": 1797789113.2339764,
+    "ast_hash": "c0af0e30925243525be3d68a57688b32",
+    "semantic_hash": "c0af0e30925243525be3d68a57688b32"
+  },
+  "crates/app/src/keymap.rs": {
+    "mtime": 1797783045.309212,
+    "seen": 1797789113.233977,
+    "ast_hash": "baa54f5ba02c09a845aee925a6467526",
+    "semantic_hash": "baa54f5ba02c09a845aee925a6467526"
+  },
+  "crates/app/src/labels.rs": {
+    "mtime": 1797780081.4287846,
+    "seen": 1797789113.2339776,
+    "ast_hash": "bab0c80cd12e50c8bf74aaa207d67ac0",
+    "semantic_hash": "bab0c80cd12e50c8bf74aaa207d67ac0"
+  },
+  "crates/app/src/main.rs": {
+    "mtime": 1797787684.0753446,
+    "seen": 1797789113.2339783,
+    "ast_hash": "1b8c8854234d3ef0eb9c98f002326b33",
+    "semantic_hash": "1b8c8854234d3ef0eb9c98f002326b33"
+  },
+  "crates/app/src/map.rs": {
+    "mtime": 1797783045.3051944,
+    "seen": 1797789113.2339792,
+    "ast_hash": "6ea48f39ff24b48e79106993bbbdca85",
+    "semantic_hash": "6ea48f39ff24b48e79106993bbbdca85"
+  },
+  "crates/app/src/net.rs": {
+    "mtime": 1797787990.7581306,
+    "seen": 1797789113.23398,
+    "ast_hash": "db6a3132491c3eacdf0de4d8ba4d0534",
+    "semantic_hash": "db6a3132491c3eacdf0de4d8ba4d0534"
+  },
+  "crates/app/src/panels.rs": {
+    "mtime": 1797785589.8826108,
+    "seen": 1797789113.2339804,
+    "ast_hash": "01debb34c82de84b618a8bb81c57dce3",
+    "semantic_hash": "01debb34c82de84b618a8bb81c57dce3"
+  },
+  "crates/app/src/preview.rs": {
+    "mtime": 1797779698.912316,
+    "seen": 1797789113.2339811,
+    "ast_hash": "78502aa30a437808863db13e8f29b9f5",
+    "semantic_hash": "78502aa30a437808863db13e8f29b9f5"
+  },
+  "crates/app/src/render.rs": {
+    "mtime": 1797780706.3982747,
+    "seen": 1797789113.2339816,
+    "ast_hash": "72a9a7c2713571161b505770d73a85bc",
+    "semantic_hash": "72a9a7c2713571161b505770d73a85bc"
+  },
+  "crates/app/src/render3d.rs": {
+    "mtime": 1797784907.1695871,
+    "seen": 1797789113.2339828,
+    "ast_hash": "c5fac38015c3bdf0e4d713f867a7c843",
+    "semantic_hash": "c5fac38015c3bdf0e4d713f867a7c843"
+  },
+  "crates/app/src/script.rs": {
+    "mtime": 1797787939.5449538,
+    "seen": 1797789113.2339835,
+    "ast_hash": "83d75ad523c5dd0af296df456b6d04e2",
+    "semantic_hash": "83d75ad523c5dd0af296df456b6d04e2"
+  },
+  "crates/app/src/style.rs": {
+    "mtime": 1797780155.846511,
+    "seen": 1797789113.2339842,
+    "ast_hash": "611f6b8de139e50bf41f4fa45eb2d163",
+    "semantic_hash": "611f6b8de139e50bf41f4fa45eb2d163"
+  },
+  "crates/app/src/theme.rs": {
+    "mtime": 1797787880.4535558,
+    "seen": 1797789113.233985,
+    "ast_hash": "1a24c8ecde6eb2091443efe1c5f12ff5",
+    "semantic_hash": "1a24c8ecde6eb2091443efe1c5f12ff5"
+  },
+  "crates/app/src/tools_ui.rs": {
+    "mtime": 1797787880.610216,
+    "seen": 1797789113.233986,
+    "ast_hash": "fdf3719b02eee60acd378eacdef7978e",
+    "semantic_hash": "fdf3719b02eee60acd378eacdef7978e"
+  },
+  "crates/app/src/validation.rs": {
+    "mtime": 1797788229.501112,
+    "seen": 1797789113.2339866,
+    "ast_hash": "0aac8b9329637a94787a0e4c61216953",
+    "semantic_hash": "0aac8b9329637a94787a0e4c61216953"
+  },
+  "crates/app/src/view.rs": {
+    "mtime": 1797769148.945987,
+    "seen": 1797789113.233987,
+    "ast_hash": "d4cc83a07be7a47d8c251a91edfb256c",
+    "semantic_hash": "d4cc83a07be7a47d8c251a91edfb256c"
+  },
+  "crates/app/src/view3d.rs": {
+    "mtime": 1797785828.8099096,
+    "seen": 1797789113.2339878,
+    "ast_hash": "13517f8c437e895c042b7daa8590a5a1",
+    "semantic_hash": "13517f8c437e895c042b7daa8590a5a1"
+  },
+  "crates/b3d/Cargo.toml": {
+    "mtime": 1797781037.9922087,
+    "seen": 1797789113.2339885,
+    "ast_hash": "a6cfd64a157aeee27c6de30fdfa45f93",
+    "semantic_hash": "a6cfd64a157aeee27c6de30fdfa45f93"
+  },
+  "crates/b3d/src/lib.rs": {
+    "mtime": 1797783846.188591,
+    "seen": 1797789113.2339895,
+    "ast_hash": "5a490b81c2051abf6420d30b7886b411",
+    "semantic_hash": "5a490b81c2051abf6420d30b7886b411"
+  },
+  "crates/b3d/src/mesher.rs": {
+    "mtime": 1797784668.7549195,
+    "seen": 1797789113.23399,
+    "ast_hash": "0704d8e856aeaa18396709cb3424bc3a",
+    "semantic_hash": "0704d8e856aeaa18396709cb3424bc3a"
+  },
+  "crates/b3d/src/quick.rs": {
+    "mtime": 1797782806.2248082,
+    "seen": 1797789113.233991,
+    "ast_hash": "e6ac525a7831525ac04733fd69395cd4",
+    "semantic_hash": "e6ac525a7831525ac04733fd69395cd4"
+  },
+  "crates/b3d/src/roofs.rs": {
+    "mtime": 1797784668.753921,
+    "seen": 1797789113.2339914,
+    "ast_hash": "505b29ab95ee8d4275fbe9faf9cb3b9e",
+    "semantic_hash": "505b29ab95ee8d4275fbe9faf9cb3b9e"
+  },
+  "crates/b3d/src/s3db.rs": {
+    "mtime": 1797781038.426039,
+    "seen": 1797789113.233992,
+    "ast_hash": "57a033e947514b0ed38ecbaa0ce89909",
+    "semantic_hash": "57a033e947514b0ed38ecbaa0ce89909"
+  },
+  "crates/osm/Cargo.toml": {
+    "mtime": 1797775570.2028904,
+    "seen": 1797789113.233993,
+    "ast_hash": "1f6e4d1d74118db4af28066d3e997003",
+    "semantic_hash": "1f6e4d1d74118db4af28066d3e997003"
+  },
+  "crates/osm/src/formats.rs": {
+    "mtime": 1797775718.1448908,
+    "seen": 1797789113.2339938,
+    "ast_hash": "99efcc253d8624640d4ddbb52ffe7c32",
+    "semantic_hash": "99efcc253d8624640d4ddbb52ffe7c32"
+  },
+  "crates/osm/src/lib.rs": {
+    "mtime": 1797788229.5001178,
+    "seen": 1797789113.2339945,
+    "ast_hash": "fa8b33e5e8421b631e304e652fc0597f",
+    "semantic_hash": "fa8b33e5e8421b631e304e652fc0597f"
+  },
+  "crates/osm/src/ops.rs": {
+    "mtime": 1797788047.5031445,
+    "seen": 1797789113.233995,
+    "ast_hash": "7c82867ef0ec8bf484f5b52dc04b41f2",
+    "semantic_hash": "7c82867ef0ec8bf484f5b52dc04b41f2"
+  },
+  "crates/osm/src/sync.rs": {
+    "mtime": 1797788229.5001178,
+    "seen": 1797789113.2339957,
+    "ast_hash": "5894d19a55bb26fbdfa5178f3af0dfaa",
+    "semantic_hash": "5894d19a55bb26fbdfa5178f3af0dfaa"
+  },
+  "crates/osm/src/tools.rs": {
+    "mtime": 1797788061.6468134,
+    "seen": 1797789113.2339966,
+    "ast_hash": "d3f6a1f2bb8f6a9c5a1232dea4c1bd9d",
+    "semantic_hash": "d3f6a1f2bb8f6a9c5a1232dea4c1bd9d"
+  },
+  "crates/osm/src/validate.rs": {
+    "mtime": 1797780946.4241996,
+    "seen": 1797789113.2339973,
+    "ast_hash": "5798017fd23fef534e49bbf384dfb1b1",
+    "semantic_hash": "5798017fd23fef534e49bbf384dfb1b1"
+  },
+  "crates/osm/src/xml.rs": {
+    "mtime": 1797787974.9172027,
+    "seen": 1797789113.233998,
+    "ast_hash": "ef523549b5dfc41aab9af22aad83bf5b",
+    "semantic_hash": "ef523549b5dfc41aab9af22aad83bf5b"
+  },
+  "crates/presets/Cargo.toml": {
+    "mtime": 1797768657.4007852,
+    "seen": 1797789113.2339988,
+    "ast_hash": "2f2e3ac6ba3632445f49f6742204dbfd",
+    "semantic_hash": "2f2e3ac6ba3632445f49f6742204dbfd"
+  },
+  "crates/presets/src/lib.rs": {
+    "mtime": 1797777585.7252946,
+    "seen": 1797789113.2339997,
+    "ast_hash": "10313fc27cad3ed57fda2efafec0c7b8",
+    "semantic_hash": "10313fc27cad3ed57fda2efafec0c7b8"
+  },
+  "tools/compare_osm.py": {
+    "mtime": 1797779131.848027,
+    "seen": 1797789113.2340004,
+    "ast_hash": "0f498dd060ea64d8f6bdc6b85f38f12d",
+    "semantic_hash": "0f498dd060ea64d8f6bdc6b85f38f12d"
+  },
+  "tools/import_carto_style.py": {
+    "mtime": 1797780072.4144638,
+    "seen": 1797789113.2340012,
+    "ast_hash": "fd691ce5a3f3accaf8b39e903b03f8fa",
+    "semantic_hash": "fd691ce5a3f3accaf8b39e903b03f8fa"
+  },
+  "tools/import_carto_symbols.py": {
+    "mtime": 1797776623.3491497,
+    "seen": 1797789113.2340019,
+    "ast_hash": "dc865bfecfecbe5d6e43931b23079f1e",
+    "semantic_hash": "dc865bfecfecbe5d6e43931b23079f1e"
+  },
+  "tools/import_josm_style.py": {
+    "mtime": 1797779633.689502,
+    "seen": 1797789113.2340024,
+    "ast_hash": "f02da7a26fb17fd6e732d7772cb13401",
+    "semantic_hash": "f02da7a26fb17fd6e732d7772cb13401"
+  },
+  "tools/mock_osm.py": {
+    "mtime": 1797773459.5675294,
+    "seen": 1797789113.2340033,
+    "ast_hash": "8547a4e3033f1631bf2c55ebf2f703bc",
+    "semantic_hash": "8547a4e3033f1631bf2c55ebf2f703bc"
+  },
+  "PLAN.md": {
+    "mtime": 1797785662.3666205,
+    "seen": 1797789113.2340038,
+    "ast_hash": "ca20847e66078f13a0027239aede641c",
+    "semantic_hash": "ca20847e66078f13a0027239aede641c"
+  },
+  "CLAUDE.md": {
+    "mtime": 1797789139.9964085,
+    "seen": 1797789146.1313524,
+    "ast_hash": "dda10114e5d6a276b883aa10fe87efcd",
+    "semantic_hash": ""
+  }
+}
