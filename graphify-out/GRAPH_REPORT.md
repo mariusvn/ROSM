@@ -1,7 +1,7 @@
 # Graph Report - rosm  (2026-12-21)
 
 ## Corpus Check
-- 87 files · ~244,642 words
+- 87 files · ~244,818 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: (none) 5, .osm 2, .hbs 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `0607c9a1`
+- Built from commit: `02617e4c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -135,12 +135,12 @@
 ## Surprising Connections (you probably didn't know these)
 - `rasterize()` --references--> `value`  [INFERRED]
   crates/app/src/splash_native.rs → .github/ISSUE_TEMPLATE/bug_report.yml
+- `WAYS_0_1` --references--> `Primitive`  [INFERRED]
+  crates/osm/src/join_areas.rs → crates/osm/src/lib.rs
 - `App` --references--> `DownloadObjectDialog`  [INFERRED]
   crates/app/src/app.rs → crates/app/src/download.rs
 - `App` --references--> `RelationEditor`  [INFERRED]
   crates/app/src/app.rs → crates/app/src/relations.rs
-- `WAYS_0_1` --references--> `Primitive`  [INFERRED]
-  crates/osm/src/join_areas.rs → crates/osm/src/lib.rs
 - `App` --references--> `Imagery`  [INFERRED]
   crates/app/src/app.rs → crates/app/src/imagery.rs
 
@@ -149,9 +149,9 @@
 - 1-file cycle: `crates/app/src/panels.rs -> crates/app/src/panels.rs`
 - 1-file cycle: `crates/app/src/icons.rs -> crates/app/src/icons.rs`
 - 2-file cycle: `crates/osm/src/lib.rs -> crates/osm/src/xml.rs -> crates/osm/src/lib.rs`
-- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/panels.rs -> crates/app/src/app.rs`
-- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/map.rs -> crates/app/src/app.rs`
 - 2-file cycle: `crates/b3d/src/lib.rs -> crates/b3d/src/s3db.rs -> crates/b3d/src/lib.rs`
+- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/map.rs -> crates/app/src/app.rs`
+- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/panels.rs -> crates/app/src/app.rs`
 - 2-file cycle: `crates/osm/src/tag_checker.rs -> crates/osm/src/tag_checks.rs -> crates/osm/src/tag_checker.rs`
 - 2-file cycle: `crates/osm/src/formats.rs -> crates/osm/src/lib.rs -> crates/osm/src/formats.rs`
 - 3-file cycle: `crates/app/src/app.rs -> crates/app/src/map.rs -> crates/app/src/building3d.rs -> crates/app/src/app.rs`
@@ -502,7 +502,7 @@ Nodes (5): CrossingKind, Building, Railway, Road, Waterway
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `App` connect `Ui` to `3D GPU Renderer`, `Action Enum`, `Building 3D Panel`, `imagery.rs`, `net.rs`, `Context`, `.layer`, `filters.rs`, `splash.rs`, `map.rs`, `mesher.rs`, `Keymap`, `.run`, `measurement.rs`, `PanelId`, `imagery_sources.rs`, `tools_ui.rs`, `PanelId`, `Kind`, `TagsState`, `Ui`, `Mode`, `download.rs`, `relations.rs`, `Map2d`, `validation.rs`, `panels.rs`?**
-  _High betweenness centrality (0.206) - this node is a cross-community bridge._
+  _High betweenness centrality (0.222) - this node is a cross-community bridge._
 - **Are the 75 inferred relationships involving `DataSet` (e.g. with `add_geometry()` and `add_node()`) actually correct?**
   _`DataSet` has 75 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `None`, `Error`, `Building` to the rest of the system?**
@@ -510,7 +510,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `3D GPU Renderer` be split into smaller, more focused modules?**
   _Cohesion score 0.05648148148148148 - nodes in this community are weakly interconnected._
 - **Why does `DataSet` connect `validate.rs` to `labels.rs`, `formats.rs`, `Building 3D Panel`, `api/src/lib.rs`, `osm/src/lib.rs`, `join_areas.rs`, `net.rs`, `Context`, `.layer`, `2D Tile Renderer`, `3D Scene Builder`, `filters.rs`, `sync.rs`, `map.rs`, `read_osm`, `mesher.rs`, `Edit`, `measurement.rs`, `s3db.rs`, `tag_checker.rs`, `Ui`, `Symbol`, `relations.rs`, `panels.rs`, `fetch`, `kv_style`, `upload`?**
-  _High betweenness centrality (0.194) - this node is a cross-community bridge._
+  _High betweenness centrality (0.202) - this node is a cross-community bridge._
 - **Are the 67 inferred relationships involving `Primitive` (e.g. with `join()` and `join_areas()`) actually correct?**
   _`Primitive` has 67 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Action Enum` be split into smaller, more focused modules?**

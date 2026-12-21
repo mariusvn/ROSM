@@ -311,7 +311,8 @@ impl Imagery {
             for x in first_x..=last_x {
                 let rect = screen_rect(tile_box(z, x, y));
                 let key: TileKey = (source_id.clone(), z, x, y);
-                let absent_on_server = matches!(self.tiles.get(&key), Some(TileSlot::Missing(failed_at)) if failed_at.is_infinite());
+                // none at this zoom (404) or refused (some servers answer 400 past their zoom levels)
+                let not_served = matches!(self.tiles.get(&key), Some(TileSlot::Missing(_)));
                 match self.tiles.get_mut(&key) {
                     Some(TileSlot::Ready(texture, last_used)) => {
                         *last_used = frame_number;
@@ -324,9 +325,10 @@ impl Imagery {
                         self.wanted_tiles.push((distance_to_center, self.job(&source, &source_id, z, x, y)));
                     }
                 }
-                // nearest loaded ancestor, scaled up; where the server has no tile at this zoom (a source whose
-                // best zoom varies by area), the first ancestor not tried yet is asked for
-                let mut ask_ancestor = absent_on_server;
+                // nearest loaded ancestor, scaled up; where the server gives no tile at this zoom (a source whose
+                // best zoom varies by area, a custom source set too deep), the first ancestor not tried yet is
+                // asked for, climbing past those it does not give either
+                let mut ask_ancestor = not_served;
                 for levels_up in 1..=6u8.min(z) {
                     let (ancestor_z, ancestor_x, ancestor_y) = (z - levels_up, x >> levels_up, y >> levels_up);
                     let ancestor_key: TileKey = (source_id.clone(), ancestor_z, ancestor_x, ancestor_y);
@@ -336,7 +338,6 @@ impl Imagery {
                             self.wanted_tiles.push((distance_to_center, self.job(&source, &source_id, ancestor_z, ancestor_x, ancestor_y)));
                             ask_ancestor = false;
                         }
-                        Some(TileSlot::Missing(failed_at)) if !failed_at.is_infinite() => ask_ancestor = false,
                         _ => {}
                     }
                     if let Some(TileSlot::Ready(texture, last_used)) = self.tiles.get_mut(&ancestor_key) {
@@ -475,10 +476,34 @@ impl Imagery {
                     .collect();
                 workers.into_iter().flat_map(|worker| worker.join().unwrap_or_default()).collect()
             });
+            let to_256 = |tile: ColorImage| {
+                let tile = image::RgbaImage::from_raw(tile.size[0] as u32, tile.size[1] as u32, tile.as_raw().to_vec()).unwrap();
+                if tile.dimensions() == (256, 256) { tile } else { image::imageops::resize(&tile, 256, 256, image::imageops::FilterType::Triangle) }
+            };
+            // tiles the server did not give (none at this zoom here, out of range…), fetched once each
+            let mut ancestors: AHashMap<(u8, u32, u32), Option<image::RgbaImage>> = AHashMap::new();
             for (x, y, tile) in fetched {
-                if let Fetched::Image(tile) = tile {
-                    let tile = image::RgbaImage::from_raw(tile.size[0] as u32, tile.size[1] as u32, tile.as_raw().to_vec()).unwrap();
-                    let tile = if tile.dimensions() == (256, 256) { tile } else { image::imageops::resize(&tile, 256, 256, image::imageops::FilterType::Triangle) };
+                let tile = match tile {
+                    Fetched::Image(tile) => Some(to_256(tile)),
+                    // as the 2D map does: the nearest ancestor the server has, its part enlarged
+                    _ => (1..=6u8.min(z)).find_map(|levels_up| {
+                        let (ancestor_z, ancestor_x, ancestor_y) = (z - levels_up, x >> levels_up, y >> levels_up);
+                        let ancestor = ancestors.entry((ancestor_z, ancestor_x, ancestor_y)).or_insert_with(|| {
+                            let job = Job {
+                                key: (source_id.clone(), ancestor_z, ancestor_x, ancestor_y),
+                                url: tile_url(&source, ancestor_z, ancestor_x, ancestor_y),
+                                cache_path: cache_directory.as_ref().map(|directory| directory.join(&source.id).join(ancestor_z.to_string()).join(ancestor_x.to_string()).join(ancestor_y.to_string())).unwrap_or_default(),
+                                max_connections: source.conns,
+                            };
+                            if let Fetched::Image(tile) = fetch_tile(&agent, &job, &shared) { Some(to_256(tile)) } else { None }
+                        });
+                        let ancestor = ancestor.as_ref()?;
+                        let (part_size, mask) = (256 >> levels_up, (1u32 << levels_up) - 1);
+                        let part = image::imageops::crop_imm(ancestor, (x & mask) * part_size, (y & mask) * part_size, part_size, part_size).to_image();
+                        Some(image::imageops::resize(&part, 256, 256, image::imageops::FilterType::Triangle))
+                    }),
+                };
+                if let Some(tile) = tile {
                     image::imageops::replace(&mut picture, &tile, ((x - first_x) * 256) as i64, ((y - first_y) * 256) as i64);
                 }
             }
