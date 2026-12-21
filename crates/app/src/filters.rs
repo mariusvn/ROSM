@@ -93,16 +93,27 @@ fn own_visibility(active: &Active, dataset: &DataSet, prim: Primitive) -> Visibi
 
 /// How `prim` is drawn. An untagged node of ways follows the most visible of its ways.
 pub fn visibility(dataset: &DataSet, prim: Primitive) -> Visibility {
+    // the 3D building edit mode: only its building can be picked
+    let scope_visibility = match &dataset.edit_scope {
+        Some(scope) if !scope.allows(prim) => Visibility::Greyed,
+        _ => Visibility::Shown,
+    };
     if !ANY_ACTIVE.load(Ordering::Relaxed) {
-        return Visibility::Shown;
+        return scope_visibility;
     }
     let active = ACTIVE.read().unwrap();
     if let Primitive::Node(node) = prim {
         if dataset.tags(prim).is_empty() && dataset.node_use(node) > 0 {
-            return dataset.parent_ways(node).into_iter().map(|way| own_visibility(&active, dataset, Primitive::Way(way))).min().unwrap_or(Visibility::Shown);
+            let by_ways = dataset.parent_ways(node).into_iter().map(|way| own_visibility(&active, dataset, Primitive::Way(way))).min().unwrap_or(Visibility::Shown);
+            return by_ways.max(scope_visibility);
         }
     }
-    own_visibility(&active, dataset, prim)
+    own_visibility(&active, dataset, prim).max(scope_visibility)
+}
+
+/// Rebuilds the tiles after something read by `visibility` outside the filters changed (the edit scope).
+pub fn refresh() {
+    VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Objects the mouse can pick and the selection tools can take.

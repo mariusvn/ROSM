@@ -230,6 +230,33 @@ pub struct DataSet {
     pub generation: u64,
     /// Bumped by each merge of downloaded data (validation results go stale).
     pub merges: u64,
+    /// When set, a commit that changes an object outside it is rolled back (3D building edit mode).
+    pub edit_scope: Option<EditScope>,
+    /// Bumped by each commit `edit_scope` rolled back, so the UI can say why nothing happened.
+    pub refused_edits: u64,
+}
+
+/// The objects edits may change; everything created after the scope was set is in it too.
+#[derive(Clone, Default)]
+pub struct EditScope {
+    pub allowed: AHashSet<Primitive>,
+    /// Node, way and relation counts when the scope was set: objects at or past them are new.
+    pub first_new: [u32; 3],
+}
+
+impl EditScope {
+    pub fn new(dataset: &DataSet, allowed: AHashSet<Primitive>) -> Self {
+        EditScope { allowed, first_new: [dataset.nodes.len() as u32, dataset.ways.len() as u32, dataset.relations.len() as u32] }
+    }
+
+    pub fn allows(&self, prim: Primitive) -> bool {
+        let is_new = match prim {
+            Primitive::Node(index) => index >= self.first_new[0],
+            Primitive::Way(index) => index >= self.first_new[1],
+            Primitive::Relation(index) => index >= self.first_new[2],
+        };
+        is_new || self.allowed.contains(&prim)
+    }
 }
 
 impl DataSet {
@@ -661,6 +688,15 @@ impl Edit<'_> {
     /// Returns false when nothing changed (no command recorded).
     pub fn commit_with(self, name: &str, merge: bool) -> bool {
         let dataset = self.dataset;
+        if let Some(scope) = &dataset.edit_scope
+            && self.states_before.iter().any(|(prim, before)| !scope.allows(*prim) && *before != dataset.state(*prim))
+        {
+            for (prim, state) in self.states_before.into_iter().rev() {
+                dataset.write_state(prim, state);
+            }
+            dataset.refused_edits += 1;
+            return false;
+        }
         let mut changes: Vec<Change> = self
             .states_before
             .into_iter()
@@ -782,6 +818,28 @@ mod tests {
         edit.add_way(vec![first, second], Tags::default());
         edit.commit("add");
         dataset
+    }
+
+    #[test]
+    fn edit_scope_rolls_back_changes_outside_it() {
+        let mut dataset = two_node_way();
+        dataset.edit_scope = Some(EditScope::new(&dataset, [Primitive::Node(0)].into_iter().collect()));
+        let mut edit = dataset.edit();
+        edit.move_node(0, [1.0, 1.0]);
+        let new_node = edit.add_node([5.0, 5.0], Tags::default());
+        assert!(edit.commit("inside"));
+        assert_eq!(dataset.nodes[0].pos, [1.0, 1.0]);
+        // a node made in the scope stays editable
+        let mut edit = dataset.edit();
+        edit.move_node(new_node, [6.0, 6.0]);
+        assert!(edit.commit("new"));
+        let undo_depth = dataset.undo_stack.len();
+        let mut edit = dataset.edit();
+        edit.move_node(0, [2.0, 2.0]);
+        edit.move_node(1, [3.0, 3.0]);
+        assert!(!edit.commit("outside"));
+        assert_eq!((dataset.nodes[0].pos, dataset.nodes[1].pos, dataset.refused_edits), ([1.0, 1.0], [10.0, 0.0], 1));
+        assert_eq!(dataset.undo_stack.len(), undo_depth);
     }
 
     #[test]
