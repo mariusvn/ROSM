@@ -22,6 +22,9 @@ pub enum Action {
     ModeDraw,
     ModeZoom,
     ModeExtrude,
+    ModeLasso,
+    ModeMeasure,
+    MeasuredValues,
     ZoomIn,
     ZoomOut,
     ZoomData,
@@ -88,7 +91,7 @@ pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, Upload,
-    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, Validate, Quick3d, ModeExtrude, Search, Preferences,
+    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences,
 ];
 
 impl Action {
@@ -113,6 +116,9 @@ impl Action {
             ModeDraw => "Draw Mode",
             ModeZoom => "Zoom Mode",
             ModeExtrude => "Extrude Mode",
+            ModeLasso => "Lasso Mode",
+            ModeMeasure => "Measurement Mode",
+            MeasuredValues => "Measured values",
             ZoomIn => "Zoom In",
             ZoomOut => "Zoom Out",
             ZoomData => "Zoom to Data",
@@ -257,6 +263,7 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(alt | shift, Key::G), UnglueRelation),
         (shortcut(alt, Key::Z), BuildingShapeCircle),
         (shortcut(alt, Key::R), BuildingShapeRectangle),
+        (shortcut(ctrl_shift, Key::U), MeasuredValues),
         (shortcut(alt | shift, Key::B), Quick3d),
     ]
 }

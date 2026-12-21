@@ -45,17 +45,22 @@ pub enum Mode {
     Extrude,
     /// Draw mode whose closed ways become building:part=yes.
     BuildingPart,
+    /// Select mode whose area selection is a hand-drawn region (JOSM's Lasso Mode).
+    Lasso,
+    /// The measurement plugin's mode: clicks lay a path to measure.
+    Measure,
 }
 
 impl Mode {
     pub fn help(self) -> &'static str {
         match self {
-            Mode::Select => tr!("Drag to move; Shift to add to the selection (Ctrl to toggle); Ctrl+Shift to rotate; Ctrl+Alt to scale; click again or Alt+click to cycle through stacked objects; drag on empty space to select an area"),
+            Mode::Select | Mode::Lasso => tr!("Drag to move; Shift to add to the selection (Ctrl to toggle); Ctrl+Shift to rotate; Ctrl+Alt to scale; click again or Alt+click to cycle through stacked objects; drag on empty space to select an area"),
             Mode::Draw => tr!("Click to place a node; click the last node, Enter or Esc to finish; click the first node to close"),
             Mode::BuildingPart => tr!("Click to place a node; click the first node to close the building part; Esc to cancel"),
             Mode::Zoom => tr!("Drag a rectangle to zoom; click to zoom in, right-click to zoom out"),
             Mode::Building => tr!("Click a corner, click the other end of the front, then click for the depth; Esc to cancel"),
             Mode::Extrude => tr!("Drag a way segment to extrude it into a rectangle; Ctrl+drag to move the segment"),
+            Mode::Measure => tr!("Click to add a point to the measurement path; right-click removes the last one"),
         }
     }
 }
@@ -151,6 +156,8 @@ fn action_icon(action: Action) -> Option<egui::ImageSource<'static>> {
         DrawBuildings => icon!("draw-building"),
         DrawBuildingPart => icon!("draw-building-part"),
         ModeExtrude => icon!("extrude"),
+        ModeLasso => icon!("lasso"),
+        ModeMeasure => icon!("measure"),
         Search => icon!("search"),
         Preferences => icon!("preferences"),
         Delete => icon!("delete"),
@@ -262,6 +269,8 @@ pub struct App {
     custom_source_form: Option<CustomSourceForm>,
     /// Language saved in the settings, applied at the next start.
     pub(crate) language_at_next_start: i18n::Language,
+    /// Points of the measurement path (Mercator metres), kept across modes until reset, as the plugin's layer.
+    pub measurement_path: Vec<[f64; 2]>,
     /// Draw Buildings makes circles (two clicks: a diameter) instead of rectangles, as buildings_tools.
     pub building_circle: bool,
     pub net: crate::net::Net,
@@ -379,6 +388,7 @@ impl App {
             custom_source_form: None,
             language_at_next_start: saved_language.unwrap_or_else(i18n::language),
             building_circle: false,
+            measurement_path: Vec::new(),
             net,
             perf: (0.0, 0),
             window_title: String::new(),
@@ -803,6 +813,9 @@ impl App {
             ModeDraw => self.set_mode(Mode::Draw),
             ModeZoom => self.set_mode(Mode::Zoom),
             ModeExtrude => self.set_mode(Mode::Extrude),
+            ModeLasso => self.set_mode(Mode::Lasso),
+            ModeMeasure => self.set_mode(Mode::Measure),
+            MeasuredValues => self.panels.toggle(crate::panels::PanelId::Measurement),
             ZoomIn => self.view.zoom_at(1, self.view.rect.center()),
             ZoomOut => self.view.zoom_at(-1, self.view.rect.center()),
             ZoomData => self.zoom_data(),
@@ -933,7 +946,7 @@ impl App {
                 self.menu_item(ui, Perf);
             }).response);
             menu_titles.push(ui.menu_button(tr!("Mode"), |ui| {
-                for action in [ModeSelect, ModeDraw, ModeZoom, ModeExtrude] {
+                for action in [ModeSelect, ModeLasso, ModeDraw, ModeZoom, ModeExtrude, ModeMeasure] {
                     self.menu_item(ui, action);
                 }
             }).response);
@@ -1253,14 +1266,14 @@ impl App {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add_space(4.0);
             self.tool_button(ui, icon!("select"), ModeSelect, self.mode == Mode::Select);
-            crate::icons::button(ui, 28.0, icon!("lasso"), tr!("Lasso (coming soon)"), false, false);
+            self.tool_button(ui, icon!("lasso"), ModeLasso, self.mode == Mode::Lasso);
             self.tool_button(ui, icon!("draw-way"), ModeDraw, self.mode == Mode::Draw);
             self.tool_button(ui, icon!("zoom-in"), ModeZoom, self.mode == Mode::Zoom);
             self.tool_button(ui, icon!("draw-building"), DrawBuildings, self.mode == Mode::Building);
             self.tool_button(ui, icon!("draw-building-part"), DrawBuildingPart, self.mode == Mode::BuildingPart);
             self.tool_button(ui, icon!("extrude"), ModeExtrude, self.mode == Mode::Extrude);
             self.tool_button(ui, icon!("delete"), Delete, false);
-            crate::icons::button(ui, 28.0, icon!("measure"), tr!("Measure (coming soon)"), false, false);
+            self.tool_button(ui, icon!("measure"), ModeMeasure, self.mode == Mode::Measure);
             self.tool_button(ui, icon!("split-way"), Split, false);
             self.tool_button(ui, icon!("orthogonalize"), Orthogonalize, false);
             self.tool_button(ui, icon!("circularize"), Circle, false);

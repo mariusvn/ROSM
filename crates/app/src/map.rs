@@ -19,7 +19,8 @@ enum Drag {
     Rotate { nodes: Vec<(u32, [f64; 2])>, center: [f64; 2], start_angle: f64, first_frame: bool },
     /// `start_distance`: distance of the pointer from `center` at drag start.
     Scale { nodes: Vec<(u32, [f64; 2])>, center: [f64; 2], start_distance: f64, first_frame: bool },
-    RubberBand { start: Pos2 },
+    /// Area selection; `lasso`: the region drawn so far in Lasso mode (screen points).
+    RubberBand { start: Pos2, lasso: Vec<Pos2> },
     ZoomBox { start: Pos2 },
     /// Extrude mode: segment `segment` of `way`, pointer at drag start, current push.
     Extrude { way: u32, segment: usize, start: [f64; 2], offset: [f64; 2] },
@@ -364,12 +365,17 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
                     }
                     Drag::Move { nodes: selection_nodes(&layer.dataset, &layer.selection), start: pointer, first_frame: true }
                 }
-                _ => Drag::RubberBand { start: at },
+                _ => Drag::RubberBand { start: at, lasso: vec![at] },
             }
         };
     }
 
     if response.dragged_by(PointerButton::Primary) {
+        if let (Drag::RubberBand { lasso, .. }, Some(current), Mode::Lasso) = (&mut app.map.drag, response.interact_pointer_pos(), app.mode) {
+            if lasso.last().is_none_or(|last| last.distance(current) >= 2.0) {
+                lasso.push(current);
+            }
+        }
         if let Some(current) = response.interact_pointer_pos() {
             let pointer = view.latlon_to_mercator(current);
             let (command_name, moves): (&str, Vec<(u32, [f64; 2])>) = match &mut app.map.drag {
@@ -416,18 +422,29 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
     }
 
     if response.drag_stopped_by(PointerButton::Primary) {
-        if let Drag::RubberBand { start } = app.map.drag {
+        if let Drag::RubberBand { start, lasso } = std::mem::take(&mut app.map.drag) {
             if let Some(end) = response.interact_pointer_pos() {
-                let screen_rect = Rect::from_two_pos(start, end);
-                let (min, max) = (view.latlon_to_mercator(screen_rect.left_bottom()), view.latlon_to_mercator(screen_rect.right_top()));
-                let inside = |p: [f64; 2]| p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1];
+                let screen_region: Vec<Pos2> = if app.mode == Mode::Lasso {
+                    lasso
+                } else {
+                    let screen_rect = Rect::from_two_pos(start, end);
+                    vec![screen_rect.left_top(), screen_rect.right_top(), screen_rect.right_bottom(), screen_rect.left_bottom()]
+                };
+                let region: Vec<[f64; 2]> = screen_region.iter().map(|&point| view.latlon_to_mercator(point)).collect();
+                let region_bbox = osm::bbox(region.iter().copied()).unwrap_or_default();
+                let inside = |p: [f64; 2]| osm::point_in_ring(p, &region);
                 let dataset = &layer.dataset;
                 let mercator_metres_per_point = view.mercator_metres_per_point();
+                // Alt: every way with a node in the region, else only those wholly inside (JOSM)
+                let any_node_is_enough = modifiers.alt;
                 let mut found: Vec<Primitive> = dataset
-                    .query([min[0], min[1], max[0], max[1]])
+                    .query(region_bbox)
                     .filter(|&prim| match prim {
                         Primitive::Node(node) => inside(dataset.nodes[node as usize].pos) && node_visible(dataset, node, mercator_metres_per_point, &[]),
-                        Primitive::Way(way) => dataset.ways[way as usize].nodes.iter().all(|&node| inside(dataset.nodes[node as usize].pos)),
+                        Primitive::Way(way) => {
+                            let mut node_positions = dataset.ways[way as usize].nodes.iter().map(|&node| dataset.nodes[node as usize].pos);
+                            if any_node_is_enough { node_positions.any(inside) } else { node_positions.all(inside) }
+                        }
                         Primitive::Relation(_) => false,
                     })
                     .collect();
@@ -807,7 +824,10 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
             painter.rect_filled(Rect::from_center_size(view.to_screen(dataset.nodes[node as usize].pos), egui::vec2(5.0, 5.0)), 0.0, SEL);
         }
     }
-    if let (Drag::RubberBand { start } | Drag::ZoomBox { start }, Some(hover)) = (&app.map.drag, hover_pos) {
+    if let (Drag::RubberBand { lasso, .. }, Mode::Lasso) = (&app.map.drag, app.mode) {
+        let outline = lasso.iter().copied().chain(hover_pos).collect::<Vec<Pos2>>();
+        painter.add(Shape::closed_line(outline, Stroke::new(1.0_f32, Color32::WHITE)));
+    } else if let (Drag::RubberBand { start, .. } | Drag::ZoomBox { start }, Some(hover)) = (&app.map.drag, hover_pos) {
         let box_rect = Rect::from_two_pos(*start, hover);
         painter.rect(box_rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0_f32, Color32::WHITE), egui::StrokeKind::Middle);
     }
@@ -841,7 +861,8 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         app.view.pan_points(response.drag_delta());
     }
     match app.mode {
-        Mode::Select => select_mode(app, ui, &response),
+        Mode::Select | Mode::Lasso => select_mode(app, ui, &response),
+        Mode::Measure => app.measurement_mode(&response),
         Mode::Draw | Mode::BuildingPart => draw_mode(app, &response),
         Mode::Zoom => zoom_mode(app, ui, &response),
         Mode::Building => app.building_mode(&response),
@@ -874,6 +895,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         crate::labels::draw(&painter, &app.view, &layer.dataset);
     }
     overlays(app, &painter, hover_pos);
+    crate::measurement::draw_path(app, &painter);
     if app.mode == Mode::Building {
         app.building_preview(&painter, hover_pos);
     }
@@ -908,7 +930,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     }
     let cursor = match (app.mode, &app.map.drag) {
         (_, Drag::Move { .. }) => egui::CursorIcon::Grabbing,
-        (Mode::Draw | Mode::Building | Mode::BuildingPart, _) => egui::CursorIcon::Crosshair,
+        (Mode::Draw | Mode::Building | Mode::BuildingPart | Mode::Measure, _) => egui::CursorIcon::Crosshair,
         (Mode::Extrude, Drag::Extrude { .. }) => egui::CursorIcon::Grabbing,
         (Mode::Zoom, _) => egui::CursorIcon::ZoomIn,
         _ if app.map.hover.is_some() => egui::CursorIcon::PointingHand,

@@ -24,10 +24,11 @@ pub enum PanelId {
     View3d,
     Preset,
     Building3d,
+    Measurement,
 }
 
 /// Display order. `PanelId as usize` indexes the saved state, so new panels go at the end of the enum.
-const DISPLAY_ORDER: [PanelId; 8] = [PanelId::Layers, PanelId::Tags, PanelId::Preset, PanelId::Selection, PanelId::Relations, PanelId::Validation, PanelId::Building3d, PanelId::View3d];
+const DISPLAY_ORDER: [PanelId; 9] = [PanelId::Layers, PanelId::Tags, PanelId::Preset, PanelId::Selection, PanelId::Relations, PanelId::Validation, PanelId::Measurement, PanelId::Building3d, PanelId::View3d];
 
 impl PanelId {
     fn title(self) -> &'static str {
@@ -40,6 +41,7 @@ impl PanelId {
             PanelId::View3d => tr!("3D View"),
             PanelId::Preset => tr!("Preset"),
             PanelId::Building3d => tr!("3D Building"),
+            PanelId::Measurement => tr!("Measured values"),
         }
     }
 }
@@ -87,7 +89,7 @@ pub struct PanelState {
 
 pub struct Panels {
     /// Indexed by `PanelId as usize`.
-    states: [PanelState; 8],
+    states: [PanelState; 9],
     /// The imagery row is the one the layer buttons act on (not the active data layer).
     pub imagery_selected: bool,
     /// Panel whose title strip is being dragged to another place.
@@ -101,7 +103,7 @@ pub struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         let panel_state = |open, height| PanelState { open, collapsed: false, dock: Dock::Right, back: Dock::Right, height, width: 360.0, order: 0 };
-        // indexed by PanelId: layers, tags, selection, relations (collapsed), validation, 3D, preset, 3D building
+        // indexed by PanelId: layers, tags, selection, relations (collapsed), validation, 3D, preset, 3D building, measurement
         let mut states = [
             panel_state(true, 90.0),
             panel_state(true, 260.0),
@@ -111,6 +113,7 @@ impl Default for Panels {
             panel_state(false, 240.0),
             panel_state(true, 260.0),
             panel_state(false, 460.0),
+            panel_state(false, 130.0),
         ];
         for (order, id) in DISPLAY_ORDER.iter().enumerate() {
             states[*id as usize].order = order as u8;
@@ -124,6 +127,13 @@ impl Panels {
     pub fn show(&mut self, id: PanelId) {
         let state = &mut self.states[id as usize];
         state.open = true;
+        state.collapsed = false;
+    }
+
+    /// Opens a closed panel, closes an open one (the panel shortcuts, as JOSM's toggle dialogs).
+    pub fn toggle(&mut self, id: PanelId) {
+        let state = &mut self.states[id as usize];
+        state.open = !state.open;
         state.collapsed = false;
     }
 
@@ -647,6 +657,7 @@ fn panel_body(app: &mut App, ui: &mut Ui, id: PanelId) {
         PanelId::Relations => crate::relations::panel(app, ui),
         PanelId::Validation => crate::validation::panel(app, ui),
         PanelId::Building3d => crate::building3d::panel(app, ui),
+        PanelId::Measurement => crate::measurement::panel(app, ui),
         PanelId::View3d => {
             let state = app.panels.states[PanelId::View3d as usize];
             // in a column: the section's height; at the bottom: all of it; in a window: what the window leaves

@@ -12,6 +12,7 @@ mod josm_style;
 mod keymap;
 mod labels;
 mod map;
+mod measurement;
 mod net;
 mod panels;
 mod preferences;
