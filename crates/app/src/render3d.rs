@@ -35,7 +35,7 @@ struct Uniform {
     fog: [f32; 4],
     /// width, height, radius (m), fade distance (m)
     ao: [f32; 4],
-    /// occlusion on, ground textured
+    /// occlusion on, ground textured, imagery on the tops
     flags: [f32; 4],
     /// Textured ground: min x, min y, width, height (local metres).
     ground: [f32; 4],
@@ -112,6 +112,13 @@ fn shadow(l: vec4f, ndl: f32) -> f32 {
     if (u.flags.y > 0.5 && i.w.z < -0.01) {
         let uv = (i.w.xy - u.ground.xy) / u.ground.zw;
         c = textureSampleLevel(ground_tex, ground_s, vec2f(uv.x, 1.0 - uv.y), 0.0).rgb * (0.55 + 0.45 * sh) * ao;
+    }
+    // with imagery on the tops, faces looking straight up show it too, seen from above as on the map
+    if (u.flags.y > 0.5 && u.flags.z > 0.5 && i.w.z > -0.01 && normalize(i.n).z > 0.99) {
+        let uv = (i.w.xy - u.ground.xy) / u.ground.zw;
+        if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
+            c = textureSampleLevel(ground_tex, ground_s, vec2f(uv.x, 1.0 - uv.y), 0.0).rgb * (0.55 + 0.45 * sh) * ao;
+        }
     }
     let f = clamp((length(v) - u.fog.x) / (u.fog.y - u.fog.x), 0.0, 1.0);
     return vec4f(mix(c, u.sky.xyz, f * f), 1.0);
@@ -283,6 +290,8 @@ pub struct RenderOptions {
     pub edges: bool,
     pub ao: bool,
     pub clear_color: [f64; 4],
+    /// The ground imagery also on faces looking straight up (flat roofs), projected from above.
+    pub imagery_on_tops: bool,
 }
 
 impl Renderer3d {
@@ -398,7 +407,7 @@ impl Renderer3d {
             sky: [SKY[0], SKY[1], SKY[2], 0.0],
             fog: [viewpoint.fog[0], viewpoint.fog[1], options.shadows as u8 as f32, 0.55],
             ao: [target.size[0] as f32, target.size[1] as f32, viewpoint.ao_radius, viewpoint.ao_fade],
-            flags: [options.ao as u8 as f32, self.ground_rect.is_some() as u8 as f32, 0.0, 0.0],
+            flags: [options.ao as u8 as f32, self.ground_rect.is_some() as u8 as f32, options.imagery_on_tops as u8 as f32, 0.0],
             ground: self.ground_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -640,5 +649,14 @@ mod tests {
             }
         }
         assert_eq!(ssao_kernel_wgsl().matches("vec3f(").count(), SSAO_KERNEL_SIZE);
+    }
+
+    #[test]
+    fn shaders_compile() {
+        use egui_wgpu::wgpu::naga;
+        for source in [format!("{UNIFORM_WGSL}{MAIN_WGSL}"), format!("{UNIFORM_WGSL}{}{SSAO_WGSL}{DEPTH_HELPERS_WGSL}", ssao_kernel_wgsl()), format!("{UNIFORM_WGSL}{BLUR_WGSL}{DEPTH_HELPERS_WGSL}")] {
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
+        }
     }
 }

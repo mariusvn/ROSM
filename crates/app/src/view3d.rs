@@ -138,7 +138,7 @@ impl View3d {
             let reused_id = if reusable_ids.is_empty() { None } else { Some(reusable_ids.remove(0)) };
             let target = RenderTarget::new(renderer, device, &mut render_state.renderer.write(), size, reused_id);
             if let Some(viewpoint) = thumbnail_viewpoint(mesh, size) {
-                let options = RenderOptions { shadows: true, edges: true, ao: true, clear_color: [0.0; 4] };
+                let options = RenderOptions { shadows: true, edges: true, ao: true, clear_color: [0.0; 4], imagery_on_tops: false };
                 renderer.render(device, &render_state.queue, &target, &GpuMesh::new(device, mesh), &viewpoint, &options);
             }
             targets.push(target);
@@ -377,7 +377,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
                 ao_fade: camera.distance * 1.5,
             };
             let sky = r3::SKY.map(|channel| channel as f64);
-            let options = RenderOptions { shadows: !view3d.shadows_off, edges: !view3d.edges_off, ao: !view3d.ao_off, clear_color: [sky[0], sky[1], sky[2], 1.0] };
+            let options = RenderOptions { shadows: !view3d.shadows_off, edges: !view3d.edges_off, ao: !view3d.ao_off, clear_color: [sky[0], sky[1], sky[2], 1.0], imagery_on_tops: false };
             renderer.render(device, &render_state.queue, target, &view3d.gpu_mesh, &viewpoint, &options);
         }
         view3d.last_render = Some((view3d.camera, size));

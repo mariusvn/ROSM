@@ -213,4 +213,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{part} is a multipolygon: it cannot be cut yet", "{part} est un multipolygone : il ne peut pas encore être découpé"),
     ("Merge", "Fusionner"),
     ("Removing this corner would leave way {id} with fewer than 3 corners", "Supprimer ce coin laisserait le chemin {id} avec moins de 3 coins"),
+    ("Imagery on tops", "Imagerie sur les dessus"),
+    ("The imagery also on flat tops, seen from above as on the map: draw on them without guessing", "L'imagerie aussi sur les dessus plats, vue d'en haut comme sur la carte : pour dessiner dessus sans deviner"),
 ];

@@ -174,6 +174,8 @@ pub struct Session {
     last_render: Option<(Camera, [u32; 2])>,
     mesh_uploaded: bool,
     ground_imagery: bool,
+    /// The ground imagery also on flat tops, to draw on them over what the photo shows.
+    imagery_on_tops: bool,
     ground_key: Option<(String, [i64; 4], [i64; 2])>,
     ground_pending: Option<GroundPending>,
     /// The pointer was over the viewport last frame, not over a window above it (the map may float there): keys
@@ -284,6 +286,7 @@ pub fn enter(app: &mut App, outline: Primitive) {
         last_render: None,
         mesh_uploaded: false,
         ground_imagery: true,
+        imagery_on_tops: false,
         ground_key: None,
         ground_pending: None,
         pointer_over_viewport: false,
@@ -1881,7 +1884,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 ao_fade: camera.distance * 1.5,
             };
             let sky = r3::SKY.map(|channel| channel as f64);
-            let options = RenderOptions { shadows: true, edges: true, ao: true, clear_color: [sky[0], sky[1], sky[2], 1.0] };
+            let options = RenderOptions { shadows: true, edges: true, ao: true, clear_color: [sky[0], sky[1], sky[2], 1.0], imagery_on_tops: session.imagery_on_tops };
             renderer.render(device, &render_state.queue, target, &session.gpu_mesh, &viewpoint, &options);
         }
         session.last_render = Some((session.camera, size));
@@ -2237,6 +2240,11 @@ fn toolbar(ui: &mut Ui, rect: Rect, session: &mut Session, coverage: f64, select
                 ui.separator();
                 ui.toggle_value(&mut session.height_steps, tr!("0.5 m steps")).on_hover_text(tr!("Heights move by 0.5 m when nothing else snaps; hold Ctrl to turn all snapping off"));
                 if ui.toggle_value(&mut session.ground_imagery, tr!("Imagery")).on_hover_text(tr!("Imagery on the ground")).changed() {
+                    session.last_render = None;
+                }
+                let tops_toggle = ui.add_enabled(session.ground_imagery, egui::Button::selectable(session.imagery_on_tops, tr!("Imagery on tops")));
+                if tops_toggle.on_hover_text(tr!("The imagery also on flat tops, seen from above as on the map: draw on them without guessing")).clicked() {
+                    session.imagery_on_tops = !session.imagery_on_tops;
                     session.last_render = None;
                 }
                 ui.toggle_value(&mut session.hidden_lines, tr!("Hidden lines")).on_hover_text(tr!("Show the edges hidden behind the parts (X)"));
