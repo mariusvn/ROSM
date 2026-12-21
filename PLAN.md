@@ -273,8 +273,6 @@ no longer listed: Wireframe View, Lasso and Measurement modes, the six tools tha
   choosing the layer, style and tile matrix set, other projections than Web Mercator.
 - **More worldwide imagery**: look for free, worldwide sources whose licence allows tracing for OSM (check each
   against the OSM wiki's list of permitted sources and editor-layer-index), and add them to the built-in list.
-- **GPX tracks** as a layer.
-- **OSM Notes** as a layer.
 
 ### Planned MVP / V1 but not built
 - **Merge layers** (MVP), still "coming soon" in the Layers panel.
@@ -389,13 +387,24 @@ Each stage still ends with something that can be launched and tried.
 | 14 | **Daily comfort** (done) | Filters panel, favourite presets toolbar, Improve Way Accuracy, Selection List and Command Stack panels, level filter | 2 wk |
 | 15 | **Imagery** (done) | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
 | 16 | **3D tools 2** (done) | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
-| 17 | **Later** | Relation sorting and connectivity, extrude modes, HTTPS 8112, light theme, GPX, Notes, sessions, iD presets | as needed |
+| 17 | **Later** | Relation sorting and connectivity, extrude modes, HTTPS 8112, light theme, sessions, iD presets | as needed |
 | 18 | **3D building edit mode** (branch `feature/building-3d-edit`) | Model building parts in 3D, see above; three milestones | 3–4 wk |
 
 Why this order: quick wins first; 12 and 13 next because they protect the data that gets uploaded; comfort and
 3D come after, as they only save time.
 
 ## 4. Stages (history)
+
+### GPX and notes (after 0.4.0): done
+- GPX: File → Open reads `.gpx` files as layers that are only shown (`gpx.rs`): track segments, routes and
+  waypoints drawn under the data, never edited nor uploaded. Layers panel: visibility, click to zoom, remove.
+  Not done: public GPS traces of an area from the API, compressed `.gpx`, converting a track to data.
+- Notes (`notes.rs`, `api`): Data → Download Notes reads the notes of the visible area (open, or closed in the
+  last 7 days) and shows them as markers; in Select mode a click opens the thread to comment, close or reopen;
+  Data → New Note places one with a click. Writing needs a login with the `write_notes` permission, which the
+  rosm application registered on the server must allow. Not done: a notes list panel, search, the mock server
+  does not serve notes (only the JSON reading is tested).
+- The crosses at the middle of segments are 2 px thick and 8 px wide.
 
 ### Stage 16 (3D tools 2): done
 - 3D Building panel, Structure: "To part" (a building:part on the outline takes its roof and appearance),
