@@ -86,7 +86,7 @@ Versions follow semver below 1.0: a patch (`0.2.0` → `0.2.1`) for fixes and sm
    - the same `> [!WARNING]` block on rosm not being stable software;
    - `## New` and/or `## Fixed`: user-facing changes since the previous tag (`git log vPREV..vX.Y.Z`), in
      the interface's words, platform-specific items prefixed with **Windows** / **macOS**;
-   - `## Installers`: the two files, with the macOS note (not signed or notarised: right-click → Open);
+   - `## Installers`: the two files, with the macOS note (ad-hoc signed, not notarised: open it once, then System Settings → Privacy & Security → Open Anyway);
    - a last line linking to the [0.1.0 notes](https://github.com/mariusvn/ROSM/releases/tag/v0.1.0) for the
      features.
 7. **Publish**: `gh release create vX.Y.Z --verify-tag --title "rosm X.Y.Z" --notes-file notes.md <msi> <dmg>`.
