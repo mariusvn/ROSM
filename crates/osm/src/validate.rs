@@ -1,6 +1,9 @@
 //! Data checks, before upload and on demand (PLAN 1.6): duplicate nodes, untagged ways and lonely nodes, areas
 //! that do not close, self-intersecting ways, buildings that cross each other or a road, road ends that stop
-//! just short of another road. Distances are real metres (Mercator metres divided by `mercator_scale_factor`).
+//! just short of another road; ways of different kinds crossing without a junction, bridge or culvert; nodes
+//! very close together; JOSM's tag checker rules (`tag_checker`), suspicious tags and 3D tags (parts outside their
+//! building, roof tags without roof:shape, heights). Distances are real metres (Mercator metres divided by
+//! `mercator_scale_factor`).
 
 use crate::*;
 
@@ -21,6 +24,18 @@ pub enum IssueCode {
     UnconnectedEnd,
     UntaggedWay,
     LonelyNode,
+    WrongTag,
+    DeprecatedTag,
+    TagSuggestion,
+    SuspiciousTag,
+    VeryCloseNodes,
+    CrossingHighways,
+    CrossingHighwayRailway,
+    CrossingHighwayWaterway,
+    CrossingRailwayWaterway,
+    PartOutsideBuilding,
+    RoofWithoutShape,
+    WrongHeight,
 }
 
 impl IssueCode {
@@ -34,12 +49,24 @@ impl IssueCode {
             IssueCode::UnconnectedEnd => i18n::tr!("Way end node near other highway"),
             IssueCode::UntaggedWay => i18n::tr!("Untagged way"),
             IssueCode::LonelyNode => i18n::tr!("Untagged and unconnected node"),
+            IssueCode::WrongTag => i18n::tr!("Wrong tags"),
+            IssueCode::DeprecatedTag => i18n::tr!("Deprecated tags"),
+            IssueCode::TagSuggestion => i18n::tr!("Tag suggestions"),
+            IssueCode::SuspiciousTag => i18n::tr!("Suspicious tag"),
+            IssueCode::VeryCloseNodes => i18n::tr!("Very close nodes"),
+            IssueCode::CrossingHighways => i18n::tr!("Crossing highways"),
+            IssueCode::CrossingHighwayRailway => i18n::tr!("Crossing highway/railway"),
+            IssueCode::CrossingHighwayWaterway => i18n::tr!("Crossing waterway/highway"),
+            IssueCode::CrossingRailwayWaterway => i18n::tr!("Crossing waterway/railway"),
+            IssueCode::PartOutsideBuilding => i18n::tr!("Building part outside its building"),
+            IssueCode::RoofWithoutShape => i18n::tr!("Roof tags without roof:shape"),
+            IssueCode::WrongHeight => i18n::tr!("Wrong height"),
         }
     }
 
     pub fn severity(self) -> Severity {
         match self {
-            IssueCode::UnclosedArea | IssueCode::DuplicateNodes => Severity::Error,
+            IssueCode::UnclosedArea | IssueCode::DuplicateNodes | IssueCode::WrongTag => Severity::Error,
             _ => Severity::Warning,
         }
     }
@@ -52,6 +79,10 @@ pub enum Fix {
     MergeNodes,
     /// Delete the issue's objects (ops::delete).
     Delete,
+    /// Apply the tag checker rule with this index in `tag_checker::TAG_CHECKS` to the issue's object.
+    TagCheck(usize),
+    /// Trim the spaces around the object's keys and values.
+    TrimTags,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +96,24 @@ pub struct Issue {
 impl Issue {
     pub fn severity(&self) -> Severity {
         self.code.severity()
+    }
+
+    /// Stable name of the issue for the ignore list: its kind and its objects' ids, not their indices.
+    pub fn ignore_key(&self, dataset: &DataSet) -> String {
+        let objects: Vec<String> = self.prims.iter().map(|&prim| format!("{}{}", &prim.kind().name()[..1], dataset.meta(prim).id)).collect();
+        format!("{:?}:{}:{}", self.code, self.message, objects.join(","))
+    }
+}
+
+/// Nodes of the same way closer than this (real metres), but not duplicates: probably a slip of the mouse.
+pub const VERY_CLOSE_M: f64 = 0.2;
+
+fn object_label(dataset: &DataSet, prim: Primitive) -> String {
+    let id = dataset.meta(prim).id;
+    match prim {
+        Primitive::Node(_) => i18n::tr!("node {id}", id = id),
+        Primitive::Way(_) => i18n::tr!("way {id}", id = id),
+        Primitive::Relation(_) => i18n::tr!("relation {id}", id = id),
     }
 }
 
@@ -142,8 +191,133 @@ pub fn validate(dataset: &DataSet, only: Option<&AHashSet<Primitive>>) -> Vec<Is
     }
     find_crossing_ways(dataset, &ways, &mut issues);
     find_unconnected_road_ends(dataset, &ways, &mut issues);
+    find_very_close_nodes(dataset, &ways, &mut issues);
+    let relations = (0..dataset.relations.len() as u32).map(Primitive::Relation).filter(|&prim| in_scope(prim));
+    for prim in nodes.iter().map(|&i| Primitive::Node(i)).chain(ways.iter().map(|&i| Primitive::Way(i))).chain(relations) {
+        if dataset.tags(prim).is_empty() {
+            continue;
+        }
+        check_tags(dataset, prim, &mut issues);
+        check_3d_tags(dataset, prim, &mut issues);
+    }
     issues.sort_by(|a, b| (a.severity(), a.code).cmp(&(b.severity(), b.code)));
     issues
+}
+
+/// JOSM's tag checker rules and suspicious keys or values.
+fn check_tags(dataset: &DataSet, prim: Primitive, issues: &mut Vec<Issue>) {
+    for rule_index in crate::tag_checker::failed_checks(dataset, prim) {
+        let check = &crate::tag_checker::TAG_CHECKS[rule_index];
+        let code = match check.severity {
+            0 => IssueCode::WrongTag,
+            1 => IssueCode::DeprecatedTag,
+            _ => IssueCode::TagSuggestion,
+        };
+        let message = format!("{}: {}", object_label(dataset, prim), crate::tag_checker::message(dataset, prim, rule_index));
+        issues.push(Issue { code, message, prims: vec![prim], fix: check.has_fix().then_some(Fix::TagCheck(rule_index)) });
+    }
+    for (key, value) in dataset.tag_pairs(prim) {
+        let problem = if key.trim() != key || value.trim() != value {
+            Some((i18n::tr!("{object}: spaces around “{key}={value}”", object = object_label(dataset, prim), key = key.trim(), value = value.trim()), Some(Fix::TrimTags)))
+        } else if key.contains(char::is_whitespace) {
+            Some((i18n::tr!("{object}: key “{key}” contains a space", object = object_label(dataset, prim), key = key), None))
+        } else if value.is_empty() {
+            Some((i18n::tr!("{object}: “{key}” has an empty value", object = object_label(dataset, prim), key = key), None))
+        } else {
+            None
+        };
+        if let Some((message, fix)) = problem {
+            issues.push(Issue { code: IssueCode::SuspiciousTag, message, prims: vec![prim], fix });
+        }
+    }
+}
+
+/// "12", "12.5", "12 m" in metres; None when it is not a number.
+fn metres(value: &str) -> Option<f64> {
+    value.trim().trim_end_matches('m').trim().parse().ok()
+}
+
+/// 3D tags (Simple 3D Buildings): roof tags without a shape, heights that are not numbers or below min_height,
+/// building parts outside their building.
+fn check_3d_tags(dataset: &DataSet, prim: Primitive, issues: &mut Vec<Issue>) {
+    let is_building = dataset.tag(prim, "building").is_some_and(|value| value != "no");
+    let is_part = dataset.tag(prim, "building:part").is_some_and(|value| value != "no");
+    if !is_building && !is_part {
+        return;
+    }
+    let label = object_label(dataset, prim);
+    let has_roof_tags = dataset.tag_pairs(prim).iter().any(|(key, _)| key.starts_with("roof:") && key != "roof:shape" && key != "roof:colour" && key != "roof:material");
+    if has_roof_tags && dataset.tag(prim, "roof:shape").is_none() {
+        issues.push(Issue { code: IssueCode::RoofWithoutShape, message: label.clone(), prims: vec![prim], fix: None });
+    }
+    for key in ["height", "min_height", "roof:height"] {
+        if let Some(value) = dataset.tag(prim, key).filter(|value| metres(value).is_none()) {
+            issues.push(Issue { code: IssueCode::WrongHeight, message: i18n::tr!("{object}: {key}={value} is not a number of metres", object = label, key = key, value = value), prims: vec![prim], fix: None });
+        }
+    }
+    if let (Some(height), Some(min_height)) = (dataset.tag(prim, "height").and_then(metres), dataset.tag(prim, "min_height").and_then(metres)) {
+        if height <= min_height {
+            issues.push(Issue { code: IssueCode::WrongHeight, message: i18n::tr!("{object}: height is not above min_height", object = label), prims: vec![prim], fix: None });
+        }
+    }
+    if let (true, Primitive::Way(way_index)) = (is_part && !is_building, prim) {
+        if dataset.ways[way_index as usize].is_closed() && !inside_some_building(dataset, way_index) {
+            issues.push(Issue { code: IssueCode::PartOutsideBuilding, message: label, prims: vec![prim], fix: None });
+        }
+    }
+}
+
+/// Point in a closed way's polygon (even-odd), or within 0.2 m of its outline.
+fn inside_outline(dataset: &DataSet, outline: u32, point: [f64; 2]) -> bool {
+    let nodes = &dataset.ways[outline as usize].nodes;
+    let position = |node: u32| dataset.nodes[node as usize].pos;
+    let tolerance = 0.2 * mercator_scale_factor(point);
+    let mut inside = false;
+    for segment in nodes.windows(2) {
+        let (a, b) = (position(segment[0]), position(segment[1]));
+        if distance_to_segment(point, a, b).0 <= tolerance {
+            return true;
+        }
+        if (a[1] > point[1]) != (b[1] > point[1]) && point[0] < a[0] + (point[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// A building part lies within a building: an outline tagged building, or an outer way of a building relation.
+fn inside_some_building(dataset: &DataSet, part: u32) -> bool {
+    let Some(bbox) = dataset.way_bbox(part) else { return true };
+    let is_outline = |way: u32| {
+        let prim = Primitive::Way(way);
+        dataset.ways[way as usize].is_closed()
+            && (dataset.tag(prim, "building").is_some_and(|value| value != "no")
+                || dataset.parent_relations(prim).iter().any(|&relation| dataset.tag(Primitive::Relation(relation), "building").is_some_and(|value| value != "no")))
+    };
+    let part_nodes = &dataset.ways[part as usize].nodes;
+    dataset
+        .query(bbox)
+        .filter_map(|prim| if let Primitive::Way(other) = prim { Some(other) } else { None })
+        .filter(|&other| other != part && dataset.is_live(Primitive::Way(other)) && is_outline(other))
+        .any(|outline| part_nodes.iter().all(|&node| inside_outline(dataset, outline, dataset.nodes[node as usize].pos)))
+}
+
+/// Consecutive nodes of a way closer than `VERY_CLOSE_M` but further apart than duplicates.
+fn find_very_close_nodes(dataset: &DataSet, ways: &[u32], issues: &mut Vec<Issue>) {
+    for &way_index in ways {
+        for segment in dataset.ways[way_index as usize].nodes.windows(2) {
+            let distance = distance_metres(dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
+            if distance > DUPLICATE_M && distance < VERY_CLOSE_M {
+                let ids = format!("{}, {}", dataset.nodes[segment[0] as usize].meta.id, dataset.nodes[segment[1] as usize].meta.id);
+                issues.push(Issue {
+                    code: IssueCode::VeryCloseNodes,
+                    message: i18n::tr!("nodes {ids}", ids = ids),
+                    prims: vec![Primitive::Node(segment[0]), Primitive::Node(segment[1])],
+                    fix: Some(Fix::MergeNodes),
+                });
+            }
+        }
+    }
 }
 
 /// Number of tags that say what an object is (not source, note, created_by…).
@@ -292,14 +466,36 @@ fn is_open_road(dataset: &DataSet, way_index: u32) -> bool {
         && dataset.tag(prim, "area") != Some("yes")
 }
 
-/// Buildings crossing each other or an open road on the same layer.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CrossingKind {
+    Building,
+    Road,
+    Railway,
+    Waterway,
+}
+
+/// What a way is for the crossing checks; None: it may cross anything.
+fn crossing_kind(dataset: &DataSet, way_index: u32) -> Option<CrossingKind> {
+    let prim = Primitive::Way(way_index);
+    let on_ground = dataset.tag(prim, "tunnel").is_none_or(|value| value == "no") && dataset.tag(prim, "bridge").is_none_or(|value| value == "no");
+    if is_building(dataset, way_index) {
+        Some(CrossingKind::Building)
+    } else if is_open_road(dataset, way_index) {
+        Some(CrossingKind::Road)
+    } else if on_ground && matches!(dataset.tag(prim, "railway"), Some("rail" | "light_rail" | "tram" | "subway" | "narrow_gauge" | "monorail" | "funicular")) {
+        Some(CrossingKind::Railway)
+    } else if on_ground && matches!(dataset.tag(prim, "waterway"), Some("river" | "stream" | "canal" | "drain" | "ditch")) {
+        Some(CrossingKind::Waterway)
+    } else {
+        None
+    }
+}
+
+/// Ways of these kinds crossing on the same layer without a junction, bridge or culvert.
 fn find_crossing_ways(dataset: &DataSet, ways: &[u32], issues: &mut Vec<Issue>) {
     let mut reported_pairs: AHashSet<(u32, u32)> = AHashSet::new();
     for &way_index in ways {
-        let (building, road) = (is_building(dataset, way_index), is_open_road(dataset, way_index));
-        if !building && !road {
-            continue;
-        }
+        let Some(kind) = crossing_kind(dataset, way_index) else { continue };
         let Some(bbox) = dataset.way_bbox(way_index) else { continue };
         let others: Vec<u32> = dataset
             .query(bbox)
@@ -311,9 +507,14 @@ fn find_crossing_ways(dataset: &DataSet, ways: &[u32], issues: &mut Vec<Issue>) 
             if reported_pairs.contains(&pair) || layer_of(dataset, Primitive::Way(way_index)) != layer_of(dataset, Primitive::Way(other)) {
                 continue;
             }
-            let code = match (building, road, is_building(dataset, other), is_open_road(dataset, other)) {
-                (true, _, true, _) => IssueCode::CrossingBuildings,
-                (true, _, _, true) | (_, true, true, _) => IssueCode::HighwayThroughBuilding,
+            let Some(other_kind) = crossing_kind(dataset, other) else { continue };
+            let code = match (kind.min(other_kind), kind.max(other_kind)) {
+                (CrossingKind::Building, CrossingKind::Building) => IssueCode::CrossingBuildings,
+                (CrossingKind::Building, CrossingKind::Road) => IssueCode::HighwayThroughBuilding,
+                (CrossingKind::Road, CrossingKind::Road) => IssueCode::CrossingHighways,
+                (CrossingKind::Road, CrossingKind::Railway) => IssueCode::CrossingHighwayRailway,
+                (CrossingKind::Road, CrossingKind::Waterway) => IssueCode::CrossingHighwayWaterway,
+                (CrossingKind::Railway, CrossingKind::Waterway) => IssueCode::CrossingRailwayWaterway,
                 _ => continue,
             };
             if ways_cross(dataset, way_index, other) {
@@ -426,6 +627,34 @@ mod tests {
         // a self-crossing road (a bow tie)
         let dataset = dataset_from_xml(&format!("{}{}{}{}{}", nd(1, 0.0, 0.0), nd(2, 0.001, 0.001), nd(3, 0.0, 0.001), nd(4, 0.001, 0.0), way(10, &[1, 2, 3, 4], highway)));
         assert!(found_codes(&dataset).contains(&IssueCode::SelfIntersection));
+    }
+
+    #[test]
+    fn finds_crossings_tags_and_3d_problems() {
+        let highway = "<tag k='highway' v='residential'/>";
+        let river = "<tag k='waterway' v='river'/>";
+        let dataset = dataset_from_xml(&format!(
+            "{}{}{}{}{}{}{}{}{}",
+            nd(1, 0.0, 0.0), nd(2, 0.0, 0.002), nd(3, -0.001, 0.001), nd(4, 0.001, 0.001), nd(5, 0.001, 0.0015),
+            way(10, &[1, 2], highway), way(11, &[3, 4], highway), way(12, &[3, 5], river),
+            "<node id='6' version='1' lat='1' lon='1'><tag k='highway' v='ford'/><tag k='name ' v='x'/></node>"
+        ));
+        let codes = found_codes(&dataset);
+        for code in [IssueCode::CrossingHighways, IssueCode::CrossingHighwayWaterway, IssueCode::DeprecatedTag, IssueCode::SuspiciousTag] {
+            assert!(codes.contains(&code), "{code:?} not in {codes:?}");
+        }
+        let part = "<tag k='building:part' v='yes'/><tag k='height' v='5'/><tag k='min_height' v='6'/><tag k='roof:height' v='2'/>";
+        let dataset = dataset_from_xml(&format!(
+            "{}{}{}{}{}{}{}{}{}{}",
+            nd(1, 0.0, 0.0), nd(2, 0.0, 0.001), nd(3, 0.001, 0.001), nd(4, 0.001, 0.0),
+            nd(5, 0.002, 0.002), nd(6, 0.002, 0.003), nd(7, 0.003, 0.003),
+            way(10, &[1, 2, 3, 4, 1], "<tag k='building' v='yes'/>"), way(11, &[5, 6, 7, 5], part), way(12, &[1, 2, 3, 1], part)
+        ));
+        let issues = validate(&dataset, None);
+        let outside: Vec<i64> = issues.iter().filter(|issue| issue.code == IssueCode::PartOutsideBuilding).map(|issue| dataset.meta(issue.prims[0]).id).collect();
+        assert_eq!(outside, vec![11]);
+        let codes = found_codes(&dataset);
+        assert!(codes.contains(&IssueCode::RoofWithoutShape) && codes.contains(&IssueCode::WrongHeight), "{codes:?}");
     }
 
     #[test]

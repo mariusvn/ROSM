@@ -17,6 +17,8 @@ pub struct Results {
     pub changes_only: bool,
     pub issues: Vec<Issue>,
     pub collapsed_codes: Vec<IssueCode>,
+    /// Issues left out because they are on the ignore list.
+    pub ignored_count: usize,
 }
 
 impl App {
@@ -25,7 +27,10 @@ impl App {
         let Some(layer) = self.layer() else { return self.error(tr!("No layer to validate")) };
         let scope = changes_only.then(|| validate::changed_scope(&layer.dataset));
         let started = std::time::Instant::now();
-        let issues = validate::validate(&layer.dataset, scope.as_ref());
+        let mut issues = validate::validate(&layer.dataset, scope.as_ref());
+        let ignored_count = issues.len();
+        issues.retain(|issue| !self.ignored_issues.contains(&issue.ignore_key(&layer.dataset)));
+        let ignored_count = ignored_count - issues.len();
         let (layer_uid, generation) = (layer.uid.clone(), (layer.dataset.generation, layer.dataset.merges));
         let (errors, warnings) = count(&issues);
         self.info(tr!(
@@ -34,7 +39,7 @@ impl App {
             warnings = warnings,
             milliseconds = started.elapsed().as_millis()
         ));
-        self.validation = Some(Results { layer_uid, generation, changes_only, issues, collapsed_codes: Vec::new() });
+        self.validation = Some(Results { layer_uid, generation, changes_only, issues, collapsed_codes: Vec::new(), ignored_count });
         self.panels.show(crate::panels::PanelId::Validation);
     }
 
@@ -43,6 +48,23 @@ impl App {
             layer.selection = prims.iter().copied().filter(|&prim| layer.dataset.is_live(prim)).collect();
         }
         self.zoom_selection();
+    }
+
+    /// Puts issues on the ignore list (kept between sessions, as JOSM's) and takes them out of the results.
+    fn ignore_issues(&mut self, issues_to_ignore: Vec<Issue>) {
+        let Some(layer_index) = self.active else { return };
+        let dataset = &self.layers[layer_index].dataset;
+        let keys: Vec<String> = issues_to_ignore.iter().map(|issue| issue.ignore_key(dataset)).collect();
+        for key in &keys {
+            if !self.ignored_issues.contains(key) {
+                self.ignored_issues.push(key.clone());
+            }
+        }
+        if let Some(results) = self.validation.as_mut() {
+            let before = results.issues.len();
+            results.issues.retain(|issue| !keys.contains(&issue.ignore_key(dataset)));
+            results.ignored_count += before - results.issues.len();
+        }
     }
 
     fn fix_issues(&mut self, issues_to_fix: Vec<Issue>) {
@@ -54,6 +76,12 @@ impl App {
                 match issue.fix {
                     Some(Fix::MergeNodes) if live_prims.len() > 1 => ops::merge_nodes(edit, &live_prims)?,
                     Some(Fix::Delete) if !live_prims.is_empty() => ops::delete(edit, &live_prims)?,
+                    Some(Fix::TagCheck(rule_index)) if live_prims.len() == 1 => osm::tag_checker::fix(edit, live_prims[0], rule_index),
+                    Some(Fix::TrimTags) if live_prims.len() == 1 => {
+                        let trimmed: Vec<(String, String)> = edit.dataset().tag_pairs(live_prims[0]).into_iter().map(|(key, value)| (key.trim().to_string(), value.trim().to_string())).collect();
+                        let tags = edit.intern_tags(&trimmed);
+                        edit.set_tags(live_prims[0], tags);
+                    }
                     _ => {}
                 }
             }
@@ -90,6 +118,8 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     let mut select: Option<Vec<Primitive>> = None;
     let mut fix: Option<Vec<Issue>> = None;
     let mut toggle_group: Option<IssueCode> = None;
+    let mut ignore: Option<Vec<Issue>> = None;
+    let mut clear_ignored = false;
     match &app.validation {
         None => {
             crate::panels::message(ui, tr!("No validation run yet (Shift+V)"));
@@ -127,6 +157,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 if response.clicked() {
                     toggle_group = Some(code);
                 }
+                response.context_menu(|ui| {
+                    if ui.button(tr!("Ignore this group")).clicked() {
+                        ignore = Some(group.iter().map(|&issue| issue.clone()).collect());
+                        ui.close();
+                    }
+                });
                 if !fixable.is_empty() {
                     let button_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 92.0, rect.top() + 2.0), Vec2::new(86.0, 20.0));
                     if ui.put(button_rect, egui::Button::new(tr!("Fix all")).small()).clicked() {
@@ -152,6 +188,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                     if response.clicked() {
                         select = Some(issue.prims.clone());
                     }
+                    response.on_hover_text(tr!("Click: select · right-click: ignore")).context_menu(|ui| {
+                        if ui.button(tr!("Ignore")).clicked() {
+                            ignore = Some(vec![(*issue).clone()]);
+                            ui.close();
+                        }
+                    });
                 }
                 if group.len() > 500 {
                     crate::panels::message(ui, &tr!("… and {count} more", count = group.len() - 500));
@@ -167,6 +209,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         if ui.button(tr!("Validate Changes")).clicked() {
             run_changes_only = Some(true);
         }
+        if !app.ignored_issues.is_empty() {
+            let ignored_now = app.validation.as_ref().map_or(0, |results| results.ignored_count);
+            if ui.button(tr!("Clear ignore list")).on_hover_text(tr!("{count} ignored issues, {now} in these results", count = app.ignored_issues.len(), now = ignored_now)).clicked() {
+                clear_ignored = true;
+            }
+        }
     });
     if let (Some(code), Some(results)) = (toggle_group, app.validation.as_mut()) {
         if let Some(index) = results.collapsed_codes.iter().position(|&collapsed| collapsed == code) {
@@ -180,6 +228,15 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     if let Some(issues_to_fix) = fix {
         app.fix_issues(issues_to_fix);
+    }
+    if let Some(issues_to_ignore) = ignore {
+        app.ignore_issues(issues_to_ignore);
+    }
+    if clear_ignored {
+        app.ignored_issues.clear();
+        if let Some(changes_only) = app.validation.as_ref().map(|results| results.changes_only) {
+            app.validate_layer(changes_only);
+        }
     }
     if let Some(changes_only) = run_changes_only {
         app.validate_layer(changes_only);

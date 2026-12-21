@@ -257,6 +257,8 @@ pub struct App {
     pub tool_dialog: Option<crate::tools_ui::ToolDialog>,
     pub relation_editor: Option<crate::relations::RelationEditor>,
     pub history: Option<crate::net::HistoryWindow>,
+    /// Validation issues the user chose to ignore (`Issue::ignore_key`), kept between sessions.
+    pub ignored_issues: Vec<String>,
     /// Last Ctrl+F query, offered again.
     pub last_search: String,
     pub preferences_open: bool,
@@ -381,6 +383,7 @@ impl App {
             tool_dialog: None,
             relation_editor: None,
             history: None,
+            ignored_issues: Vec::new(),
             last_search: String::new(),
             preferences_open: false,
             remote: crate::remote::Remote::new(),
@@ -415,6 +418,7 @@ impl App {
                 app.splash_at_start = storage.get_string("splash").as_deref() != Some("off");
                 app.building_circle = storage.get_string("building_shape").as_deref() == Some("circle");
                 app.recent_files = crate::splash::recent_files_from_string(&storage.get_string("recent_files").unwrap_or_default());
+                app.ignored_issues = storage.get_string("ignored_issues").unwrap_or_default().lines().map(str::to_string).collect();
                 app.net.auto_source = storage.get_string("auto_source").as_deref() != Some("off");
                 if storage.get_string("remote_control").as_deref() == Some("on") && app.script.is_none() {
                     app.set_remote_control(&cc.egui_ctx, true);
@@ -1884,6 +1888,7 @@ impl eframe::App for App {
         storage.set_string("auto_source", if self.net.auto_source { "on" } else { "off" }.into());
         storage.set_string("remote_control", if self.remote_control_enabled { "on" } else { "off" }.into());
         storage.set_string("recent_files", crate::splash::recent_files_to_string(&self.recent_files));
+        storage.set_string("ignored_issues", self.ignored_issues.join("\n"));
     }
 }
 

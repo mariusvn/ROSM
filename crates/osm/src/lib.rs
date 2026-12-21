@@ -11,6 +11,8 @@ pub mod join_areas;
 pub mod review;
 pub mod search;
 pub mod validate;
+pub mod tag_checker;
+mod tag_checks;
 mod sync;
 
 pub use sync::{Counts, DiffEntry, MergeReport};

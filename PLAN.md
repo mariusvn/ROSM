@@ -304,7 +304,7 @@ Each stage still ends with something that can be launched and tried.
 |---|---|---|---|
 | 11 | **Quick wins** (done) | Shadows toggle, Download Object dialog, download relation members, Merge layers | 3–4 d |
 | 12 | **Edit safely** (done) | Update Data / Update Selection, conflict dialog tag by tag and node by node, object history | 2 wk |
-| 13 | **Validation** | JOSM's main tests, MapCSS tag checker rules, 3D tag checks, ignore list | 2 wk |
+| 13 | **Validation** (done) | JOSM's main tests, MapCSS tag checker rules, 3D tag checks, ignore list | 2 wk |
 | 14 | **Daily comfort** | Filters panel, favourite presets toolbar, Improve Way Accuracy, Selection List and Command Stack panels, level filter | 2 wk |
 | 15 | **Imagery** | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
 | 16 | **3D tools 2** | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
@@ -314,6 +314,17 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 3D come after, as they only save time.
 
 ## 4. Stages (history)
+
+### Stage 13 (validation): done
+- JOSM's tag checker rules: `tools/import_josm_validator.py` turns `deprecated.mapcss` into
+  `crates/osm/src/tag_checks.rs` (452 rules with plain tag tests; regexes, eval() and child selectors left out),
+  read by `osm::tag_checker` with JOSM's messages, alternatives and fixes (fixAdd, fixRemove, fixChangeKey).
+- New checks: suspicious tags (spaces around keys or values, with a fix; spaces in keys; empty values), nodes
+  of a way closer than 0.2 m (merge fix), crossings road/road, road/railway, road/waterway, railway/waterway
+  on the same layer without bridge or tunnel.
+- 3D checks: building parts outside their building (outline or building relation), roof tags without
+  roof:shape, heights that are not numbers, height not above min_height.
+- Ignore list: right-click an issue or a group to ignore it; kept between sessions, cleared from the panel.
 
 ### Stage 12 (edit safely): done
 - Data → Update Data (Ctrl+U): the layer's areas downloaded again; Update Selection (Ctrl+Alt+U): the selected
