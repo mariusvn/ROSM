@@ -375,6 +375,25 @@ would leave a hole cuts the part into two closed ways. "Fill the rest" and mergi
    what is inside the footprint and free (`polygons`, on `i_overlay`); carving a pitched part first gives its roof a
    part of its own; Shift+click selects several parts to merge. Parts mapped as multipolygons are not cut yet.
 
+### Roof lean (prototype, branch `feature/roof-lean`)
+
+Buildings are mapped at their base, but imagery taken at an angle shows roofs shifted from it. The ground is
+where it should be; what stands `height` metres up appears at `base + height × lean`, with one `lean` vector for
+the whole picture. So the data is leaned like the picture, instead of straightening the picture, which would
+need a height model.
+
+- More tools → Calibrate Roof Lean: one selected building with a height or levels, then two clicks (a roof
+  corner, the same corner on the ground) give the vector. Kept with the settings, tied to the imagery source.
+- Height from Roof Lean: the same two clicks on any building write its `height` (a pitched roof adds its own
+  height). Clicks that go across or against the lean are refused: the sign of another picture of the mosaic.
+- Move Roof Outline to Base: buildings traced on their roofs are moved to their base, each by its own height.
+- The selected buildings show their roof, dashed, where the imagery has it (`lean.rs`).
+
+To judge on real imagery before going further: precision (about 0.8 m of height per pixel at 20° and 30 cm
+per pixel), how far a calibration holds (aerial mosaics change every few hundred metres), whether the clicks
+should snap to nodes. Known limits: one calibration at a time, a node shared by two buildings follows the
+first, multipolygon buildings are not moved.
+
 ### Development order
 
 Each stage still ends with something that can be launched and tried.
