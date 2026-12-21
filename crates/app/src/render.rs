@@ -560,7 +560,7 @@ pub struct LayerGpu {
     /// Member way id → multipolygons drawn from it, so editing the way redraws their fill.
     multipolygons_of_way: AHashMap<i64, Vec<u32>>,
     /// `DataSet::generation` and theme the tiles were built for; another value means rebuild everything.
-    built_for: Option<(u64, style::Theme)>,
+    built_for: Option<(u64, style::Theme, bool)>,
 }
 
 impl LayerGpu {
@@ -613,8 +613,9 @@ impl LayerGpu {
     /// Brings the GPU tiles up to date with the data set. Returns the number of tiles rebuilt.
     pub fn sync(&mut self, dataset: &mut DataSet, device: &wgpu::Device) -> usize {
         let mut dirty_tiles = AHashSet::new();
-        if self.built_for != Some((dataset.generation, style::theme())) {
-            self.built_for = Some((dataset.generation, style::theme()));
+        let built_for = Some((dataset.generation, style::theme(), style::wireframe()));
+        if self.built_for != built_for {
+            self.built_for = built_for;
             dataset.take_dirty();
             self.tiles.clear();
             self.tile_of_prim.clear();

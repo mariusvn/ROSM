@@ -263,7 +263,7 @@ fn draw_wrapped_name(painter: &Painter, occupied: &mut OccupiedBoxes, top: Pos2,
 
 pub fn draw(painter: &Painter, view: &View, dataset: &DataSet) {
     let metres_per_point = view.metres_per_point();
-    if metres_per_point > LABEL_MAX_METRES_PER_POINT {
+    if metres_per_point > LABEL_MAX_METRES_PER_POINT || crate::style::wireframe() {
         return;
     }
     let palette = label_palette();

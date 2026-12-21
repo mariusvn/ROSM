@@ -419,6 +419,7 @@ impl App {
                 if storage.get_string("theme").as_deref() == Some("carto") {
                     crate::style::set_theme(crate::style::Theme::Carto);
                 }
+                crate::style::set_wireframe(storage.get_string("wireframe").as_deref() == Some("on"));
                 if let Some(saved_view) = storage.get_string("view") {
                     let values: Vec<f64> = saved_view.split(',').filter_map(|value| value.parse().ok()).collect();
                     if let [x, y, step] = values[..] {
@@ -838,6 +839,7 @@ impl App {
             Palette => self.command_palette = Some(PaletteState::default()),
             Shortcuts => self.show_shortcuts = !self.show_shortcuts,
             Perf => self.show_perf = !self.show_perf,
+            Wireframe => crate::style::set_wireframe(!crate::style::wireframe()),
             Login => self.net.login(ctx),
             Logout => {
                 self.net.logout();
@@ -924,12 +926,17 @@ impl App {
                     self.menu_item(ui, action);
                 }
                 ui.separator();
-                let current_theme = crate::style::theme();
+                let current_theme = crate::style::chosen_theme();
                 for (theme, label) in [(crate::style::Theme::Josm, tr!("JOSM style (editing)")), (crate::style::Theme::Carto, tr!("OSM map style (preview)"))] {
                     if ui.radio(current_theme == theme, label).clicked() {
                         crate::style::set_theme(theme);
                         ui.close();
                     }
+                }
+                let shortcut = self.keymap.text(ui.ctx(), Wireframe);
+                if ui.add(Button::new(Wireframe.label()).selected(crate::style::wireframe()).shortcut_text(shortcut)).clicked() {
+                    self.pending.push(Wireframe);
+                    ui.close();
                 }
                 ui.menu_button(tr!("Language"), |ui| {
                     for language in i18n::Language::ALL {
@@ -1829,7 +1836,8 @@ impl eframe::App for App {
         storage.set_string("view", format!("{},{},{}", self.view.center[0], self.view.center[1], self.view.zoom_step));
         self.panels.store(storage);
         self.imagery.store(storage);
-        storage.set_string("theme", if crate::style::theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());
+        storage.set_string("wireframe", if crate::style::wireframe() { "on" } else { "off" }.into());
+        storage.set_string("theme", if crate::style::chosen_theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());
         storage.set_string("language", self.language_at_next_start.code().into());
         storage.set_string("building_shape", if self.building_circle { "circle" } else { "rectangle" }.into());
         storage.set_string("splash", if self.splash_at_start { "on" } else { "off" }.into());

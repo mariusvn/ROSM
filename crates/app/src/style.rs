@@ -1,7 +1,7 @@
 //! Map style as code (replaces MapCSS): tags → colour, width, fill, dash, draw order.
 
 use osm::{DataSet, Node, Tags, Way};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// RGBA packed for WGSL `unpack4x8unorm` (r in the low byte).
 pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
@@ -51,9 +51,25 @@ pub enum Theme {
 }
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
+static WIREFRAME: AtomicBool = AtomicBool::new(false);
 
+/// The theme the map is drawn with: wireframe is drawn on the JOSM theme, whatever style is chosen.
 pub fn theme() -> Theme {
+    if wireframe() { Theme::Josm } else { chosen_theme() }
+}
+
+/// The style picked in the View menu, kept while the wireframe view is on.
+pub fn chosen_theme() -> Theme {
     if ACTIVE_THEME.load(Ordering::Relaxed) == 1 { Theme::Carto } else { Theme::Josm }
+}
+
+/// JOSM's Wireframe View: every way a thin line, no fill, no labels or icons.
+pub fn wireframe() -> bool {
+    WIREFRAME.load(Ordering::Relaxed)
+}
+
+pub fn set_wireframe(on: bool) {
+    WIREFRAME.store(on, Ordering::Relaxed);
 }
 
 pub fn set_theme(theme: Theme) {
@@ -192,6 +208,9 @@ pub fn tags_style(dataset: &DataSet, tags: &Tags, closed: bool) -> WayStyle {
 pub fn kv_style<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>, closed: bool) -> WayStyle {
     let tags: Vec<(&str, &str)> = tags.filter(|tag| tag.0 != "type").collect();
     let closed = closed && !tags.iter().any(|tag| *tag == ("area", "no"));
+    if wireframe() {
+        return if tags.is_empty() { solid_line(rgba(120, 120, 125, 255), 1.0, 26) } else { solid_line(rgba(170, 170, 170, 255), 1.0, 27) };
+    }
     match theme() {
         Theme::Josm => josm_way_style(&tags, closed),
         Theme::Carto => carto_way_style(&tags, closed),

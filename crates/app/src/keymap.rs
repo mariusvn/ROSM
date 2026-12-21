@@ -83,6 +83,7 @@ pub enum Action {
     Quick3d,
     Search,
     Preferences,
+    Wireframe,
 }
 
 use Action::*;
@@ -91,7 +92,7 @@ pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, Upload,
-    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences,
+    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe,
 ];
 
 impl Action {
@@ -177,6 +178,7 @@ impl Action {
             Quick3d => "Quick 3D Entry",
             Search => "Search…",
             Preferences => "Preferences…",
+            Wireframe => "Wireframe View",
         })
     }
 
@@ -233,6 +235,7 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(ctrl, Key::K), Palette),
         (shortcut(none, Key::F1), Shortcuts),
         (shortcut(none, Key::F12), Perf),
+        (shortcut(ctrl, Key::W), Wireframe),
         (shortcut(ctrl_shift, Key::ArrowDown), Download),
         (shortcut(ctrl_shift, Key::ArrowUp), Upload),
         (shortcut(shift, Key::B), Distribute),

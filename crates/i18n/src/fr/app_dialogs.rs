@@ -188,6 +188,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Command Palette…", "Palette de commandes…"),
     ("Keyboard Shortcuts", "Raccourcis clavier"),
     ("Performance Measurements", "Mesures de performance"),
+    ("Wireframe View", "Vue filaire"),
     ("Log in to OSM…", "Se connecter à OSM…"),
     ("Log out", "Se déconnecter"),
     ("Download…", "Télécharger…"),

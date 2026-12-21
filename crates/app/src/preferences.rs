@@ -28,12 +28,12 @@ impl App {
                     });
                     ui.end_row();
                     dialog::label(ui, tr!("Map style"));
-                    let mut theme = crate::style::theme();
+                    let mut theme = crate::style::chosen_theme();
                     ui.vertical(|ui| {
                         ui.radio_value(&mut theme, crate::style::Theme::Josm, tr!("JOSM style (editing)"));
                         ui.radio_value(&mut theme, crate::style::Theme::Carto, tr!("OSM map style (preview)"));
                     });
-                    if theme != crate::style::theme() {
+                    if theme != crate::style::chosen_theme() {
                         crate::style::set_theme(theme);
                     }
                     ui.end_row();
