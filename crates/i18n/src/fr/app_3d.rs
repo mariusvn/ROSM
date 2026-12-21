@@ -220,4 +220,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("On edge", "Sur l'arête"),
     ("In line with a wall", "Dans l'axe d'un mur"),
     ("In line with a wall, on edge", "Dans l'axe d'un mur, sur l'arête"),
+    ("First corner: click to close", "Premier coin : cliquer pour fermer"),
 ];

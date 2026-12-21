@@ -948,6 +948,8 @@ fn snap_value(raw: f64, scale: f64, candidates: &[f64], strong: Option<f64>, ste
 /// What a point on a plane was snapped to.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum SnapKind {
+    /// The first corner of the polygon being drawn: a click there closes it.
+    FirstCorner,
     Node,
     Midpoint,
     Edge,
@@ -961,6 +963,7 @@ enum SnapKind {
 impl SnapKind {
     fn label(self) -> Option<&'static str> {
         match self {
+            SnapKind::FirstCorner => Some(tr!("First corner: click to close")),
             SnapKind::Node => Some(tr!("Node")),
             SnapKind::Midpoint => Some(tr!("Midpoint")),
             SnapKind::Edge => Some(tr!("On edge")),
@@ -1781,9 +1784,10 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 }
                 Some(Gesture::Footprint { corners, base, on_part }) => {
                     let from = corners.last().copied();
-                    let placed = pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[]));
+                    // the first corner pulls a little harder than the rest, and even with snapping off: it ends the shape
+                    let closing = polygon && corners.len() >= 3 && pointer.zip(projection.project([corners[0][0], corners[0][1], *base])).is_some_and(|(at, first)| (at - first).length() < SNAP_PIXELS * 1.5);
+                    let placed = if closing { Some((corners[0], SnapKind::FirstCorner)) } else { pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[])) };
                     snap_shown = placed.map(|(at, kind)| (at, *base, kind, from));
-                    let closing = polygon && corners.len() >= 3 && pointer.zip(projection.project([corners[0][0], corners[0][1], *base])).is_some_and(|(at, first)| (at - first).length() < SNAP_PIXELS);
                     hint = Some(match (polygon, corners.len()) {
                         (true, count) if count >= 3 => tr!("Click: next corner · the first corner closes"),
                         (true, _) => tr!("Click: next corner"),
@@ -2175,6 +2179,11 @@ fn draw_snap(projection: &Projection, painter: &egui::Painter, at: Point2, z: f6
     }
     let outline = Stroke::new(1.5, Color32::BLACK);
     match kind {
+        SnapKind::FirstCorner => {
+            painter.circle_filled(screen, 7.0, NODE);
+            painter.circle_stroke(screen, 7.0, outline);
+            painter.circle_stroke(screen, 11.0, Stroke::new(1.5, NODE));
+        }
         SnapKind::Node => {
             painter.rect_filled(Rect::from_center_size(screen, Vec2::splat(9.0)), 1.0, NODE);
             painter.rect_stroke(Rect::from_center_size(screen, Vec2::splat(9.0)), 1.0, outline, egui::StrokeKind::Outside);
