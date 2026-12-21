@@ -536,6 +536,26 @@ pub fn merge_nodes(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     Ok(())
 }
 
+/// Inserts `node` between `a` and `b` in every way where they follow each other (in either order), so that ways
+/// sharing that segment, like two buildings side by side, stay joined.
+pub fn insert_into_segment(edit: &mut Edit, a: u32, b: u32, node: u32) {
+    for way in edit.dataset().parent_ways(a) {
+        let old_nodes = &edit.dataset().ways[way as usize].nodes;
+        let mut new_nodes = Vec::with_capacity(old_nodes.len() + 1);
+        for (i, &current) in old_nodes.iter().enumerate() {
+            new_nodes.push(current);
+            if let Some(&next) = old_nodes.get(i + 1)
+                && ((current, next) == (a, b) || (current, next) == (b, a))
+            {
+                new_nodes.push(node);
+            }
+        }
+        if new_nodes.len() != old_nodes.len() {
+            edit.set_way_nodes(way, new_nodes);
+        }
+    }
+}
+
 /// J: inserts each selected node into the way segments passing within `tolerance` (Mercator metres).
 pub fn join_node_to_way(edit: &mut Edit, selection: &[Primitive], tolerance: f64) -> EditResult {
     let nodes = selected_nodes(edit.dataset(), selection);
@@ -688,6 +708,24 @@ mod tests {
         let result = action(&mut edit);
         edit.commit("op");
         result
+    }
+
+    #[test]
+    fn node_inserted_in_a_shared_segment_joins_every_way() {
+        let mut dataset = DataSet::new();
+        let left = add_closed_way(&mut dataset, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let (shared_a, shared_b) = (dataset.ways[left as usize].nodes[1], dataset.ways[left as usize].nodes[2]);
+        // the building on the right runs along the shared wall the other way
+        let mut edit = dataset.edit();
+        let (far_bottom, far_top) = (edit.add_node([20.0, 0.0], Tags::default()), edit.add_node([20.0, 10.0], Tags::default()));
+        let right = edit.add_way(vec![shared_a, far_bottom, far_top, shared_b, shared_a], Tags::default());
+        edit.commit("add");
+        let mut edit = dataset.edit();
+        let middle = edit.add_node([10.0, 5.0], Tags::default());
+        insert_into_segment(&mut edit, shared_a, shared_b, middle);
+        edit.commit("insert");
+        assert_eq!(dataset.ways[left as usize].nodes[1..4], [shared_a, middle, shared_b]);
+        assert_eq!(dataset.ways[right as usize].nodes[3..6], [shared_b, middle, shared_a]);
     }
 
     #[test]

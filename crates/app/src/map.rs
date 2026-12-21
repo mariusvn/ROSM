@@ -346,12 +346,12 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
             let center = centroid(&nodes);
             Drag::Scale { nodes, center, start_distance: (pointer[0] - center[0]).hypot(pointer[1] - center[1]).max(1e-6), first_frame: true }
         } else if let Some((way, insert_index, position)) = virtual_node_under(&layer.dataset, &view, &layer.selection, at) {
-            // dragging a segment midpoint inserts a node there
+            // dragging a segment midpoint inserts a node there, in every way sharing the segment
             let mut edit = layer.dataset.edit();
             let node = edit.add_node(position, Tags::default());
-            let mut way_nodes = edit.dataset().ways[way as usize].nodes.clone();
-            way_nodes.insert(insert_index, node);
-            edit.set_way_nodes(way, way_nodes);
+            let segment = &edit.dataset().ways[way as usize].nodes[insert_index - 1..=insert_index];
+            let (a, b) = (segment[0], segment[1]);
+            osm::ops::insert_into_segment(&mut edit, a, b, node);
             edit.commit(tr!("Add node"));
             Drag::Move { nodes: vec![(node, position)], start: pointer, first_frame: false }
         } else {
@@ -521,9 +521,9 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
         DrawTarget::Node(node) => node,
         DrawTarget::Segment(way, insert_index, position) => {
             let node = edit.add_node(position, Tags::default());
-            let mut way_nodes = edit.dataset().ways[way as usize].nodes.clone();
-            way_nodes.insert(insert_index, node);
-            edit.set_way_nodes(way, way_nodes);
+            let segment = &edit.dataset().ways[way as usize].nodes[insert_index - 1..=insert_index];
+            let (a, b) = (segment[0], segment[1]);
+            osm::ops::insert_into_segment(&mut edit, a, b, node);
             node
         }
         DrawTarget::Empty(position) => edit.add_node(position, Tags::default()),
