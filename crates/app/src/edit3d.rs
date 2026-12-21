@@ -1239,8 +1239,11 @@ fn plan_volume(dataset: &DataSet, model: &Model, op: &VolumeOp) -> Result<Volume
                     continue;
                 }
                 let shape = part_shape(model, part);
-                let inside = polygons::intersection(std::slice::from_ref(&shape), &cutter);
-                if inside.iter().map(polygons::area).sum::<f64>() < 0.1 {
+                // a box drawn along a wall shared with this part only grazes it: what it would take, or leave, as a
+                // strip a few centimetres wide is rounding, not a volume (unless the part is that thin itself)
+                let thinnest = SLIVER_WIDTH.min(thickness(&shape[0]) * 0.9);
+                let inside: Vec<Vec<Point2>> = pieces_of(polygons::intersection(std::slice::from_ref(&shape), &cutter), axis).into_iter().filter(|piece| thickness(piece) >= thinnest).collect();
+                if inside.is_empty() {
                     continue;
                 }
                 let Primitive::Way(way) = part.prim else { return Err(tr!("{part} is a multipolygon: it cannot be cut yet", part = name(part.prim)).to_string()) };
@@ -1256,8 +1259,7 @@ fn plan_volume(dataset: &DataSet, model: &Model, op: &VolumeOp) -> Result<Volume
                     part.wall_top
                 };
                 let roof_split = !part.flat;
-                let rest = pieces_of(polygons::difference(&[shape], &cutter), axis);
-                let inside = pieces_of(inside, axis);
+                let rest: Vec<Vec<Point2>> = pieces_of(polygons::difference(&[shape], &cutter), axis).into_iter().filter(|piece| thickness(piece) >= thinnest).collect();
                 // the rest keeps the part's heights; what is under and over the box gets its own
                 let rest_heights = roof_split.then_some((part.min, walls_top));
                 let mut new_pieces: Vec<(Vec<Point2>, Option<(f64, f64)>)> = rest.into_iter().map(|ring| (ring, rest_heights)).collect();
@@ -2555,6 +2557,21 @@ mod tests {
         assert!((at[0] - 7.5).abs() < 1e-9 && (at[1] - 10.0).abs() < 1e-9, "{at:?}");
         assert_eq!(snap([7.52, 7.0], Some([7.5, 4.0])).1, SnapKind::Direction);
         assert_eq!(snapped_point(&projection, &model, projection.project([7.0, 9.97, 0.0]).unwrap(), 0.0, None, false, &[]).unwrap().1, SnapKind::Free);
+    }
+
+    #[test]
+    fn carving_along_shared_walls_leaves_the_neighbours() {
+        const RIGHT: &[Point2] = &[[5.0, 0.0], [10.0, 0.0], [10.0, 10.0], [5.0, 10.0]];
+        let gabled: &[(&str, &str)] = &[("building:part", "yes"), ("height", "8"), ("roof:shape", "gabled"), ("roof:height", "2")];
+        let (dataset, _, _, model) = building(&[(LEFT, FLAT_PART), (RIGHT, gabled)]);
+        let left = model.parts.iter().find(|part| part.flat).unwrap().prim;
+        // the left part's exact shape, then 1.5 cm over the shared wall, then 1.5 cm short (traced on the imagery)
+        for ring in [LEFT.to_vec(), vec![[-0.015, -0.015], [5.015, -0.015], [5.015, 10.015], [-0.015, 10.015]], vec![[0.015, 0.015], [4.985, 0.015], [4.985, 9.985], [0.015, 9.985]]] {
+            let plan = plan_volume(&dataset, &model, &VolumeOp::Carve { ring, bottom: 0.0, top: 6.0 }).unwrap();
+            // the left part goes whole; the pitched neighbour is not cut, so its roof is not split off
+            assert_eq!(plan.delete, vec![left], "{plan:?}");
+            assert!(plan.pieces.is_empty(), "{plan:?}");
+        }
     }
 
     #[test]
