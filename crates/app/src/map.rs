@@ -826,7 +826,11 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     }
     if let (Drag::RubberBand { lasso, .. }, Mode::Lasso) = (&app.map.drag, app.mode) {
         let outline = lasso.iter().copied().chain(hover_pos).collect::<Vec<Pos2>>();
-        painter.add(Shape::closed_line(outline, Stroke::new(1.0_f32, Color32::WHITE)));
+        // segment by segment: a joined closed line draws long spikes where it turns back on itself, as it
+        // does while the region is still a thin sliver
+        for (i, &from) in outline.iter().enumerate() {
+            painter.line_segment([from, outline[(i + 1) % outline.len()]], Stroke::new(1.0_f32, Color32::WHITE));
+        }
     } else if let (Drag::RubberBand { start, .. } | Drag::ZoomBox { start }, Some(hover)) = (&app.map.drag, hover_pos) {
         let box_rect = Rect::from_two_pos(*start, hover);
         painter.rect(box_rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18), Stroke::new(1.0_f32, Color32::WHITE), egui::StrokeKind::Middle);
