@@ -270,7 +270,10 @@ pub fn draw(painter: &Painter, view: &View, dataset: &DataSet) {
     let visible_bbox = view.visible();
     // also objects just off screen, whose labels can reach into it
     let margin = 200.0 * view.mercator_metres_per_point();
-    let found: Vec<Primitive> = dataset.query([visible_bbox[0] - margin, visible_bbox[1] - margin, visible_bbox[2] + margin, visible_bbox[3] + margin]).collect();
+    let found: Vec<Primitive> = dataset
+        .query([visible_bbox[0] - margin, visible_bbox[1] - margin, visible_bbox[2] + margin, visible_bbox[3] + margin])
+        .filter(|&prim| crate::filters::visibility(dataset, prim) != crate::filters::Visibility::Hidden)
+        .collect();
     let mut occupied = OccupiedBoxes { by_cell: Default::default() };
     // the scale bar and the credits stay readable
     let clip = painter.clip_rect();

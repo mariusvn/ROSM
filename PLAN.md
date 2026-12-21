@@ -305,7 +305,7 @@ Each stage still ends with something that can be launched and tried.
 | 11 | **Quick wins** (done) | Shadows toggle, Download Object dialog, download relation members, Merge layers | 3–4 d |
 | 12 | **Edit safely** (done) | Update Data / Update Selection, conflict dialog tag by tag and node by node, object history | 2 wk |
 | 13 | **Validation** (done) | JOSM's main tests, MapCSS tag checker rules, 3D tag checks, ignore list | 2 wk |
-| 14 | **Daily comfort** | Filters panel, favourite presets toolbar, Improve Way Accuracy, Selection List and Command Stack panels, level filter | 2 wk |
+| 14 | **Daily comfort** (done) | Filters panel, favourite presets toolbar, Improve Way Accuracy, Selection List and Command Stack panels, level filter | 2 wk |
 | 15 | **Imagery** | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
 | 16 | **3D tools 2** | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
 | 17 | **Later** | Relation sorting and connectivity, extrude modes, HTTPS 8112, light theme, GPX, Notes, sessions, iD presets | as needed |
@@ -314,6 +314,17 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 3D come after, as they only save time.
 
 ## 4. Stages (history)
+
+### Stage 14 (daily comfort): done
+- Filters panel (Ctrl+Shift+F, toolbar funnel): searches in the Ctrl+F syntax that hide or grey out what they
+  match (or the rest, inverted); greyed and hidden objects cannot be picked; kept between sessions. Untagged
+  nodes follow their ways.
+- Level filter over the map when the layer has `level` tags: one level shown, objects without a level kept.
+- Favourite presets: right-click a preset in the Presets menu to pin it to the toolbar (its preview as icon).
+- Improve Way Accuracy mode (W): click a way, then drag its nodes or the + of a segment, Ctrl+click a node to
+  delete it.
+- Command Stack panel: the undo history and what can be redone; a click goes back or forward to that point.
+  The existing Selection panel is JOSM's Selection List (no selection history yet).
 
 ### Stage 13 (validation): done
 - JOSM's tag checker rules: `tools/import_josm_validator.py` turns `deprecated.mapcss` into

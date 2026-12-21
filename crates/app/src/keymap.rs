@@ -24,6 +24,7 @@ pub enum Action {
     ModeExtrude,
     ModeLasso,
     ModeMeasure,
+    ModeImproveWay,
     MeasuredValues,
     ZoomIn,
     ZoomOut,
@@ -89,6 +90,7 @@ pub enum Action {
     Search,
     Preferences,
     Wireframe,
+    Filters,
 }
 
 use Action::*;
@@ -97,7 +99,7 @@ pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, DownloadObject, DownloadMembers, UpdateData, UpdateSelection, History, Upload,
-    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe,
+    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe, ModeImproveWay, Filters,
 ];
 
 impl Action {
@@ -124,6 +126,7 @@ impl Action {
             ModeExtrude => "Extrude Mode",
             ModeLasso => "Lasso Mode",
             ModeMeasure => "Measurement Mode",
+            ModeImproveWay => "Improve Way Accuracy",
             MeasuredValues => "Measured values",
             ZoomIn => "Zoom In",
             ZoomOut => "Zoom Out",
@@ -189,6 +192,7 @@ impl Action {
             Search => "Search…",
             Preferences => "Preferences…",
             Wireframe => "Wireframe View",
+            Filters => "Filters",
         })
     }
 
@@ -246,6 +250,8 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(none, Key::F1), Shortcuts),
         (shortcut(none, Key::F12), Perf),
         (shortcut(ctrl, Key::W), Wireframe),
+        (shortcut(none, Key::W), ModeImproveWay),
+        (shortcut(ctrl_shift, Key::F), Filters),
         (shortcut(ctrl_shift, Key::ArrowDown), Download),
         (shortcut(ctrl_shift, Key::ArrowUp), Upload),
         (shortcut(ctrl_shift, Key::O), DownloadObject),

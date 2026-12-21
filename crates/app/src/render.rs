@@ -449,14 +449,26 @@ fn is_filled_multipolygon(dataset: &DataSet, relation: u32) -> bool {
     !rel.meta.deleted && dataset.tag(Primitive::Relation(relation), "type") == Some("multipolygon") && style::multipolygon_fill(dataset, &rel.tags).is_some()
 }
 
+/// Greyed-out objects (filters) drawn grey, without casing.
+fn filtered_style(dataset: &DataSet, prim: Primitive, mut way_style: style::WayStyle) -> style::WayStyle {
+    if crate::filters::visibility(dataset, prim) == crate::filters::Visibility::Greyed {
+        way_style.color = crate::filters::greyed(way_style.color);
+        way_style.fill = way_style.fill.map(crate::filters::greyed);
+        way_style.casing = 0;
+    }
+    way_style
+}
+
 fn tessellate(dataset: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
     let origin = tile_origin(key);
     let tile_relative = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
     let mut geometry = TileGeometry { fill: Vec::new(), line: Vec::new(), marker: Vec::new(), bbox: None };
     // ways, and multipolygons (marked with the high bit), in draw order
     const RELATION_BIT: u32 = 1 << 31;
-    let mut styled: Vec<(style::WayStyle, u32)> = tile.ways.iter().map(|&way| (way_style(dataset, &dataset.ways[way as usize]), way)).collect();
-    styled.extend(tile.multipolygons.iter().filter_map(|&relation| style::multipolygon_fill(dataset, &dataset.relations[relation as usize].tags).map(|way_style| (way_style, relation | RELATION_BIT))));
+    let mut styled: Vec<(style::WayStyle, u32)> = tile.ways.iter().map(|&way| (filtered_style(dataset, Primitive::Way(way), way_style(dataset, &dataset.ways[way as usize])), way)).collect();
+    styled.extend(tile.multipolygons.iter().filter_map(|&relation| {
+        style::multipolygon_fill(dataset, &dataset.relations[relation as usize].tags).map(|way_style| (filtered_style(dataset, Primitive::Relation(relation), way_style), relation | RELATION_BIT))
+    }));
     // same z: larger areas first, so smaller ones lie on top (as openstreetmap-carto orders by way_area)
     let bbox_area = |item: u32| -> f64 {
         let bbox = if item & RELATION_BIT != 0 { relation_bbox(dataset, item & !RELATION_BIT) } else { dataset.way_bbox(item) };
@@ -539,7 +551,10 @@ fn tessellate(dataset: &DataSet, key: TileKey, tile: &Tile) -> TileGeometry {
     }
     for &node_index in &tile.nodes {
         let node = &dataset.nodes[node_index as usize];
-        let node_style = node_style(node, dataset.node_use(node_index));
+        let mut node_style = node_style(node, dataset.node_use(node_index));
+        if crate::filters::visibility(dataset, Primitive::Node(node_index)) == crate::filters::Visibility::Greyed {
+            node_style.color = crate::filters::greyed(node_style.color);
+        }
         extend_bbox(&mut geometry.bbox, [node.pos[0], node.pos[1], node.pos[0], node.pos[1]]);
         geometry.marker.push(MarkerInstance { position: tile_relative(node.pos), color: node_style.color, size: node_style.size, shape: node_style.shape as u32, max_metres_per_point: node_style.max_mercator_metres_per_point });
     }
@@ -559,8 +574,9 @@ pub struct LayerGpu {
     tile_of_prim: AHashMap<Primitive, TileKey>,
     /// Member way id → multipolygons drawn from it, so editing the way redraws their fill.
     multipolygons_of_way: AHashMap<i64, Vec<u32>>,
-    /// `DataSet::generation` and theme the tiles were built for; another value means rebuild everything.
-    built_for: Option<(u64, style::Theme, bool)>,
+    /// `DataSet::generation`, theme, wireframe and filters the tiles were built for; another value means rebuild
+    /// everything.
+    built_for: Option<(u64, style::Theme, bool, u64)>,
 }
 
 impl LayerGpu {
@@ -576,7 +592,7 @@ impl LayerGpu {
                 }
             }
         }
-        if !dataset.is_live(prim) {
+        if !dataset.is_live(prim) || crate::filters::visibility(dataset, prim) == crate::filters::Visibility::Hidden {
             return;
         }
         let bbox_centre_key = |b: [f64; 4]| tile_key_of([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
@@ -613,7 +629,7 @@ impl LayerGpu {
     /// Brings the GPU tiles up to date with the data set. Returns the number of tiles rebuilt.
     pub fn sync(&mut self, dataset: &mut DataSet, device: &wgpu::Device) -> usize {
         let mut dirty_tiles = AHashSet::new();
-        let built_for = Some((dataset.generation, style::theme(), style::wireframe()));
+        let built_for = Some((dataset.generation, style::theme(), style::wireframe(), crate::filters::version()));
         if self.built_for != built_for {
             self.built_for = built_for;
             dataset.take_dirty();

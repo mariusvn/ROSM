@@ -25,10 +25,24 @@ pub enum PanelId {
     Preset,
     Building3d,
     Measurement,
+    Filters,
+    CommandStack,
 }
 
 /// Display order. `PanelId as usize` indexes the saved state, so new panels go at the end of the enum.
-const DISPLAY_ORDER: [PanelId; 9] = [PanelId::Layers, PanelId::Tags, PanelId::Preset, PanelId::Selection, PanelId::Relations, PanelId::Validation, PanelId::Measurement, PanelId::Building3d, PanelId::View3d];
+const DISPLAY_ORDER: [PanelId; 11] = [
+    PanelId::Layers,
+    PanelId::Tags,
+    PanelId::Preset,
+    PanelId::Selection,
+    PanelId::Relations,
+    PanelId::Validation,
+    PanelId::Filters,
+    PanelId::CommandStack,
+    PanelId::Measurement,
+    PanelId::Building3d,
+    PanelId::View3d,
+];
 
 impl PanelId {
     fn title(self) -> &'static str {
@@ -42,6 +56,8 @@ impl PanelId {
             PanelId::Preset => tr!("Preset"),
             PanelId::Building3d => tr!("3D Building"),
             PanelId::Measurement => tr!("Measured values"),
+            PanelId::Filters => tr!("Filters"),
+            PanelId::CommandStack => tr!("Command Stack"),
         }
     }
 }
@@ -89,7 +105,7 @@ pub struct PanelState {
 
 pub struct Panels {
     /// Indexed by `PanelId as usize`.
-    states: [PanelState; 9],
+    states: [PanelState; 11],
     /// The imagery row is the one the layer buttons act on (not the active data layer).
     pub imagery_selected: bool,
     /// Panel whose title strip is being dragged to another place.
@@ -103,7 +119,8 @@ pub struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         let panel_state = |open, height| PanelState { open, collapsed: false, dock: Dock::Right, back: Dock::Right, height, width: 360.0, order: 0 };
-        // indexed by PanelId: layers, tags, selection, relations (collapsed), validation, 3D, preset, 3D building, measurement
+        // indexed by PanelId: layers, tags, selection, relations (collapsed), validation, 3D, preset, 3D building, measurement,
+        // filters, command stack
         let mut states = [
             panel_state(true, 90.0),
             panel_state(true, 260.0),
@@ -114,6 +131,8 @@ impl Default for Panels {
             panel_state(true, 260.0),
             panel_state(false, 460.0),
             panel_state(false, 130.0),
+            panel_state(false, 140.0),
+            panel_state(false, 160.0),
         ];
         for (order, id) in DISPLAY_ORDER.iter().enumerate() {
             states[*id as usize].order = order as u8;
@@ -658,6 +677,8 @@ fn panel_body(app: &mut App, ui: &mut Ui, id: PanelId) {
         PanelId::Validation => crate::validation::panel(app, ui),
         PanelId::Building3d => crate::building3d::panel(app, ui),
         PanelId::Measurement => crate::measurement::panel(app, ui),
+        PanelId::Filters => crate::filters::panel(app, ui),
+        PanelId::CommandStack => command_stack(app, ui),
         PanelId::View3d => {
             let state = app.panels.states[PanelId::View3d as usize];
             // in a column: the section's height; at the bottom: all of it; in a window: what the window leaves
@@ -810,6 +831,40 @@ fn layers_bar(app: &mut App, ui: &mut Ui) {
             }
         });
     });
+}
+
+// ---------------- command stack ----------------
+
+/// JOSM's Command Stack: the undo history, oldest first, then what can be redone (dimmed). A click goes back
+/// or forward to just after that command.
+fn command_stack(app: &mut App, ui: &mut Ui) {
+    let Some(layer_index) = app.active else { return weak_message(ui, tr!("No layer")) };
+    let dataset = &app.layers[layer_index].dataset;
+    if dataset.undo_stack.is_empty() && dataset.redo_stack.is_empty() {
+        return weak_message(ui, tr!("Nothing done yet in this layer"));
+    }
+    let undo_count = dataset.undo_stack.len();
+    let names: Vec<(String, bool)> =
+        dataset.undo_stack.iter().map(|command| (command.name.clone(), true)).chain(dataset.redo_stack.iter().rev().map(|command| (command.name.clone(), false))).collect();
+    let mut wanted_undo_count = None;
+    for (i, (name, done)) in names.iter().enumerate() {
+        // the current state is the last command done
+        let response = list_row(ui, i + 1 == undo_count, icon!("history"), name, if *done { "" } else { tr!("undone") }, false);
+        if !done {
+            ui.painter().rect_filled(response.rect, 0.0, theme::PANEL.gamma_multiply(0.5));
+        }
+        if response.on_hover_text(tr!("Click: go back to just after this command")).clicked() {
+            wanted_undo_count = Some(i + 1);
+        }
+    }
+    if let Some(wanted) = wanted_undo_count {
+        let layer = &mut app.layers[layer_index];
+        while layer.dataset.undo_stack.len() > wanted && layer.dataset.undo().is_some() {}
+        while layer.dataset.undo_stack.len() < wanted && layer.dataset.redo().is_some() {}
+        let dataset = &layer.dataset;
+        layer.selection.retain(|&prim| dataset.is_live(prim));
+        app.map.reset();
+    }
 }
 
 // ---------------- selection ----------------

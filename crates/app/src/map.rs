@@ -138,7 +138,7 @@ pub fn pick_with(dataset: &DataSet, view: &View, at: Pos2, selection: &[Primitiv
     let mut nodes: Vec<(f64, Primitive)> = Vec::new();
     let mut ways: Vec<(f64, Primitive)> = Vec::new();
     let mut areas: Vec<(f64, Primitive)> = Vec::new();
-    for prim in dataset.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]) {
+    for prim in dataset.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]).filter(|&prim| crate::filters::selectable(dataset, prim)) {
         match prim {
             Primitive::Node(node) => {
                 let position = dataset.nodes[node as usize].pos;
@@ -370,6 +370,15 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
         };
     }
 
+    drag_and_release(app, ui, response);
+}
+
+/// Drags started by the select or improve-way mode: move, rotate, scale, area selection.
+fn drag_and_release(app: &mut App, ui: &Ui, response: &egui::Response) {
+    let Some(layer_index) = app.active else { return };
+    let modifiers: Modifiers = ui.input(|input| input.modifiers);
+    let view = app.view.clone();
+    let layer = &mut app.layers[layer_index];
     if response.dragged_by(PointerButton::Primary) {
         if let (Drag::RubberBand { lasso, .. }, Some(current), Mode::Lasso) = (&mut app.map.drag, response.interact_pointer_pos(), app.mode) {
             if lasso.last().is_none_or(|last| last.distance(current) >= 2.0) {
@@ -439,6 +448,7 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
                 let any_node_is_enough = modifiers.alt;
                 let mut found: Vec<Primitive> = dataset
                     .query(region_bbox)
+                    .filter(|&prim| crate::filters::selectable(dataset, prim))
                     .filter(|&prim| match prim {
                         Primitive::Node(node) => inside(dataset.nodes[node as usize].pos) && node_visible(dataset, node, mercator_metres_per_point, &[]),
                         Primitive::Way(way) => {
@@ -465,6 +475,104 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
     }
 }
 
+/// JOSM's Improve Way Accuracy mode: a click picks the way to work on; then its nodes can be dragged, a
+/// segment's "+" dragged to add a node, and a node Ctrl+clicked to delete it.
+fn improve_way_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
+    let Some(layer_index) = app.active else { return };
+    let modifiers: Modifiers = ui.input(|input| input.modifiers);
+    let view = app.view.clone();
+    let layer = &mut app.layers[layer_index];
+    let worked_way = match layer.selection[..] {
+        [Primitive::Way(way)] if layer.dataset.is_live(Primitive::Way(way)) => Some(way),
+        _ => None,
+    };
+    // the way's node under the pointer, if any
+    let node_of_way_under = |dataset: &DataSet, at: Pos2| -> Option<u32> {
+        let way = worked_way?;
+        let pointer = view.latlon_to_mercator(at);
+        let tolerance = NODE_PICK_RADIUS as f64 * view.mercator_metres_per_point();
+        dataset.ways[way as usize]
+            .nodes
+            .iter()
+            .copied()
+            .map(|node| (dataset.nodes[node as usize].pos, node))
+            .map(|(position, node)| ((position[0] - pointer[0]).hypot(position[1] - pointer[1]), node))
+            .filter(|&(distance, _)| distance <= tolerance)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, node)| node)
+    };
+    if response.clicked_by(PointerButton::Primary) {
+        let at = response.interact_pointer_pos().unwrap();
+        match (modifiers.command, node_of_way_under(&layer.dataset, at)) {
+            (true, Some(node)) => {
+                let mut edit = layer.dataset.edit();
+                if osm::ops::delete(&mut edit, &[Primitive::Node(node)]).is_ok() {
+                    edit.commit(tr!("Delete node"));
+                } else {
+                    edit.rollback();
+                }
+            }
+            (false, Some(_)) => {}
+            (_, None) => {
+                let way_under = pick(&layer.dataset, &view, at, &layer.selection).into_iter().find(|prim| matches!(prim, Primitive::Way(_)));
+                layer.selection = way_under.into_iter().collect();
+            }
+        }
+    }
+    if response.drag_started_by(PointerButton::Primary) {
+        let at = ui.input(|input| input.pointer.press_origin()).unwrap_or_default();
+        let pointer = view.latlon_to_mercator(at);
+        let selection = layer.selection.clone();
+        if let Some((way, insert_index, position)) = virtual_node_under(&layer.dataset, &view, &selection, at).filter(|&(way, ..)| Some(way) == worked_way) {
+            let mut edit = layer.dataset.edit();
+            let node = edit.add_node(position, Tags::default());
+            let segment = &edit.dataset().ways[way as usize].nodes[insert_index - 1..=insert_index];
+            let (a, b) = (segment[0], segment[1]);
+            osm::ops::insert_into_segment(&mut edit, a, b, node);
+            edit.commit(tr!("Add node"));
+            app.map.drag = Drag::Move { nodes: vec![(node, position)], start: pointer, first_frame: false };
+        } else if let Some(node) = node_of_way_under(&layer.dataset, at) {
+            app.map.drag = Drag::Move { nodes: vec![(node, layer.dataset.nodes[node as usize].pos)], start: pointer, first_frame: true };
+        }
+    }
+    drag_and_release(app, ui, response);
+}
+
+/// The level filter, top left over the map, when the active layer has `level` tags: shows one level (objects
+/// without a level stay shown).
+fn level_filter(app: &mut App, ui: &Ui, rect: Rect) {
+    let Some(layer) = app.layer() else { return };
+    let key = (layer.uid.clone(), layer.dataset.version);
+    if app.levels_cache.as_ref().is_none_or(|(uid, version, _)| (uid, *version) != (&key.0, key.1)) {
+        let levels = crate::filters::levels(&layer.dataset);
+        app.levels_cache = Some((key.0, key.1, levels));
+    }
+    let levels = app.levels_cache.as_ref().map(|cache| cache.2.clone()).unwrap_or_default();
+    if levels.is_empty() && app.level_filter.is_none() {
+        return;
+    }
+    let mut chosen = app.level_filter.clone();
+    egui::Area::new(egui::Id::new("level_filter")).fixed_pos(rect.left_top() + egui::vec2(8.0, 8.0)).show(ui.ctx(), |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                crate::icons::paint(ui, crate::icons::icon!("level"), ui.cursor().left_center() + egui::vec2(8.0, 0.0), 14.0, crate::theme::ICON);
+                ui.add_space(18.0);
+                let text = chosen.clone().map_or(tr!("All levels").to_string(), |level| tr!("Level {level}", level = level));
+                egui::ComboBox::from_id_salt("level_filter_combo").selected_text(text).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut chosen, None, tr!("All levels"));
+                    for level in &levels {
+                        ui.selectable_value(&mut chosen, Some(level.clone()), tr!("Level {level}", level = level));
+                    }
+                });
+            });
+        });
+    });
+    if chosen != app.level_filter {
+        app.level_filter = chosen;
+        app.apply_filters();
+    }
+}
+
 /// What a click in draw mode lands on.
 enum DrawTarget {
     Node(u32),
@@ -479,7 +587,7 @@ fn draw_target(dataset: &DataSet, view: &View, at: Pos2, selection: &[Primitive]
     let tolerance = NODE_PICK_RADIUS as f64 * mercator_metres_per_point;
     let mut best_node: Option<(f64, u32)> = None;
     let mut best_segment: Option<(f64, u32, usize, [f64; 2])> = None;
-    for prim in dataset.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]) {
+    for prim in dataset.query([pointer[0] - tolerance, pointer[1] - tolerance, pointer[0] + tolerance, pointer[1] + tolerance]).filter(|&prim| crate::filters::selectable(dataset, prim)) {
         match prim {
             Primitive::Node(node) => {
                 let position = dataset.nodes[node as usize].pos;
@@ -871,6 +979,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         Mode::Zoom => zoom_mode(app, ui, &response),
         Mode::Building => app.building_mode(&response),
         Mode::Extrude => extrude_mode(app, ui, &response),
+        Mode::ImproveWay => improve_way_mode(app, ui, &response),
     }
     app.map.hover = None;
     app.map.hover_text = None;
@@ -899,6 +1008,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         crate::labels::draw(&painter, &app.view, &layer.dataset);
     }
     overlays(app, &painter, hover_pos);
+    level_filter(app, ui, rect);
     crate::measurement::draw_path(app, &painter);
     if app.mode == Mode::Building {
         app.building_preview(&painter, hover_pos);

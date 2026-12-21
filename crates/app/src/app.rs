@@ -49,6 +49,8 @@ pub enum Mode {
     Lasso,
     /// The measurement plugin's mode: clicks lay a path to measure.
     Measure,
+    /// JOSM's Improve Way Accuracy: pick a way, then move, add (segment middles) or Ctrl+click to delete its nodes.
+    ImproveWay,
 }
 
 impl Mode {
@@ -61,6 +63,7 @@ impl Mode {
             Mode::Building => tr!("Click a corner, click the other end of the front, then click for the depth; Esc to cancel"),
             Mode::Extrude => tr!("Drag a way segment to extrude it into a rectangle; Ctrl+drag to move the segment"),
             Mode::Measure => tr!("Click to add a point to the measurement path; right-click removes the last one"),
+            Mode::ImproveWay => tr!("Click a way; then drag its nodes or the + of a segment, Ctrl+click a node to delete it"),
         }
     }
 }
@@ -158,6 +161,8 @@ fn action_icon(action: Action) -> Option<egui::ImageSource<'static>> {
         ModeExtrude => icon!("extrude"),
         ModeLasso => icon!("lasso"),
         ModeMeasure => icon!("measure"),
+        ModeImproveWay => icon!("improve-way"),
+        Filters => icon!("filter"),
         Search => icon!("search"),
         Preferences => icon!("preferences"),
         Delete => icon!("delete"),
@@ -259,6 +264,15 @@ pub struct App {
     pub history: Option<crate::net::HistoryWindow>,
     /// Validation issues the user chose to ignore (`Issue::ignore_key`), kept between sessions.
     pub ignored_issues: Vec<String>,
+    pub filters: Vec<crate::filters::Filter>,
+    /// Filters that did not parse, by index, with the error.
+    pub filter_errors: Vec<(usize, String)>,
+    /// Level shown by the level filter; None: every level.
+    pub level_filter: Option<String>,
+    /// Names of the presets pinned to the toolbar.
+    pub favourite_presets: Vec<String>,
+    /// Levels of the active layer for the level filter: layer uid, data version, levels.
+    pub levels_cache: Option<(String, u64, Vec<String>)>,
     /// Last Ctrl+F query, offered again.
     pub last_search: String,
     pub preferences_open: bool,
@@ -384,6 +398,11 @@ impl App {
             relation_editor: None,
             history: None,
             ignored_issues: Vec::new(),
+            filters: Vec::new(),
+            filter_errors: Vec::new(),
+            level_filter: None,
+            favourite_presets: Vec::new(),
+            levels_cache: None,
             last_search: String::new(),
             preferences_open: false,
             remote: crate::remote::Remote::new(),
@@ -419,6 +438,9 @@ impl App {
                 app.building_circle = storage.get_string("building_shape").as_deref() == Some("circle");
                 app.recent_files = crate::splash::recent_files_from_string(&storage.get_string("recent_files").unwrap_or_default());
                 app.ignored_issues = storage.get_string("ignored_issues").unwrap_or_default().lines().map(str::to_string).collect();
+                app.filters = App::filters_from_string(&storage.get_string("filters").unwrap_or_default());
+                app.favourite_presets = storage.get_string("favourite_presets").unwrap_or_default().lines().map(str::to_string).collect();
+                app.apply_filters();
                 app.net.auto_source = storage.get_string("auto_source").as_deref() != Some("off");
                 if storage.get_string("remote_control").as_deref() == Some("on") && app.script.is_none() {
                     app.set_remote_control(&cc.egui_ctx, true);
@@ -844,6 +866,8 @@ impl App {
             ModeDraw => self.set_mode(Mode::Draw),
             ModeZoom => self.set_mode(Mode::Zoom),
             ModeExtrude => self.set_mode(Mode::Extrude),
+            ModeImproveWay => self.set_mode(Mode::ImproveWay),
+            Filters => self.panels.toggle(crate::panels::PanelId::Filters),
             ModeLasso => self.set_mode(Mode::Lasso),
             ModeMeasure => self.set_mode(Mode::Measure),
             MeasuredValues => self.panels.toggle(crate::panels::PanelId::Measurement),
@@ -988,7 +1012,7 @@ impl App {
                 self.menu_item(ui, Perf);
             }).response);
             menu_titles.push(ui.menu_button(tr!("Mode"), |ui| {
-                for action in [ModeSelect, ModeLasso, ModeDraw, ModeZoom, ModeExtrude, ModeMeasure] {
+                for action in [ModeSelect, ModeLasso, ModeDraw, ModeZoom, ModeExtrude, ModeImproveWay, ModeMeasure] {
                     self.menu_item(ui, action);
                 }
             }).response);
@@ -1241,11 +1265,48 @@ impl App {
                         self.apply_preset(*preset_index);
                         ui.close();
                     }
+                    let name = self.presets.items[*preset_index].name.clone();
+                    response.on_hover_text(tr!("Right-click: pin to the toolbar")).context_menu(|ui| {
+                        let pinned = self.favourite_presets.contains(&name);
+                        if ui.button(if pinned { tr!("Remove from the toolbar") } else { tr!("Pin to the toolbar") }).clicked() {
+                            if pinned {
+                                self.favourite_presets.retain(|favourite| *favourite != name);
+                            } else {
+                                self.favourite_presets.push(name.clone());
+                            }
+                            ui.close();
+                        }
+                    });
                 }
                 presets::Menu::Separator => {
                     ui.separator();
                 }
             }
+        }
+    }
+
+    /// Presets pinned to the toolbar (right-click a preset in the Presets menu), drawn as their preview.
+    fn favourite_presets_bar(&mut self, ui: &mut Ui, group_separator: &dyn Fn(&mut Ui)) {
+        let favourites: Vec<(usize, String)> =
+            self.favourite_presets.iter().filter_map(|name| self.presets.items.iter().position(|item| &item.name == name).map(|index| (index, name.clone()))).collect();
+        if favourites.is_empty() {
+            return;
+        }
+        group_separator(ui);
+        for (preset_index, name) in favourites {
+            let response = crate::icons::button(ui, 28.0, crate::icons::icon!("preset"), &name, true, false);
+            // the preview over the generic icon: what the preset makes
+            ui.painter().rect_filled(response.rect.shrink(4.0), 2.0, crate::theme::BAR);
+            crate::preview::paint(ui.painter(), egui::Rect::from_center_size(response.rect.center(), egui::vec2(18.0, 18.0)), &self.presets.items[preset_index]);
+            if response.clicked() {
+                self.apply_preset(preset_index);
+            }
+            response.context_menu(|ui| {
+                if ui.button(tr!("Remove from the toolbar")).clicked() {
+                    self.favourite_presets.retain(|favourite| *favourite != name);
+                    ui.close();
+                }
+            });
         }
     }
 
@@ -1296,14 +1357,14 @@ impl App {
             }
             group_separator(ui);
             self.tool_button(ui, icon!("search"), Palette, false);
-            for (icon_source, tooltip) in [(icon!("filter"), tr!("Filters (coming soon)")), (icon!("relation"), tr!("Relation editor (coming soon)"))] {
-                crate::icons::button(ui, 28.0, icon_source, tooltip, false, false);
-            }
+            self.tool_button(ui, icon!("filter"), Filters, !self.filters.is_empty() || self.level_filter.is_some());
+            crate::icons::button(ui, 28.0, icon!("relation"), tr!("Relation editor (coming soon)"), false, false);
             let imagery_shown = self.imagery.active_source().is_some();
             if crate::icons::button(ui, 28.0, icon!("imagery"), tr!("Show / hide imagery"), true, imagery_shown).clicked() {
                 self.toggle_imagery();
             }
-            crate::icons::button(ui, 28.0, icon!("validate"), tr!("Validate (step 7)"), false, false);
+            self.tool_button(ui, icon!("validate"), Validate, false);
+            self.favourite_presets_bar(ui, &group_separator);
         });
     }
 
@@ -1320,6 +1381,7 @@ impl App {
             self.tool_button(ui, icon!("draw-building"), DrawBuildings, self.mode == Mode::Building);
             self.tool_button(ui, icon!("draw-building-part"), DrawBuildingPart, self.mode == Mode::BuildingPart);
             self.tool_button(ui, icon!("extrude"), ModeExtrude, self.mode == Mode::Extrude);
+            self.tool_button(ui, icon!("improve-way"), ModeImproveWay, self.mode == Mode::ImproveWay);
             self.tool_button(ui, icon!("delete"), Delete, false);
             self.tool_button(ui, icon!("measure"), ModeMeasure, self.mode == Mode::Measure);
             self.tool_button(ui, icon!("split-way"), Split, false);
@@ -1889,6 +1951,8 @@ impl eframe::App for App {
         storage.set_string("remote_control", if self.remote_control_enabled { "on" } else { "off" }.into());
         storage.set_string("recent_files", crate::splash::recent_files_to_string(&self.recent_files));
         storage.set_string("ignored_issues", self.ignored_issues.join("\n"));
+        storage.set_string("filters", self.filters_to_string());
+        storage.set_string("favourite_presets", self.favourite_presets.join("\n"));
     }
 }
 
