@@ -77,6 +77,12 @@ pub struct View3d {
     pub shadows_off: bool,
     pub edges_off: bool,
     pub ao_off: bool,
+    /// The shown imagery drawn on the ground.
+    pub ground_imagery: bool,
+    /// What the ground texture was asked for: source, ground square (Mercator, 50 m steps), offset (cm).
+    ground_key: Option<(String, [i64; 4], [i64; 2])>,
+    /// Ground picture being assembled, with the local frame it is for.
+    ground_pending: Option<(std::sync::mpsc::Receiver<Option<(Vec<u8>, [u32; 2], [f64; 4])>>, b3d::mesher::Local)>,
     build_millis: f32,
 }
 
@@ -308,6 +314,41 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
         view3d.render_target = Some(RenderTarget::new(renderer, device, &mut render_state.renderer.write(), size, reused_id));
         view3d.last_render = None;
     }
+    // imagery on the ground: asked again when the ground square, the source or its offset change
+    let ground_source = app.imagery.active_source().map(|source| (source.id.clone(), app.imagery.offset(&source.id)));
+    match (view3d.ground_imagery, view3d.builder.local, ground_source) {
+        (true, Some(local), Some((source_id, offset))) => {
+            let square = b3d::ground_square(view3d.scene.as_ref().and_then(|scene| scene.bounds));
+            let (south_west, north_east) = (local.merc([square[0], square[1]]), local.merc([square[2], square[3]]));
+            let bbox = [south_west[0], south_west[1], north_east[0], north_east[1]];
+            let key = (source_id, bbox.map(|value| (value / 50.0).round() as i64), offset.map(|metres| (metres * 100.0).round() as i64));
+            if view3d.ground_key.as_ref() != Some(&key) {
+                view3d.ground_key = Some(key);
+                view3d.ground_pending = app.imagery.compose_area(bbox, 2048).map(|receiver| (receiver, local));
+            }
+        }
+        _ if view3d.ground_key.is_some() => {
+            (view3d.ground_key, view3d.ground_pending) = (None, None);
+            renderer.set_ground(device, &render_state.queue, None);
+            view3d.last_render = None;
+        }
+        _ => {}
+    }
+    if let Some((receiver, local)) = &view3d.ground_pending {
+        match receiver.try_recv() {
+            Ok(picture) => {
+                if let Some((pixels, picture_size, covered)) = picture {
+                    let (min, max) = (local.of([covered[0], covered[1]]), local.of([covered[2], covered[3]]));
+                    let rect = [min[0] as f32, min[1] as f32, (max[0] - min[0]) as f32, (max[1] - min[1]) as f32];
+                    renderer.set_ground(device, &render_state.queue, Some((&pixels, picture_size, rect)));
+                }
+                view3d.ground_pending = None;
+                view3d.last_render = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => view3d.ground_pending = None,
+        }
+    }
     if !view3d.mesh_uploaded {
         if let Some(scene) = &view3d.scene {
             view3d.gpu_mesh = GpuMesh::new(device, &scene.mesh);
@@ -365,7 +406,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
     // two-state icon buttons over the view, their text on hover; drawn with ui.interact, so they take no room
     // in the panel and the view keeps its one rect (see the top of `panel`)
     let button_size = 24.0;
-    let bar = Rect::from_min_size(rect.left_top() + Vec2::new(6.0, 6.0), Vec2::new(button_size * 3.0 + 8.0, button_size + 4.0));
+    let bar = Rect::from_min_size(rect.left_top() + Vec2::new(6.0, 6.0), Vec2::new(button_size * 4.0 + 10.0, button_size + 4.0));
     ui.painter().rect_filled(bar, 4.0, egui::Color32::from_rgba_unmultiplied(30, 32, 36, 210));
     let button_rect = |index: f32| Rect::from_min_size(bar.left_top() + Vec2::new(2.0 + index * (button_size + 2.0), 2.0), Vec2::splat(button_size));
     let outlines_tooltip = format!("{}\n{}", i18n::tr!("Hide outlines with any part"), i18n::tr!("Normally an outline is hidden only when its parts cover it entirely"));
@@ -381,6 +422,11 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
     if crate::icons::button_at(ui, button_rect(2.0), ui.id().with("hide_shadows"), crate::icons::icon!("hide-shadows"), i18n::tr!("Hide shadows"), true, view3d.shadows_off).clicked() {
         view3d.shadows_off = !view3d.shadows_off;
         view3d.last_render = None;
+        ui.ctx().request_repaint();
+    }
+    let ground_tooltip = format!("{}\n{}", i18n::tr!("Imagery on the ground"), i18n::tr!("The background shown on the map, under the buildings"));
+    if crate::icons::button_at(ui, button_rect(3.0), ui.id().with("ground_imagery"), crate::icons::icon!("imagery"), &ground_tooltip, true, view3d.ground_imagery).clicked() {
+        view3d.ground_imagery = !view3d.ground_imagery;
         ui.ctx().request_repaint();
     }
     response.on_hover_text(i18n::tr!("Drag: rotate · right button or Shift+drag: pan · wheel: zoom · click: select · double-click: frame"));

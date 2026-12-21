@@ -12,6 +12,7 @@ pub mod review;
 pub mod search;
 pub mod validate;
 pub mod tag_checker;
+pub mod parts;
 mod tag_checks;
 mod sync;
 

@@ -385,6 +385,92 @@ impl Imagery {
         }
     }
 
+    /// Colour of the shown imagery at a Mercator point, from the tile on disk at the zoom drawn now (average of
+    /// 5 × 5 pixels, so one odd pixel does not decide). None when no imagery is shown or the tile is not loaded.
+    pub fn colour_at(&self, view: &View, mercator: [f64; 2]) -> Option<[u8; 3]> {
+        let source = self.active_source()?;
+        let offset_metres = self.offset(&source.id);
+        let scale = osm::mercator_scale_factor(mercator);
+        let point = [mercator[0] - offset_metres[0] * scale, mercator[1] - offset_metres[1] * scale];
+        let level = view.zoom_step as f32 / crate::view::STEPS_PER_LEVEL as f32 + view.pixels_per_point.log2();
+        let z = ((level - 0.35).ceil().max(0.0) as u8).min(source.max_zoom);
+        let tile_width = WORLD_WIDTH / (1u64 << z) as f64;
+        let (column, row) = ((point[0] + WORLD_WIDTH / 2.0) / tile_width, (WORLD_WIDTH / 2.0 - point[1]) / tile_width);
+        let path = self.cache_directory.as_ref()?.join(&source.id).join(z.to_string()).join((column as u32).to_string()).join((row as u32).to_string());
+        let image = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgb8();
+        let (px, py) = ((column.fract() * image.width() as f64) as i64, (row.fract() * image.height() as f64) as i64);
+        let mut sum = [0u32; 3];
+        let mut count = 0;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let (x, y) = (px + dx, py + dy);
+                if x >= 0 && y >= 0 && (x as u32) < image.width() && (y as u32) < image.height() {
+                    let pixel = image.get_pixel(x as u32, y as u32);
+                    for channel in 0..3 {
+                        sum[channel] += pixel[channel] as u32;
+                    }
+                    count += 1;
+                }
+            }
+        }
+        (count > 0).then(|| sum.map(|total| (total / count) as u8))
+    }
+
+    /// The shown imagery over a Mercator box, assembled on a thread from tiles (disk cache, else downloaded) at
+    /// the zoom where the box is at most `max_side` pixels wide. The result: RGBA pixels, size, and the Mercator
+    /// box they cover (whole tiles, imagery offset applied). None when no imagery is shown.
+    pub fn compose_area(&self, bbox_mercator: [f64; 4], max_side: u32) -> Option<Receiver<Option<(Vec<u8>, [u32; 2], [f64; 4])>>> {
+        let source = self.active_source()?.clone();
+        let cache_directory = self.cache_directory.clone();
+        let offset_metres = self.offset(&source.id);
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let scale = osm::mercator_scale_factor([(bbox_mercator[0] + bbox_mercator[2]) / 2.0, (bbox_mercator[1] + bbox_mercator[3]) / 2.0]);
+            let offset = [offset_metres[0] * scale, offset_metres[1] * scale];
+            let side = (bbox_mercator[2] - bbox_mercator[0]).max(bbox_mercator[3] - bbox_mercator[1]).max(1.0);
+            let z = ((WORLD_WIDTH * (max_side as f64 / 256.0) / side).log2().floor().max(0.0) as u8).min(source.max_zoom).min(19);
+            let tiles_per_side = 1u32 << z;
+            let tile_width = WORLD_WIDTH / tiles_per_side as f64;
+            let column_at = |x: f64| (((x - offset[0] + WORLD_WIDTH / 2.0) / tile_width).floor().max(0.0) as u32).min(tiles_per_side - 1);
+            let row_at = |y: f64| (((WORLD_WIDTH / 2.0 - (y - offset[1])) / tile_width).floor().max(0.0) as u32).min(tiles_per_side - 1);
+            let (first_x, last_x, first_y, last_y) = (column_at(bbox_mercator[0]), column_at(bbox_mercator[2]), row_at(bbox_mercator[3]), row_at(bbox_mercator[1]));
+            let (columns, rows) = (last_x - first_x + 1, last_y - first_y + 1);
+            let mut picture = image::RgbaImage::from_pixel(columns * 256, rows * 256, image::Rgba([201, 206, 195, 255]));
+            let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).user_agent(format!("rosm/{} (OpenStreetMap editor)", api::VERSION)).http_status_as_error(false).build().into();
+            let shared = Shared::default();
+            let source_id: Arc<str> = source.id.as_str().into();
+            let jobs: Vec<Job> = (first_y..=last_y)
+                .flat_map(|y| (first_x..=last_x).map(move |x| (x, y)))
+                .map(|(x, y)| Job {
+                    key: (source_id.clone(), z, x, y),
+                    url: tile_url(&source, z, x, y),
+                    cache_path: cache_directory.as_ref().map(|directory| directory.join(&source.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default(),
+                    max_connections: source.conns,
+                })
+                .collect();
+            // as many workers as the provider allows connections
+            let fetched: Vec<(u32, u32, Fetched)> = std::thread::scope(|scope| {
+                let workers: Vec<_> = jobs
+                    .chunks(jobs.len().div_ceil(source.conns.clamp(1, 4)))
+                    .map(|chunk| scope.spawn(|| chunk.iter().map(|job| (job.key.2, job.key.3, fetch_tile(&agent, job, &shared))).collect::<Vec<_>>()))
+                    .collect();
+                workers.into_iter().flat_map(|worker| worker.join().unwrap_or_default()).collect()
+            });
+            for (x, y, tile) in fetched {
+                if let Fetched::Image(tile) = tile {
+                    let tile = image::RgbaImage::from_raw(tile.size[0] as u32, tile.size[1] as u32, tile.as_raw().to_vec()).unwrap();
+                    let tile = if tile.dimensions() == (256, 256) { tile } else { image::imageops::resize(&tile, 256, 256, image::imageops::FilterType::Triangle) };
+                    image::imageops::replace(&mut picture, &tile, ((x - first_x) * 256) as i64, ((y - first_y) * 256) as i64);
+                }
+            }
+            let (min_x, max_y) = (first_x as f64 * tile_width - WORLD_WIDTH / 2.0 + offset[0], WORLD_WIDTH / 2.0 - first_y as f64 * tile_width + offset[1]);
+            let covered = [min_x, max_y - rows as f64 * tile_width, min_x + columns as f64 * tile_width, max_y];
+            let size = [picture.width(), picture.height()];
+            let _ = sender.send(Some((picture.into_raw(), size, covered)));
+        });
+        Some(receiver)
+    }
+
     /// Adds a user source; returns its index.
     pub fn add_custom(&mut self, name: &str, url: &str, max_zoom: u8) -> usize {
         let id = format!("custom.{}", name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase());

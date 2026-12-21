@@ -273,6 +273,8 @@ pub struct App {
     pub favourite_presets: Vec<String>,
     /// Levels of the active layer for the level filter: layer uid, data version, levels.
     pub levels_cache: Option<(String, u64, Vec<String>)>,
+    /// Colour key (building:colour, roof:colour) the next map click takes from the imagery.
+    pub colour_pick: Option<&'static str>,
     /// Last Ctrl+F query, offered again.
     pub last_search: String,
     pub preferences_open: bool,
@@ -413,6 +415,7 @@ impl App {
             level_filter: None,
             favourite_presets: Vec::new(),
             levels_cache: None,
+            colour_pick: None,
             imagery_index: Default::default(),
             wmts_form: None,
             last_search: String::new(),

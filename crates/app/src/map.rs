@@ -972,7 +972,35 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
     if response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) {
         app.view.pan_points(response.drag_delta());
     }
+    if let Some(key) = app.colour_pick {
+        if response.clicked_by(PointerButton::Primary) {
+            app.colour_pick = None;
+            let at = app.view.latlon_to_mercator(response.interact_pointer_pos().unwrap());
+            match app.imagery.colour_at(&app.view, at) {
+                Some([red, green, blue]) => {
+                    let value = format!("#{red:02x}{green:02x}{blue:02x}");
+                    app.op(tr!("Colour from imagery"), |edit, selection| {
+                        let buildings = crate::building3d::targets(edit.dataset(), selection);
+                        if buildings.is_empty() {
+                            return Err(tr!("Select a building or a building part (map or 3D)").into());
+                        }
+                        for building in buildings {
+                            edit.set_tag(building, key, Some(&value));
+                        }
+                        Ok(())
+                    });
+                }
+                None => app.error(tr!("No imagery tile under the pointer: show imagery and let it load")),
+            }
+        } else if response.clicked_by(PointerButton::Secondary) || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            app.colour_pick = None;
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+    }
     match app.mode {
+        _ if app.colour_pick.is_some() => {}
         Mode::Select | Mode::Lasso => select_mode(app, ui, &response),
         Mode::Measure => app.measurement_mode(&response),
         Mode::Draw | Mode::BuildingPart => draw_mode(app, &response),
@@ -1043,6 +1071,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr!("Open an .osm file (Ctrl+O) or create a new layer (Ctrl+N)"), egui::FontId::proportional(15.0), crate::theme::WEAK);
     }
     let cursor = match (app.mode, &app.map.drag) {
+        _ if app.colour_pick.is_some() => egui::CursorIcon::Crosshair,
         (_, Drag::Move { .. }) => egui::CursorIcon::Grabbing,
         (Mode::Draw | Mode::Building | Mode::BuildingPart | Mode::Measure, _) => egui::CursorIcon::Crosshair,
         (Mode::Extrude, Drag::Extrude { .. }) => egui::CursorIcon::Grabbing,

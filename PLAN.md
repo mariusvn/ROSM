@@ -307,13 +307,24 @@ Each stage still ends with something that can be launched and tried.
 | 13 | **Validation** (done) | JOSM's main tests, MapCSS tag checker rules, 3D tag checks, ignore list | 2 wk |
 | 14 | **Daily comfort** (done) | Filters panel, favourite presets toolbar, Improve Way Accuracy, Selection List and Command Stack panels, level filter | 2 wk |
 | 15 | **Imagery** (done) | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
-| 16 | **3D tools 2** | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
+| 16 | **3D tools 2** (done) | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
 | 17 | **Later** | Relation sorting and connectivity, extrude modes, HTTPS 8112, light theme, GPX, Notes, sessions, iD presets | as needed |
 
 Why this order: quick wins first; 12 and 13 next because they protect the data that gets uploaded; comfort and
 3D come after, as they only save time.
 
 ## 4. Stages (history)
+
+### Stage 16 (3D tools 2): done
+- 3D Building panel, Structure: "To part" (a building:part on the outline takes its roof and appearance),
+  "Split into parts" (building + two of its nodes: two parts cut between them; a split part is replaced),
+  "Setback storey" (a one-level part on top, walls set back by the inset), `osm::parts`.
+- "Match the neighbour": height, levels and roof shape copied from the building sharing the most nodes.
+- Recent styles: the last six tag sets written (quick input, appearance, chips) as one-click buttons.
+- Colour picker: the pipette next to the colours takes building:colour or roof:colour from the imagery under
+  the next map click (5 × 5 pixels of the cached tile at the shown zoom).
+- 3D view: "Imagery on the ground" button: the shown imagery assembled over the ground square (at most about
+  2048 px, tiles from the cache or downloaded) and drawn on the ground, darkened in the shadows.
 
 ### Stage 15 (imagery): done
 - WMS: templates with `{bbox}`, `{proj}`, `{width}`, `{height}`, drawn as 256 px tiles in EPSG:3857 (servers

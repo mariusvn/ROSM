@@ -278,18 +278,19 @@ fn union(a: Option<[f32; 6]>, b: [f32; 6]) -> [f32; 6] {
     }
 }
 
-/// Ground square around the buildings, a little below 0 so it never fights with floors.
-fn ground(scene: &mut Scene) {
-    let bounds = scene.bounds.unwrap_or([-50.0, -50.0, 0.0, 50.0, 50.0, 10.0]);
+/// The ground square around buildings of these bounds, local metres [min x, min y, max x, max y].
+pub fn ground_square(bounds: Option<[f32; 6]>) -> [f64; 4] {
+    let bounds = bounds.unwrap_or([-50.0, -50.0, 0.0, 50.0, 50.0, 10.0]);
     let (centre_x, centre_y) = (((bounds[0] + bounds[3]) / 2.0) as f64, ((bounds[1] + bounds[4]) / 2.0) as f64);
     let half_size = (3.0 * (bounds[3] - bounds[0]).max(bounds[4] - bounds[1]) as f64).max(200.0);
+    [centre_x - half_size, centre_y - half_size, centre_x + half_size, centre_y + half_size]
+}
+
+/// Ground square around the buildings, a little below 0 so it never fights with floors.
+fn ground(scene: &mut Scene) {
+    let [min_x, min_y, max_x, max_y] = ground_square(scene.bounds);
     let (z, up) = (-0.02, [0.0, 0.0, 1.0]);
-    let corners = [
-        [centre_x - half_size, centre_y - half_size, z],
-        [centre_x + half_size, centre_y - half_size, z],
-        [centre_x + half_size, centre_y + half_size, z],
-        [centre_x - half_size, centre_y + half_size, z],
-    ];
+    let corners = [[min_x, min_y, z], [max_x, min_y, z], [max_x, max_y, z], [min_x, max_y, z]];
     scene.mesh.tri(corners[0], corners[1], corners[2], up, up, up, GROUND);
     scene.mesh.tri(corners[0], corners[2], corners[3], up, up, up, GROUND);
 }

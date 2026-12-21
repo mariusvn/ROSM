@@ -30,15 +30,15 @@
     "semantic_hash": ""
   },
   "crates/app/src/app.rs": {
-    "mtime": 1797859572.3854728,
-    "seen": 1797859621.2480655,
-    "ast_hash": "0f660edbb303f97fb31360922dd92e27",
+    "mtime": 1797859798.4261372,
+    "seen": 1797860009.7530017,
+    "ast_hash": "431ac21edf200c47f069b4df3e0e6d22",
     "semantic_hash": ""
   },
   "crates/app/src/building3d.rs": {
-    "mtime": 1797813677.2552443,
-    "seen": 1797813747.7475383,
-    "ast_hash": "fc795da4a89b6c8f613e1c6c17bfb046",
+    "mtime": 1797859798.4261372,
+    "seen": 1797860009.7530043,
+    "ast_hash": "b31ddfc27dd63a8838f53f9f05614466",
     "semantic_hash": ""
   },
   "crates/app/src/carto_style.rs": {
@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/imagery.rs": {
-    "mtime": 1797859457.534056,
-    "seen": 1797859621.248081,
-    "ast_hash": "4be04d591ccba9d970255935699c428e",
+    "mtime": 1797859894.3901267,
+    "seen": 1797860009.753018,
+    "ast_hash": "3f76fb29e8ca281121520c8023844019",
     "semantic_hash": ""
   },
   "crates/app/src/josm_style.rs": {
@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/map.rs": {
-    "mtime": 1797859264.839792,
-    "seen": 1797859321.77569,
-    "ast_hash": "b7f1358df89fa38dc864baa40709d7e8",
+    "mtime": 1797859830.0525157,
+    "seen": 1797860009.753028,
+    "ast_hash": "369cc29a16e0edfa7bb955db5f8cc5e5",
     "semantic_hash": ""
   },
   "crates/app/src/net.rs": {
@@ -132,9 +132,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/render3d.rs": {
-    "mtime": 1797791680.1505709,
-    "seen": 1797791904.5840378,
-    "ast_hash": "d0047d6c773adc81bb1046586e4f50ec",
+    "mtime": 1797859888.233979,
+    "seen": 1797860009.7530432,
+    "ast_hash": "d847246259190ed4505e88af7e5d5d3f",
     "semantic_hash": ""
   },
   "crates/app/src/script.rs": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/view3d.rs": {
-    "mtime": 1797858186.692255,
-    "seen": 1797858445.1187906,
-    "ast_hash": "eee3895832e817b0fcef0bba9311472a",
+    "mtime": 1797859934.6983898,
+    "seen": 1797860009.753059,
+    "ast_hash": "d371d142dc8b281df40eb437cc56deec",
     "semantic_hash": ""
   },
   "crates/b3d/Cargo.toml": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "crates/b3d/src/lib.rs": {
-    "mtime": 1797807187.288999,
-    "seen": 1797807206.5851676,
-    "ast_hash": "7d471ed43fea626e32030244dd9584c2",
+    "mtime": 1797859888.2319727,
+    "seen": 1797860009.7530615,
+    "ast_hash": "bcae3b914a5e3c2ee9ae4098097ddc18",
     "semantic_hash": ""
   },
   "crates/b3d/src/mesher.rs": {
@@ -228,9 +228,9 @@
     "semantic_hash": ""
   },
   "crates/osm/src/lib.rs": {
-    "mtime": 1797858859.0325806,
-    "seen": 1797859044.3204722,
-    "ast_hash": "61955299f9b1e70ad6caa7ced63dad0b",
+    "mtime": 1797859727.053747,
+    "seen": 1797860009.7530956,
+    "ast_hash": "72231d9f153a0d0d2a326b1ea63b0bbf",
     "semantic_hash": ""
   },
   "crates/osm/src/ops.rs": {
@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "PLAN.md": {
-    "mtime": 1797859617.689095,
-    "seen": 1797859621.2481916,
-    "ast_hash": "03226bc7096e1094c5b5385da6f28e39",
+    "mtime": 1797860006.0396414,
+    "seen": 1797860009.7531302,
+    "ast_hash": "be8873a08a123c6ef19edd2492e8d2ee",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -330,9 +330,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_3d.rs": {
-    "mtime": 1797858186.6938026,
-    "seen": 1797858445.1188066,
-    "ast_hash": "de7b32c570818f15ab4127e67204fdde",
+    "mtime": 1797859983.649438,
+    "seen": 1797860009.7530732,
+    "ast_hash": "edeb37fd975e8ff93396d8dee8f32c0b",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_dialogs.rs": {
@@ -531,6 +531,12 @@
     "mtime": 1797859491.996522,
     "seen": 1797859621.248083,
     "ast_hash": "d549e712c0612a09de7c976c8efdcb02",
+    "semantic_hash": ""
+  },
+  "crates/osm/src/parts.rs": {
+    "mtime": 1797859798.4251418,
+    "seen": 1797860009.7530992,
+    "ast_hash": "0d9430a74c5be3895fad7e1f29a2951c",
     "semantic_hash": ""
   }
 }

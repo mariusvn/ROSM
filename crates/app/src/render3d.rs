@@ -35,12 +35,14 @@ struct Uniform {
     fog: [f32; 4],
     /// width, height, radius (m), fade distance (m)
     ao: [f32; 4],
-    /// occlusion on
+    /// occlusion on, ground textured
     flags: [f32; 4],
+    /// Textured ground: min x, min y, width, height (local metres).
+    ground: [f32; 4],
 }
 
 const UNIFORM_WGSL: &str = r#"
-struct U { mvp: mat4x4f, light: mat4x4f, proj: mat4x4f, inv_proj: mat4x4f, sun: vec4f, eye: vec4f, sky: vec4f, fog: vec4f, ao: vec4f, flags: vec4f };
+struct U { mvp: mat4x4f, light: mat4x4f, proj: mat4x4f, inv_proj: mat4x4f, sun: vec4f, eye: vec4f, sky: vec4f, fog: vec4f, ao: vec4f, flags: vec4f, ground: vec4f };
 @group(0) @binding(0) var<uniform> u: U;
 "#;
 
@@ -64,6 +66,8 @@ const MAIN_WGSL: &str = r#"
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_s: sampler_comparison;
 @group(1) @binding(2) var ao_tex: texture_2d<f32>;
+@group(2) @binding(0) var ground_tex: texture_2d<f32>;
+@group(2) @binding(1) var ground_s: sampler;
 
 struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @location(3) l: vec4f };
 
@@ -104,6 +108,11 @@ fn shadow(l: vec4f, ndl: f32) -> f32 {
     // soft highlight roll-off: light walls in full sun keep their texture instead of clipping to white
     let k = 0.8 + 0.2 * (1.0 - exp(-(c - 0.8) / 0.2));
     c = mix(c, k, step(vec3f(0.8), c));
+    // the ground (just below 0) shows the imagery, darkened in the shadows only: it is already lit
+    if (u.flags.y > 0.5 && i.w.z < -0.01) {
+        let uv = (i.w.xy - u.ground.xy) / u.ground.zw;
+        c = textureSampleLevel(ground_tex, ground_s, vec2f(uv.x, 1.0 - uv.y), 0.0).rgb * (0.55 + 0.45 * sh) * ao;
+    }
     let f = clamp((length(v) - u.fog.x) / (u.fog.y - u.fog.x), 0.0, 1.0);
     return vec4f(mix(c, u.sky.xyz, f * f), 1.0);
 }
@@ -215,6 +224,10 @@ pub struct Renderer3d {
     main_layout: wgpu::BindGroupLayout,
     ssao_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
+    ground_layout: wgpu::BindGroupLayout,
+    ground_bind_group: wgpu::BindGroup,
+    /// Where the ground texture lies (min x, min y, width, height in local metres); None: plain ground.
+    ground_rect: Option<[f32; 4]>,
 }
 
 /// Geometry on the GPU: triangles (9 floats per vertex) and edge lines (6 floats per vertex), with vertex counts.
@@ -291,6 +304,12 @@ impl Renderer3d {
             entries: &[layout_entry(0, fragment, depth_texture), layout_entry(1, fragment, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), layout_entry(2, fragment, float_texture)],
         });
         let ssao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("3d ssao"), entries: &[layout_entry(0, fragment, depth_texture)] });
+        let filterable_texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let ground_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("3d ground"),
+            entries: &[layout_entry(0, fragment, filterable_texture), layout_entry(1, fragment, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))],
+        });
+        let ground_bind_group = ground_bind_group(device, &ground_layout, &ground_texture(device, None));
         let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("3d blur"), entries: &[layout_entry(0, fragment, float_texture), layout_entry(1, fragment, depth_texture)] });
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("3d u"), size: std::mem::size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &uniform_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }] });
@@ -300,7 +319,7 @@ impl Renderer3d {
             let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(|group| Some(*group)).collect();
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &bind_group_layouts, immediate_size: 0 })
         };
-        let main_pipeline_layout = pipeline_layout(&[&uniform_layout, &main_layout]);
+        let main_pipeline_layout = pipeline_layout(&[&uniform_layout, &main_layout, &ground_layout]);
         let uniform_only_layout = pipeline_layout(&[&uniform_layout]);
         let ssao_pipeline_layout = pipeline_layout(&[&uniform_layout, &ssao_layout]);
         let blur_pipeline_layout = pipeline_layout(&[&uniform_layout, &blur_layout]);
@@ -335,7 +354,32 @@ impl Renderer3d {
         let edge_pipeline = pipeline("3d lines", &uniform_only_layout, &main_module, "vs_line", &line_buffers, wgpu::PrimitiveTopology::LineList, depth_state(false, wgpu::CompareFunction::LessEqual, Default::default()), multisampled, Some(("fs_line", premultiplied_blend)));
         let ssao_pipeline = pipeline("3d ssao", &ssao_pipeline_layout, &ssao_module, "vs_quad", &[], triangle_list, None, single_sample, Some(("fs_ssao", AO_FORMAT.into())));
         let blur_pipeline = pipeline("3d blur", &blur_pipeline_layout, &blur_module, "vs_quad", &[], triangle_list, None, single_sample, Some(("fs_blur", AO_FORMAT.into())));
-        Renderer3d { main_pipeline, shadow_pipeline, depth_prepass_pipeline, edge_pipeline, ssao_pipeline, blur_pipeline, uniform_buffer, uniform_bind_group, shadow_map, shadow_sampler, main_layout, ssao_layout, blur_layout }
+        Renderer3d {
+            main_pipeline,
+            shadow_pipeline,
+            depth_prepass_pipeline,
+            edge_pipeline,
+            ssao_pipeline,
+            blur_pipeline,
+            uniform_buffer,
+            uniform_bind_group,
+            shadow_map,
+            shadow_sampler,
+            main_layout,
+            ssao_layout,
+            blur_layout,
+            ground_layout,
+            ground_bind_group,
+            ground_rect: None,
+        }
+    }
+
+    /// Imagery on the ground: RGBA pixels, their size, and where they lie (min x, min y, width, height in local
+    /// metres); None: the plain ground colour.
+    pub fn set_ground(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ground: Option<(&[u8], [u32; 2], [f32; 4])>) {
+        let view = ground_texture(device, ground.map(|(pixels, size, _)| (queue, pixels, size)));
+        self.ground_bind_group = ground_bind_group(device, &self.ground_layout, &view);
+        self.ground_rect = ground.map(|(.., rect)| rect);
     }
 
     pub fn render(&self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, mesh: &GpuMesh, viewpoint: &Viewpoint, options: &RenderOptions) {
@@ -354,7 +398,8 @@ impl Renderer3d {
             sky: [SKY[0], SKY[1], SKY[2], 0.0],
             fog: [viewpoint.fog[0], viewpoint.fog[1], options.shadows as u8 as f32, 0.55],
             ao: [target.size[0] as f32, target.size[1] as f32, viewpoint.ao_radius, viewpoint.ao_fade],
-            flags: [options.ao as u8 as f32, 0.0, 0.0, 0.0],
+            flags: [options.ao as u8 as f32, self.ground_rect.is_some() as u8 as f32, 0.0, 0.0],
+            ground: self.ground_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -411,6 +456,7 @@ impl Renderer3d {
                 pass.set_pipeline(&self.main_pipeline);
                 pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 pass.set_bind_group(1, &target.main_bind_group, &[]);
+                pass.set_bind_group(2, &self.ground_bind_group, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..*vertex_count, 0..1);
             }
@@ -423,6 +469,39 @@ impl Renderer3d {
         }
         queue.submit([encoder.finish()]);
     }
+}
+
+/// The ground texture: the given pixels (raw values, as the vertex colours), or one grey pixel.
+fn ground_texture(device: &wgpu::Device, pixels: Option<(&wgpu::Queue, &[u8], [u32; 2])>) -> wgpu::TextureView {
+    let size = pixels.map_or([1, 1], |(_, _, size)| size);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("3d ground"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    if let Some((queue, pixels, size)) = pixels {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size[0]), rows_per_image: Some(size[1]) },
+            wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        );
+    }
+    texture.create_view(&Default::default())
+}
+
+fn ground_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, view: &wgpu::TextureView) -> wgpu::BindGroup {
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("3d ground"),
+        layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }],
+    })
 }
 
 fn texture(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat, sample_count: u32, usage: wgpu::TextureUsages) -> wgpu::TextureView {

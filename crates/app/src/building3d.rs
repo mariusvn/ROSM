@@ -37,6 +37,43 @@ pub struct Editor {
     preview: Option<(u64, Vec<Primitive>, Tags)>,
     /// Number field written while typed in: its later keystrokes fold into the same undo step.
     live_field: Option<&'static str>,
+    /// Tag sets written lately (quick input, appearance…), newest first, to apply again in one click.
+    recent: Vec<Tags>,
+    /// Inset of the setback storey, metres.
+    setback_inset: f64,
+}
+
+/// Recent styles kept.
+const RECENT_STYLES: usize = 6;
+
+/// Keys "Match the neighbour" copies.
+const NEIGHBOUR_KEYS: &[&str] = &["height", "building:levels", "roof:levels", "roof:shape", "roof:height"];
+
+/// A structure tool asked for by the panel this frame.
+enum StructureTool {
+    ToPart,
+    SplitIntoParts,
+    SetbackStorey(f64),
+}
+
+/// The building sharing the most nodes with `building` (terraced houses, blocks).
+fn neighbour_of(dataset: &DataSet, building: Primitive) -> Option<Primitive> {
+    let Primitive::Way(way) = building else { return None };
+    let mut counts: Vec<(u32, usize)> = Vec::new();
+    for &node in &dataset.ways[way as usize].nodes {
+        for other in dataset.parent_ways(node).into_iter().filter(|&other| other != way && mesher::is_candidate(dataset, Primitive::Way(other))) {
+            match counts.iter_mut().find(|entry| entry.0 == other) {
+                Some(entry) => entry.1 += 1,
+                None => counts.push((other, 1)),
+            }
+        }
+    }
+    counts.into_iter().filter(|entry| entry.1 >= 2).max_by_key(|entry| entry.1).map(|entry| Primitive::Way(entry.0))
+}
+
+/// A recent style's label: its values, short.
+fn style_label(tags: &Tags) -> String {
+    tags.iter().filter_map(|(_, value)| value.clone()).collect::<Vec<_>>().join(" · ")
 }
 
 impl Editor {
@@ -103,6 +140,11 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     let mut preview_tags: Option<Tags> = None;
     let mut pending: Option<PendingWrite> = None;
     let mut select_instead: Option<Vec<Primitive>> = None;
+    let mut structure_tool: Option<StructureTool> = None;
+    let mut pick_colour: Option<&'static str> = None;
+    if editor.setback_inset == 0.0 {
+        editor.setback_inset = 2.0;
+    }
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         // what is selected, as a renderer sees it
@@ -147,6 +189,20 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             preview_tags = Some(tags);
             let note = if parsed.unknown.is_empty() { tr!("Enter: apply · Esc: cancel").to_string() } else { tr!("Unknown: {words}", words = parsed.unknown.join(", ")) };
             ui.label(egui::RichText::new(note).size(11.0).color(if parsed.unknown.is_empty() { theme::WEAK } else { theme::ERROR }));
+        }
+        if !editor.recent.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(tr!("Recent")).size(11.0).color(theme::WEAK));
+                for tags in editor.recent.clone() {
+                    let response = ui.small_button(style_label(&tags)).on_hover_text(tags.iter().map(|(key, value)| format!("{key}={}", value.as_deref().unwrap_or("—"))).collect::<Vec<_>>().join("\n"));
+                    if response.hovered() {
+                        preview_tags = Some(tags.clone());
+                    }
+                    if response.clicked() {
+                        pending = Some(PendingWrite::SameForAll(tags, None, tr!("3D recent style")));
+                    }
+                }
+            });
         }
 
         // volume: the gauge shows what the preview would give
@@ -295,9 +351,47 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
 
         section_title(ui, tr!("Appearance"));
-        appearance_row(ui, dataset, &buildings, tr!("Walls"), "building:material", "building:colour", WALL_MATERIALS, WALL_COLOURS, &mut preview_tags, &mut pending);
-        appearance_row(ui, dataset, &buildings, tr!("Roof"), "roof:material", "roof:colour", ROOF_MATERIALS, ROOF_COLOURS, &mut preview_tags, &mut pending);
+        appearance_row(ui, dataset, &buildings, tr!("Walls"), "building:material", "building:colour", WALL_MATERIALS, WALL_COLOURS, &mut preview_tags, &mut pending, &mut pick_colour);
+        appearance_row(ui, dataset, &buildings, tr!("Roof"), "roof:material", "roof:colour", ROOF_MATERIALS, ROOF_COLOURS, &mut preview_tags, &mut pending, &mut pick_colour);
+
+        section_title(ui, tr!("Structure"));
+        ui.horizontal_wrapped(|ui| {
+            let neighbours: Vec<(Primitive, Primitive)> = buildings.iter().filter_map(|&building| neighbour_of(dataset, building).map(|neighbour| (building, neighbour))).collect();
+            let response = ui.add_enabled(!neighbours.is_empty(), egui::Button::new(tr!("Match the neighbour")).small()).on_hover_text(tr!("Copy height, levels and roof shape from the building sharing a wall"));
+            if response.clicked() {
+                let changes = neighbours.iter().map(|&(building, neighbour)| (building, NEIGHBOUR_KEYS.iter().map(|&key| (key.to_string(), dataset.tag(neighbour, key).map(str::to_string))).collect())).collect();
+                pending = Some(PendingWrite::PerBuilding(changes, tr!("Match the neighbour")));
+            }
+            if ui.small_button(tr!("To part")).on_hover_text(tr!("Add a building:part on the outline and move the roof and appearance to it")).clicked() {
+                structure_tool = Some(StructureTool::ToPart);
+            }
+            if ui.small_button(tr!("Split into parts")).on_hover_text(tr!("Select the building and two of its nodes: two parts are cut between them")).clicked() {
+                structure_tool = Some(StructureTool::SplitIntoParts);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.small_button(tr!("Setback storey")).on_hover_text(tr!("A one-level part on top, its walls set back by the inset")).clicked() {
+                structure_tool = Some(StructureTool::SetbackStorey(editor.setback_inset));
+            }
+            ui.add(egui::DragValue::new(&mut editor.setback_inset).range(0.2..=20.0).speed(0.1).max_decimals(1).suffix(" m"));
+        });
     });
+    if let Some(key) = pick_colour {
+        app.colour_pick = Some(key);
+        app.info(tr!("Click the imagery to take the colour of {key}", key = key));
+    }
+    if let Some(tool) = structure_tool {
+        let mut new_part = None;
+        match tool {
+            StructureTool::ToPart => app.op(tr!("To part"), |edit, selection| osm::parts::outline_to_part(edit, selection).map(|part| new_part = Some(part))),
+            StructureTool::SplitIntoParts => app.op(tr!("Split into parts"), |edit, selection| osm::parts::split_into_parts(edit, selection).map(|parts| new_part = Some(parts[0]))),
+            StructureTool::SetbackStorey(inset) => app.op(tr!("Setback storey"), |edit, selection| osm::parts::setback_storey(edit, selection, inset).map(|part| new_part = Some(part))),
+        }
+        if let (Some(part), Some(layer)) = (new_part, app.layer_mut()) {
+            layer.selection = vec![Primitive::Way(part)];
+        }
+        return;
+    }
     if let Some(outlines) = select_instead {
         app.layers[layer_index].selection = outlines;
     }
@@ -309,6 +403,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         ui.ctx().request_repaint();
     }
     editor.preview = new_preview;
+    if let Some(PendingWrite::SameForAll(tags, None, _)) = &pending {
+        if tags.iter().any(|tag| tag.1.is_some()) {
+            editor.recent.retain(|recent| recent != tags);
+            editor.recent.insert(0, tags.clone());
+            editor.recent.truncate(RECENT_STYLES);
+        }
+    }
     match pending {
         Some(PendingWrite::SameForAll(tags, pitch, undo_name)) => {
             let dataset = &app.layers[layer_index].dataset;
@@ -530,11 +631,12 @@ fn appearance_row(
     buildings: &[Primitive],
     title: &str,
     material_key: &str,
-    colour_key: &str,
+    colour_key: &'static str,
     materials: &[(&'static str, &str)],
     colours: &[u32],
     preview_tags: &mut Option<Tags>,
     pending: &mut Option<PendingWrite>,
+    pick_colour: &mut Option<&'static str>,
 ) {
     let undo_name = if material_key == "building:material" { tr!("Wall appearance") } else { tr!("Roof appearance") };
     let shared_material = shared_tag_value(dataset, buildings, material_key).flatten();
@@ -563,6 +665,9 @@ fn appearance_row(
             if response.clicked() {
                 *pending = Some(PendingWrite::SameForAll(single_tag(colour_key, Some(&hex)), None, undo_name));
             }
+        }
+        if crate::icons::button(ui, 18.0, crate::icons::icon!("paint-style"), &tr!("Take {key} from the imagery: click a point of the map", key = colour_key), true, false).clicked() {
+            *pick_colour = Some(colour_key);
         }
         let has_look = shared_material.is_some() || shared_colour.is_some();
         if has_look && ui.small_button("×").on_hover_text(tr!("Remove {material_key} and {colour_key}", material_key = material_key, colour_key = colour_key)).clicked() {
