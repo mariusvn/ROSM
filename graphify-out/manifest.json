@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/view3d.rs": {
-    "mtime": 1797808029.3644094,
-    "seen": 1797808464.9603596,
-    "ast_hash": "24fd5bc1b4cfdb7df0c901bcbe27ec7a",
+    "mtime": 1797817325.9485574,
+    "seen": 1797817360.4268956,
+    "ast_hash": "6479b02fe53b4a088e5449f10c1ddeff",
     "semantic_hash": ""
   },
   "crates/b3d/Cargo.toml": {
@@ -330,9 +330,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_3d.rs": {
-    "mtime": 1797813677.2565036,
-    "seen": 1797813747.7475736,
-    "ast_hash": "83da687bed046aa631eaf8b3393365b1",
+    "mtime": 1797817325.9500656,
+    "seen": 1797817360.426911,
+    "ast_hash": "af77c25780b2b5df69ca00d144edb830",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_dialogs.rs": {

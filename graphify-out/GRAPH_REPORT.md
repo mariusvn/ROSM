@@ -1,7 +1,7 @@
 # Graph Report - rosm  (2026-12-21)
 
 ## Corpus Check
-- 78 files · ~204,357 words
+- 78 files · ~204,416 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: (none) 5, .osm 2, .hbs 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ce066826`
+- Built from commit: `4ab412cd`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -135,22 +135,22 @@
 ## Surprising Connections (you probably didn't know these)
 - `App` --references--> `RelationEditor`  [INFERRED]
   crates/app/src/app.rs → crates/app/src/relations.rs
-- `App` --references--> `Editor`  [INFERRED]
-  crates/app/src/app.rs → crates/app/src/building3d.rs
-- `App` --references--> `DownloadDialog`  [INFERRED]
-  crates/app/src/app.rs → crates/app/src/download.rs
-- `App` --references--> `Imagery`  [INFERRED]
-  crates/app/src/app.rs → crates/app/src/imagery.rs
-- `App` --references--> `Net`  [INFERRED]
-  crates/app/src/app.rs → crates/app/src/net.rs
+- `SceneKey` --references--> `Tags`  [INFERRED]
+  crates/app/src/view3d.rs → crates/app/src/building3d.rs
+- `App` --references--> `View3d`  [INFERRED]
+  crates/app/src/app.rs → crates/app/src/view3d.rs
+- `roof_tiles()` --references--> `View3d`  [INFERRED]
+  crates/app/src/building3d.rs → crates/app/src/view3d.rs
+- `ray_hit()` --calls--> `corner()`  [INFERRED]
+  crates/app/src/view3d.rs → crates/b3d/src/mesher.rs
 
 ## Import Cycles
 - 1-file cycle: `crates/app/src/panels.rs -> crates/app/src/panels.rs`
 - 1-file cycle: `crates/app/src/net.rs -> crates/app/src/net.rs`
-- 1-file cycle: `crates/app/src/icons.rs -> crates/app/src/icons.rs`
 - 1-file cycle: `crates/app/src/splash_native.rs -> crates/app/src/splash_native.rs`
-- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/map.rs -> crates/app/src/app.rs`
+- 1-file cycle: `crates/app/src/icons.rs -> crates/app/src/icons.rs`
 - 2-file cycle: `crates/app/src/app.rs -> crates/app/src/panels.rs -> crates/app/src/app.rs`
+- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/map.rs -> crates/app/src/app.rs`
 - 2-file cycle: `crates/osm/src/lib.rs -> crates/osm/src/sync.rs -> crates/osm/src/lib.rs`
 - 2-file cycle: `crates/osm/src/lib.rs -> crates/osm/src/xml.rs -> crates/osm/src/lib.rs`
 - 2-file cycle: `crates/osm/src/formats.rs -> crates/osm/src/lib.rs -> crates/osm/src/formats.rs`
@@ -493,7 +493,7 @@ Cohesion: 0.39
 Nodes (3): merge_drag(), two_node_way(), undo_redo_and_index()
 
 ## Knowledge Gaps
-- **222 isolated node(s):** `Select`, `Draw`, `Zoom`, `Building`, `Extrude` (+217 more)
+- **222 isolated node(s):** `Bottom`, `Float`, `Left`, `Right`, `Separate` (+217 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 605 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **26 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -501,15 +501,15 @@ Nodes (3): merge_drag(), two_node_way(), undo_redo_and_index()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `App` connect `App` to `Ui`, `3D GPU Renderer`, `Action Enum`, `Building 3D Panel`, `Imagery Tiles`, `Network UI`, `IssueCode`, `.layer`, `2D Tile Renderer`, `DataSet`, `splash.rs`, `map.rs`, `Keymap`, `View Transform`, `Script Input`, `Map Drag Modes`, `tools_ui.rs`, `draw_target`, `panels.rs`, `remote.rs`, `TagsState`, `Remote`, `relations.rs`, `prim_row_label`, `download.rs`, `.run`, `.command_palette_ui`, `validation.rs`?**
-  _High betweenness centrality (0.225) - this node is a cross-community bridge._
+  _High betweenness centrality (0.187) - this node is a cross-community bridge._
 - **Are the 46 inferred relationships involving `DataSet` (e.g. with `add_geometry()` and `add_node()`) actually correct?**
   _`DataSet` has 46 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Select`, `Draw`, `Zoom` to the rest of the system?**
+- **What connects `Bottom`, `Float`, `Left` to the rest of the system?**
   _222 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Ui` be split into smaller, more focused modules?**
   _Cohesion score 0.08677098150782361 - nodes in this community are weakly interconnected._
 - **Why does `DataSet` connect `DataSet` to `formats.rs`, `Building 3D Panel`, `api/src/lib.rs`, `validate.rs`, `.update`, `Edit`, `Network UI`, `2D Tile Renderer`, `3D Scene Builder`, `sync.rs`, `map.rs`, `read_osm`, `Primitive`, `App`, `review.rs`, `style.rs`, `draw_target`, `panels.rs`, `Tags`, `Test`, `NetMessage`, `osm/src/lib.rs`, `relations.rs`, `upload`, `prim_row_label`, `.run`, `fetch`, `two_node_way`?**
-  _High betweenness centrality (0.182) - this node is a cross-community bridge._
+  _High betweenness centrality (0.165) - this node is a cross-community bridge._
 - **Are the 44 inferred relationships involving `Primitive` (e.g. with `align_line()` and `circle()`) actually correct?**
   _`Primitive` has 44 INFERRED edges - model-reasoned connections that need verification._
 - **Should `3D GPU Renderer` be split into smaller, more focused modules?**
