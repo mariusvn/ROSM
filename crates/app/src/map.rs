@@ -353,6 +353,7 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
             let (a, b) = (segment[0], segment[1]);
             osm::ops::insert_into_segment(&mut edit, a, b, node);
             edit.commit(tr!("Add node"));
+            layer.selection = vec![Primitive::Node(node)];
             Drag::Move { nodes: vec![(node, position)], start: pointer, first_frame: false }
         } else {
             let under = pick_with(&layer.dataset, &view, at, &layer.selection, false);
