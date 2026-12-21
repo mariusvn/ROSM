@@ -305,7 +305,10 @@ fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
     if response.clicked_by(PointerButton::Primary) {
         let at = response.interact_pointer_pos().unwrap();
         let under = pick(&layer.dataset, &view, at, &layer.selection);
-        if modifiers.alt && !under.is_empty() {
+        // a plain click on the one selected way, away from any node, selects the next object stacked there
+        // (an outline under its building parts, ways sharing a segment)
+        let plain_click_on_selected_way = !modifiers.any() && under.len() > 1 && !matches!(under[0], Primitive::Node(_)) && layer.selection.len() == 1 && under.contains(&layer.selection[0]);
+        if (modifiers.alt || plain_click_on_selected_way) && !under.is_empty() {
             // cycle through the objects stacked under the pointer
             let selected_position = under.iter().position(|prim| layer.selection.contains(prim));
             let next = under[selected_position.map_or(0, |position| (position + 1) % under.len())];

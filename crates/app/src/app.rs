@@ -50,7 +50,7 @@ pub enum Mode {
 impl Mode {
     pub fn help(self) -> &'static str {
         match self {
-            Mode::Select => tr!("Drag to move; Shift to add to the selection (Ctrl to toggle); Ctrl+Shift to rotate; Ctrl+Alt to scale; Alt+click to cycle; drag on empty space to select an area"),
+            Mode::Select => tr!("Drag to move; Shift to add to the selection (Ctrl to toggle); Ctrl+Shift to rotate; Ctrl+Alt to scale; click again or Alt+click to cycle through stacked objects; drag on empty space to select an area"),
             Mode::Draw => tr!("Click to place a node; click the last node, Enter or Esc to finish; click the first node to close"),
             Mode::BuildingPart => tr!("Click to place a node; click the first node to close the building part; Esc to cancel"),
             Mode::Zoom => tr!("Drag a rectangle to zoom; click to zoom in, right-click to zoom out"),
