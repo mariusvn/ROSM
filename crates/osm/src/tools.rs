@@ -244,7 +244,8 @@ pub fn move_onto_way(edit: &mut Edit, selection: &[Primitive], tolerance: f64) -
     if moved_any { Ok(()) } else { Err(i18n::tr!("No way close enough").into()) }
 }
 
-/// Alt+J: takes the selected node(s) out of the selected ways (all their ways if none is selected).
+/// Alt+J: takes the selected node(s) out of the selected ways. With no way selected, like JOSM, only a node in
+/// a single way: with several, which one to leave is the user's choice.
 pub fn disconnect(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     let nodes = selected_nodes(edit.dataset(), selection);
     let chosen_ways = selected_ways(edit.dataset(), selection);
@@ -259,6 +260,9 @@ pub fn disconnect(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
             .into_iter()
             .filter(|way_index| chosen_ways.is_empty() || chosen_ways.contains(way_index))
             .collect();
+        if chosen_ways.is_empty() && ways.len() > 1 {
+            return Err(i18n::tr!("Several ways pass through this node: also select the way").into());
+        }
         for way_index in ways {
             let node_list = remap_way_nodes(&edit.dataset().ways[way_index as usize], |other| (other != node).then_some(other))
                 .ok_or(i18n::tr!("The way would not have enough nodes left"))?;
