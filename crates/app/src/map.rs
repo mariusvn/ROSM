@@ -1015,14 +1015,15 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
     }
-    let pointer_on_notes = app.colour_pick.is_none() && crate::notes::map_input(app, ui, &response);
+    let measuring_lean = app.colour_pick.is_none() && crate::lean::map_input(app, ui, &response);
+    let pointer_on_notes = app.colour_pick.is_none() && !measuring_lean && crate::notes::map_input(app, ui, &response);
     // a hidden layer is not edited blind: only the modes that leave the data alone still work
     let editing_hidden_layer = app.layer().is_some_and(|layer| !layer.visible) && !matches!(app.mode, Mode::Zoom | Mode::Measure);
-    if editing_hidden_layer && response.clicked_by(PointerButton::Primary) && !pointer_on_notes {
+    if editing_hidden_layer && response.clicked_by(PointerButton::Primary) && !pointer_on_notes && !measuring_lean {
         app.info(tr!("The active layer is hidden: show it in the Layers panel to edit it"));
     }
     match app.mode {
-        _ if app.colour_pick.is_some() || pointer_on_notes || editing_hidden_layer => {}
+        _ if app.colour_pick.is_some() || measuring_lean || pointer_on_notes || editing_hidden_layer => {}
         Mode::Select | Mode::Lasso => select_mode(app, ui, &response),
         Mode::Measure => app.measurement_mode(&response),
         Mode::Draw | Mode::BuildingPart => draw_mode(app, &response),
@@ -1061,6 +1062,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         crate::labels::draw(&painter, &app.view, &layer.dataset);
     }
     overlays(app, &painter, hover_pos);
+    crate::lean::draw(app, &painter, hover_pos);
     crate::notes::draw(app, &painter);
     party_walls(app, &painter);
     level_filter(app, ui, rect);
@@ -1098,7 +1100,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr!("Open an .osm file (Ctrl+O) or create a new layer (Ctrl+N)"), egui::FontId::proportional(15.0), crate::theme::WEAK);
     }
     let cursor = match (app.mode, &app.map.drag) {
-        _ if app.colour_pick.is_some() || matches!(app.notes.new_note, Some(crate::notes::NewNote::Placing)) => egui::CursorIcon::Crosshair,
+        _ if app.colour_pick.is_some() || app.lean_pick.is_some() || matches!(app.notes.new_note, Some(crate::notes::NewNote::Placing)) => egui::CursorIcon::Crosshair,
         _ if pointer_on_notes => egui::CursorIcon::PointingHand,
         (_, Drag::Move { .. }) => egui::CursorIcon::Grabbing,
         (Mode::Draw | Mode::Building | Mode::BuildingPart | Mode::Measure, _) => egui::CursorIcon::Crosshair,

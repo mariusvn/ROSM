@@ -16,6 +16,7 @@ mod imagery_sources;
 mod josm_style;
 mod keymap;
 mod labels;
+mod lean;
 mod map;
 mod measurement;
 mod net;

@@ -283,6 +283,10 @@ pub struct App {
     pub favourite_presets: Vec<String>,
     /// Levels of the active layer for the level filter: layer uid, data version, levels.
     pub levels_cache: Option<(String, u64, Vec<String>)>,
+    /// How far the shown imagery shifts roofs from their base, once calibrated; saved with the settings.
+    pub lean: Option<crate::lean::Lean>,
+    /// The two clicks of a roof lean measure, while they are being made.
+    pub lean_pick: Option<crate::lean::Picking>,
     /// Colour key (building:colour, roof:colour) the next map click takes from the imagery.
     pub colour_pick: Option<&'static str>,
     /// Last Ctrl+F query, offered again.
@@ -428,6 +432,8 @@ impl App {
             level_filter: None,
             favourite_presets: Vec::new(),
             levels_cache: None,
+            lean: None,
+            lean_pick: None,
             colour_pick: None,
             imagery_index: Default::default(),
             wmts_form: None,
@@ -467,6 +473,7 @@ impl App {
                 app.panels.restore(storage);
                 app.splash_at_start = storage.get_string("splash").as_deref() != Some("off");
                 app.building_circle = storage.get_string("building_shape").as_deref() == Some("circle");
+                app.lean = storage.get_string("roof_lean").and_then(|setting| crate::lean::Lean::from_setting(&setting));
                 app.recent_files = crate::splash::recent_files_from_string(&storage.get_string("recent_files").unwrap_or_default());
                 app.ignored_issues = storage.get_string("ignored_issues").unwrap_or_default().lines().map(str::to_string).collect();
                 app.filters = App::filters_from_string(&storage.get_string("filters").unwrap_or_default());
@@ -949,6 +956,9 @@ impl App {
             DownloadGps => self.download_gps_traces(ctx),
             DownloadNotes => self.download_notes(ctx),
             NewNote => self.start_new_note(),
+            LeanCalibrate => self.start_lean_calibration(),
+            LeanMeasure => self.start_lean_measure(),
+            LeanToBase => self.move_roof_outlines_to_base(),
             DownloadNew => self.download(ctx, false),
             Upload => self.open_upload(ctx),
             Preferences => self.preferences_open = true,
@@ -1115,6 +1125,10 @@ impl App {
                     }
                 });
                 for action in [Terrace, ReverseTerrace] {
+                    self.menu_item(ui, action);
+                }
+                ui.separator();
+                for action in [LeanCalibrate, LeanMeasure, LeanToBase] {
                     self.menu_item(ui, action);
                 }
             }).response);
@@ -2016,6 +2030,7 @@ impl eframe::App for App {
         storage.set_string("theme", if crate::style::chosen_theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());
         storage.set_string("language", self.language_at_next_start.code().into());
         storage.set_string("building_shape", if self.building_circle { "circle" } else { "rectangle" }.into());
+        storage.set_string("roof_lean", self.lean.as_ref().map(crate::lean::Lean::to_setting).unwrap_or_default());
         storage.set_string("splash", if self.splash_at_start { "on" } else { "off" }.into());
         storage.set_string("auto_source", if self.net.auto_source { "on" } else { "off" }.into());
         storage.set_string("remote_control", if self.remote_control_enabled { "on" } else { "off" }.into());

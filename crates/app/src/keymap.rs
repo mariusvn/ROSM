@@ -81,6 +81,9 @@ pub enum Action {
     DrawBuildingPart,
     Terrace,
     ReverseTerrace,
+    LeanCalibrate,
+    LeanMeasure,
+    LeanToBase,
     JoinAreas,
     AlignWayNodes,
     UnglueRelation,
@@ -102,7 +105,7 @@ pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, DownloadObject, DownloadMembers, UpdateData, UpdateSelection, History, DownloadGps, DownloadNotes, NewNote, Upload,
-    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe, ModeImproveWay, Filters,
+    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, LeanCalibrate, LeanMeasure, LeanToBase, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe, ModeImproveWay, Filters,
 ];
 
 impl Action {
@@ -186,6 +189,9 @@ impl Action {
             DrawBuildingPart => "Draw Building Part",
             Terrace => "Terrace a Building…",
             ReverseTerrace => "Reverse Terrace",
+            LeanCalibrate => "Calibrate Roof Lean",
+            LeanMeasure => "Height from Roof Lean",
+            LeanToBase => "Move Roof Outline to Base",
             JoinAreas => "Join overlapping Areas",
             AlignWayNodes => "Align Way Nodes",
             UnglueRelation => "Unglue Relation",
