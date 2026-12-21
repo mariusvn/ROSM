@@ -15,7 +15,8 @@ use std::time::{Duration, SystemTime};
 pub struct Source {
     pub id: String,
     pub name: String,
-    /// `{z}`, `{x}`, `{y}`, `{-y}` (TMS rows), `{u}` (Bing quadkey), `{switch:a,b,c}` (sub-domains).
+    /// `{z}`, `{x}`, `{y}`, `{-y}` (TMS rows), `{u}` (Bing quadkey), `{switch:a,b,c}` (sub-domains); WMS:
+    /// `{bbox}` (the tile's box in EPSG:3857), `{proj}`, `{width}`, `{height}`.
     pub url: String,
     pub max_zoom: u8,
     pub attribution: String,
@@ -33,6 +34,8 @@ pub fn builtin() -> Vec<Source> {
         // the tile address editor-layer-index lists for Bing; Microsoft allows tracing it for OSM
         builtin_source("bing", "Bing aerial imagery", "https://ecn.{switch:t0,t1,t2,t3}.tiles.virtualearth.net/tiles/a{u}.jpeg?g=587&n=z", 20, "© Microsoft", 4),
         builtin_source("esri", "Esri World Imagery", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", 19, "Esri, Maxar, Earthstar Geographics", 4),
+        // listed in editor-layer-index with permission to trace for OSM: older but often clearer than the above
+        builtin_source("esri.clarity", "Esri World Imagery (Clarity) Beta", "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", 19, "Esri, Maxar, Earthstar Geographics", 4),
         builtin_source(
             "fr.ign.bdortho",
             "IGN BD ORTHO (France)",
@@ -58,6 +61,10 @@ fn tile_url(source: &Source, z: u8, x: u32, y: u32) -> String {
     let mut url = source.url.replace("{z}", &z.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string()).replace("{-y}", &((1u32 << z) - 1 - y).to_string());
     if url.contains("{u}") {
         url = url.replace("{u}", &quadkey(z, x, y));
+    }
+    if url.contains("{bbox}") {
+        let [min_x, min_y, max_x, max_y] = tile_box(z, x, y);
+        url = url.replace("{bbox}", &format!("{min_x:.3},{min_y:.3},{max_x:.3},{max_y:.3}")).replace("{proj}", "EPSG:3857").replace("{width}", "256").replace("{height}", "256");
     }
     if let Some(switch_start) = url.find("{switch:") {
         if let Some(switch_length) = url[switch_start..].find('}') {
@@ -412,6 +419,9 @@ mod tests {
         // Microsoft's documented example: tile 3/3/5 is quadkey 213
         assert_eq!(quadkey(3, 3, 5), "213");
         assert_eq!(quadkey(0, 0, 0), "");
+        let wms = Source { url: "https://w?SRS={proj}&BBOX={bbox}&WIDTH={width}".into(), ..source.clone() };
+        let half_world = WORLD_WIDTH / 2.0;
+        assert_eq!(tile_url(&wms, 0, 0, 0), format!("https://w?SRS=EPSG:3857&BBOX={:.3},{:.3},{:.3},{:.3}&WIDTH=256", -half_world, -half_world, half_world, half_world));
         // tile 0/0/0 is the whole Mercator square
         let world_tile = tile_box(0, 0, 0);
         assert!((world_tile[0] + WORLD_WIDTH / 2.0).abs() < 1e-6 && (world_tile[3] - WORLD_WIDTH / 2.0).abs() < 1e-6);

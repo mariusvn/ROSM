@@ -285,8 +285,16 @@ pub struct App {
     pub sel_prev: Option<(String, Vec<Primitive>)>,
     imagery_offset_dialog_open: bool,
     custom_source_form: Option<CustomSourceForm>,
+    pub imagery_index: crate::imagery_sources::ImageryIndex,
+    pub wmts_form: Option<crate::imagery_sources::WmtsForm>,
     /// Language saved in the settings, applied at the next start.
     pub(crate) language_at_next_start: i18n::Language,
+    /// OSM server saved in the settings ("" production, "dev:<client id>" the test server), used at the next start.
+    pub(crate) server_at_next_start: String,
+    /// The same setting as it was when rosm started.
+    pub(crate) server_at_start: String,
+    /// Download dialog bookmarks: name, [min lon, min lat, max lon, max lat].
+    pub(crate) download_bookmarks: Vec<(String, [f64; 4])>,
     /// Points of the measurement path (Mercator metres), kept across modes until reset, as the plugin's layer.
     pub measurement_path: Vec<[f64; 2]>,
     /// Draw Buildings makes circles (two clicks: a diameter) instead of rectangles, as buildings_tools.
@@ -338,7 +346,9 @@ impl App {
             log::error!("presets: {e}");
             Default::default()
         });
-        let net = crate::net::Net::new(args.screenshot.is_some() || args.script.is_some());
+        let saved_server = cc.storage.filter(|_| args.screenshot.is_none()).and_then(|storage| storage.get_string("osm_server"));
+        let server_at_next_start = saved_server.clone().unwrap_or_default();
+        let net = crate::net::Net::new(args.screenshot.is_some() || args.script.is_some(), saved_server);
         let (loaded_sender, loaded_receiver) = channel();
         let autosave_dir = dirs::data_dir().map(|data_dir| data_dir.join("rosm").join("autosave"));
         // the first instance holds this lock for its whole life; a second one must not offer (and delete)
@@ -403,6 +413,8 @@ impl App {
             level_filter: None,
             favourite_presets: Vec::new(),
             levels_cache: None,
+            imagery_index: Default::default(),
+            wmts_form: None,
             last_search: String::new(),
             preferences_open: false,
             remote: crate::remote::Remote::new(),
@@ -413,6 +425,9 @@ impl App {
             imagery_offset_dialog_open: false,
             custom_source_form: None,
             language_at_next_start: saved_language.unwrap_or_else(i18n::language),
+            server_at_start: server_at_next_start.clone(),
+            server_at_next_start,
+            download_bookmarks: Vec::new(),
             building_circle: false,
             measurement_path: Vec::new(),
             net,
@@ -440,6 +455,7 @@ impl App {
                 app.ignored_issues = storage.get_string("ignored_issues").unwrap_or_default().lines().map(str::to_string).collect();
                 app.filters = App::filters_from_string(&storage.get_string("filters").unwrap_or_default());
                 app.favourite_presets = storage.get_string("favourite_presets").unwrap_or_default().lines().map(str::to_string).collect();
+                app.download_bookmarks = crate::download::bookmarks_from_string(&storage.get_string("download_bookmarks").unwrap_or_default());
                 app.apply_filters();
                 app.net.auto_source = storage.get_string("auto_source").as_deref() != Some("off");
                 if storage.get_string("remote_control").as_deref() == Some("on") && app.script.is_none() {
@@ -1160,8 +1176,13 @@ impl App {
             }
         });
         ui.separator();
-        if ui.button(tr!("Add XYZ source…")).clicked() {
+        ui.menu_button(tr!("Imagery for this area"), |ui| self.imagery_area_menu(ui));
+        if ui.button(tr!("Add XYZ or WMS source…")).clicked() {
             self.custom_source_form = Some(CustomSourceForm { name: String::new(), url: String::new(), max_zoom: "19".into() });
+            ui.close();
+        }
+        if ui.button(tr!("Add WMTS source…")).clicked() {
+            self.open_wmts_form();
             ui.close();
         }
     }
@@ -1220,6 +1241,12 @@ impl App {
                         dialog::hint(ui, tr!("in TMS,"));
                         ui.label(RichText::new("{switch:a,b,c}").monospace().color(dialog::HINT));
                     });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        dialog::hint(ui, tr!("WMS:"));
+                        ui.label(RichText::new("{bbox} {proj} {width} {height}").monospace().color(dialog::HINT));
+                        dialog::hint(ui, tr!("(EPSG:3857)"));
+                    });
                     ui.add_space(4.0);
                     let max_zoom_valid = form.max_zoom.trim().parse::<u8>().is_ok_and(|zoom| zoom <= 24);
                     ui.horizontal(|ui| {
@@ -1233,7 +1260,8 @@ impl App {
                     ui.add_space(4.0);
                     dialog::hint(ui, tr!("Only add sources whose licence allows mapping for OSM."));
                     let url = &form.url;
-                    !form.name.trim().is_empty() && url.starts_with("http") && url.contains("{z}") && url.contains("{x}") && (url.contains("{y}") || url.contains("{-y}")) && max_zoom_valid
+                    let tile_template = url.contains("{z}") && url.contains("{x}") && (url.contains("{y}") || url.contains("{-y}"));
+                    !form.name.trim().is_empty() && url.starts_with("http") && (tile_template || url.contains("{bbox}")) && max_zoom_valid
                 });
                 dialog::footer(ui, |ui| {
                     cancel_clicked = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape));
@@ -1838,6 +1866,7 @@ impl eframe::App for App {
         let modal_open = self.net.modal_open()
             || self.download_dialog_state.is_some()
             || self.download_object_state.is_some()
+            || self.wmts_form.is_some()
             || self.tool_dialog.is_some()
             || self.preferences_open
             || self.quit_dialog_open
@@ -1919,6 +1948,7 @@ impl eframe::App for App {
             self.print_state();
         }
         self.imagery_dialogs(&ctx);
+        self.wmts_dialog(&ctx);
         self.download_dialog(&ctx);
         self.download_object_dialog(&ctx);
         self.tool_dialogs(&ctx);
@@ -1953,6 +1983,8 @@ impl eframe::App for App {
         storage.set_string("ignored_issues", self.ignored_issues.join("\n"));
         storage.set_string("filters", self.filters_to_string());
         storage.set_string("favourite_presets", self.favourite_presets.join("\n"));
+        storage.set_string("download_bookmarks", crate::download::bookmarks_to_string(&self.download_bookmarks));
+        storage.set_string("osm_server", self.server_at_next_start.clone());
     }
 }
 

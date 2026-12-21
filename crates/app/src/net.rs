@@ -103,11 +103,12 @@ pub struct Net {
 }
 
 impl Net {
-    /// Server from ROSM_SERVER (a local test server URL, or "dev:<client id>"), production otherwise.
-    pub fn new(automated: bool) -> Net {
-        let server = match std::env::var("ROSM_SERVER") {
-            Ok(setting) if setting.starts_with("dev:") => Server::dev(&setting[4..]),
-            Ok(setting) if !setting.is_empty() => Server::local(&setting),
+    /// Server from ROSM_SERVER, else from the preferences (`saved_server`): a local test server URL, or
+    /// "dev:<client id>"; production otherwise.
+    pub fn new(automated: bool, saved_server: Option<String>) -> Net {
+        let server = match std::env::var("ROSM_SERVER").ok().or(saved_server.filter(|setting| setting.starts_with("dev:"))) {
+            Some(setting) if setting.starts_with("dev:") => Server::dev(&setting[4..]),
+            Some(setting) if !setting.is_empty() => Server::local(&setting),
             _ => Server::production(),
         };
         // ROSM_TOKEN only for local test servers: a real token stays in the system keychain

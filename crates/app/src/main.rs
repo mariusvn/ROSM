@@ -9,6 +9,7 @@ mod download;
 mod filters;
 mod icons;
 mod imagery;
+mod imagery_sources;
 mod josm_style;
 mod keymap;
 mod labels;

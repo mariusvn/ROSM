@@ -30,6 +30,9 @@ earcut = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # already built for eframe: reads its settings file (language) before it starts
 ron = "0.12"
+# already built for the api crate: the editor-layer-index (JSON) and WMTS capabilities (XML)
+serde_json = "1"
+quick-xml = "0.42"
 
 # build.rs runs it only when building for Windows, but must compile on every host
 [build-dependencies]

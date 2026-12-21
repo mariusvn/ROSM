@@ -76,7 +76,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Show", "Afficher"),
     ("Opacity", "Opacité"),
     ("Imagery offset…", "Décalage de l'imagerie…"),
-    ("Add XYZ source…", "Ajouter une source XYZ…"),
     ("Imagery offset", "Décalage de l'imagerie"),
     ("{source}, in metres", "{source}, en mètres"),
     ("East", "Est"),

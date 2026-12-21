@@ -46,6 +46,41 @@ impl App {
                         dialog::hint(ui, tr!("Port {port}, this computer only: the website's \"Edit with remote control\" opens the area here", port = crate::remote::PORT));
                     });
                     ui.end_row();
+                    dialog::label(ui, tr!("OSM server"));
+                    ui.vertical(|ui| {
+                        let mut use_test_server = self.server_at_next_start.starts_with("dev:");
+                        ui.radio_value(&mut use_test_server, false, "openstreetmap.org");
+                        ui.radio_value(&mut use_test_server, true, tr!("OSM test server (master.apis.dev.openstreetmap.org)"));
+                        if use_test_server {
+                            let mut client_id = self.server_at_next_start.strip_prefix("dev:").unwrap_or_default().to_string();
+                            ui.add(egui::TextEdit::singleline(&mut client_id).hint_text(tr!("OAuth client id registered on the test server")).desired_width(260.0));
+                            self.server_at_next_start = format!("dev:{}", client_id.trim());
+                        } else {
+                            self.server_at_next_start.clear();
+                        }
+                        if self.server_at_next_start != self.server_at_start {
+                            dialog::hint(ui, tr!("Applied at the next start"));
+                        }
+                    });
+                    ui.end_row();
+                    dialog::label(ui, tr!("Imagery"));
+                    ui.vertical(|ui| {
+                        let tile_cache = dirs::cache_dir().map(|directory| directory.join("rosm").join("tiles"));
+                        if ui.button(tr!("Empty the tile cache")).on_hover_text(tile_cache.as_ref().map(|path| path.display().to_string()).unwrap_or_default()).clicked() {
+                            if let Some(path) = tile_cache {
+                                // a cache: everything in it can be downloaded again
+                                let _ = std::fs::remove_dir_all(path);
+                            }
+                            self.info(tr!("Tile cache emptied"));
+                        }
+                        if ui.button(tr!("Reload the imagery list")).on_hover_text(tr!("The editor-layer-index list, read again from the web")).clicked() {
+                            if let Some(path) = dirs::cache_dir().map(|directory| directory.join("rosm").join("imagery.geojson")) {
+                                let _ = std::fs::remove_file(path);
+                            }
+                            self.imagery_index = Default::default();
+                        }
+                    });
+                    ui.end_row();
                     dialog::label(ui, tr!("Keyboard shortcuts"));
                     ui.vertical(|ui| {
                         let keymap_path = self.keymap.path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();

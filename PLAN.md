@@ -306,7 +306,7 @@ Each stage still ends with something that can be launched and tried.
 | 12 | **Edit safely** (done) | Update Data / Update Selection, conflict dialog tag by tag and node by node, object history | 2 wk |
 | 13 | **Validation** (done) | JOSM's main tests, MapCSS tag checker rules, 3D tag checks, ignore list | 2 wk |
 | 14 | **Daily comfort** (done) | Filters panel, favourite presets toolbar, Improve Way Accuracy, Selection List and Command Stack panels, level filter | 2 wk |
-| 15 | **Imagery** | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
+| 15 | **Imagery** (done) | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
 | 16 | **3D tools 2** | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
 | 17 | **Later** | Relation sorting and connectivity, extrude modes, HTTPS 8112, light theme, GPX, Notes, sessions, iD presets | as needed |
 
@@ -314,6 +314,19 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 3D come after, as they only save time.
 
 ## 4. Stages (history)
+
+### Stage 15 (imagery): done
+- WMS: templates with `{bbox}`, `{proj}`, `{width}`, `{height}`, drawn as 256 px tiles in EPSG:3857 (servers
+  without EPSG:3857 are not usable). Imagery → "Add XYZ or WMS source…".
+- WMTS: Imagery → "Add WMTS source…" reads GetCapabilities, lists the layers with a Web Mercator matrix set
+  (identifiers numbered by zoom, plain or prefixed), styles, and adds a GetTile (KVP or REST) template. Other
+  projections are left out; GetTile is asked at the capabilities address.
+- Imagery → "Imagery for this area": editor-layer-index (cached a week) filtered on the view centre, best
+  first; TMS and EPSG:3857 WMS, no overlays, nothing marked without OSM permission or needing a key.
+- Built-in list: Esri World Imagery (Clarity) Beta added (in editor-layer-index, tracing allowed).
+- Download dialog bookmarks: save the chosen area under a name, pick it again, right-click to delete.
+- Preferences: OSM server (openstreetmap.org or the test server with its client id, at the next start;
+  ROSM_SERVER still wins), empty the tile cache, reload the imagery list.
 
 ### Stage 14 (daily comfort): done
 - Filters panel (Ctrl+Shift+F, toolbar funnel): searches in the Ctrl+F syntax that hide or grey out what they

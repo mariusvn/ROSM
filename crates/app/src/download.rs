@@ -17,6 +17,23 @@ pub struct DownloadDialog {
     /// WGS84 [minlon, minlat, maxlon, maxlat] being typed in the coordinates tab.
     typed_bbox_wgs84: [f64; 4],
     zoom_after_download: bool,
+    /// Name typed for a new bookmark.
+    bookmark_name: String,
+}
+
+/// Bookmarks as saved: one per line, "name\tmin lon\tmin lat\tmax lon\tmax lat".
+pub fn bookmarks_to_string(bookmarks: &[(String, [f64; 4])]) -> String {
+    bookmarks.iter().map(|(name, b)| format!("{name}\t{}\t{}\t{}\t{}", b[0], b[1], b[2], b[3])).collect::<Vec<_>>().join("\n")
+}
+
+pub fn bookmarks_from_string(text: &str) -> Vec<(String, [f64; 4])> {
+    text.lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let [name, min_lon, min_lat, max_lon, max_lat] = parts[..] else { return None };
+            Some((name.to_string(), [min_lon.parse().ok()?, min_lat.parse().ok()?, max_lon.parse().ok()?, max_lat.parse().ok()?]))
+        })
+        .collect()
 }
 
 fn mercator_to_wgs84(bbox_mercator: [f64; 4]) -> [f64; 4] {
@@ -41,7 +58,7 @@ impl App {
         let mut view = self.view.clone();
         // the small map starts a little further out, so the area shows with some context around it
         view.zoom_step = (view.zoom_step - 2).max(0);
-        self.download_dialog_state = Some(DownloadDialog { view, bbox_mercator, drag_start: None, coordinates_tab: false, typed_bbox_wgs84: visible_bbox_wgs84, zoom_after_download: true });
+        self.download_dialog_state = Some(DownloadDialog { view, bbox_mercator, drag_start: None, coordinates_tab: false, typed_bbox_wgs84: visible_bbox_wgs84, zoom_after_download: true, bookmark_name: String::new() });
     }
 
     pub fn download_dialog(&mut self, ctx: &egui::Context) {
@@ -114,6 +131,45 @@ impl App {
                         fits
                     }
                 };
+                // bookmarks: named areas to download again (JOSM's download bookmarks)
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let mut picked = None;
+                    let mut removed = None;
+                    egui::ComboBox::from_id_salt("download_bookmarks").selected_text(tr!("Bookmarks")).width(180.0).show_ui(ui, |ui| {
+                        if self.download_bookmarks.is_empty() {
+                            ui.weak(tr!("No bookmark yet"));
+                        }
+                        for (i, (name, bbox)) in self.download_bookmarks.iter().enumerate() {
+                            let response = ui.button(name);
+                            if response.clicked() {
+                                picked = Some(*bbox);
+                            }
+                            response.context_menu(|ui| {
+                                if ui.button(tr!("Delete bookmark")).clicked() {
+                                    removed = Some(i);
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+                    if let Some(bbox_wgs84) = picked {
+                        let bbox_mercator = wgs84_to_mercator(bbox_wgs84);
+                        download.bbox_mercator = Some(bbox_mercator);
+                        download.typed_bbox_wgs84 = bbox_wgs84;
+                        download.view.fit(bbox_mercator);
+                    }
+                    if let Some(i) = removed {
+                        self.download_bookmarks.remove(i);
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut download.bookmark_name).hint_text(tr!("bookmark name")).desired_width(150.0));
+                    let can_add = download.bbox_mercator.is_some() && !download.bookmark_name.trim().is_empty();
+                    if ui.add_enabled(can_add, egui::Button::new(tr!("Save the area"))).clicked() {
+                        let name = std::mem::take(&mut download.bookmark_name).trim().to_string();
+                        self.download_bookmarks.retain(|(existing, _)| *existing != name);
+                        self.download_bookmarks.push((name, mercator_to_wgs84(download.bbox_mercator.unwrap())));
+                    }
+                });
                 ui.checkbox(&mut download.zoom_after_download, tr!("Zoom to the downloaded area"));
                 area_ok
             });
