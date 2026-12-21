@@ -222,6 +222,8 @@ pub struct App {
     pub render_state: Option<egui_wgpu::RenderState>,
     pub view3d: crate::view3d::View3d,
     pub editor3d: crate::building3d::Editor,
+    /// The 3D building edit mode, while it is on.
+    pub edit3d: Option<crate::edit3d::Session>,
     pub keymap: Keymap,
     pub presets: presets::Presets,
     pub panels: Panels,
@@ -375,6 +377,7 @@ impl App {
             render_state: cc.wgpu_render_state.clone(),
             view3d: Default::default(),
             editor3d: Default::default(),
+            edit3d: None,
             keymap: Keymap::load(),
             presets,
             panels: Panels::default(),
@@ -1876,6 +1879,7 @@ impl eframe::App for App {
             || self.close_layer_dialog.is_some()
             || (!self.autosaves_to_recover.is_empty() && self.splash.is_none());
         if !modal_open && !ctx.egui_wants_keyboard_input() && self.command_palette.is_none() && self.preset_search.is_none() {
+            crate::edit3d::take_keys(self, &ctx);
             if let Some(action) = self.keymap.pressed(&ctx) {
                 self.pending.push(action);
             }
@@ -1924,7 +1928,13 @@ impl eframe::App for App {
             egui::Panel::bottom("panels-bottom").resizable(true).default_size(280.0).size_range(120.0..=900.0).frame(bar_frame(theme::PANEL, 0, 0)).show_inside(ui, |ui| crate::panels::bottom_band(self, ui));
         }
         crate::panels::detached(self, &ctx);
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| crate::map::map_ui(self, ui, frame));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
+            if self.edit3d.is_some() {
+                crate::edit3d::viewport(self, ui);
+            } else {
+                crate::map::map_ui(self, ui);
+            }
+        });
         crate::panels::drop_overlay(self, &ctx);
         self.command_palette_ui(&ctx);
         self.preset_search_ui(&ctx);

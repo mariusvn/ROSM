@@ -6,6 +6,7 @@ mod carto_style;
 mod carto_symbols;
 mod dialog;
 mod download;
+mod edit3d;
 mod filters;
 mod icons;
 mod imagery;

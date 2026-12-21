@@ -44,6 +44,9 @@ const DISPLAY_ORDER: [PanelId; 11] = [
     PanelId::View3d,
 ];
 
+/// The 3D building edit mode shows the map where the 3D View panel is (titles are read without the app).
+pub static MAP_IN_VIEW3D_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl PanelId {
     fn title(self) -> &'static str {
         match self {
@@ -52,6 +55,7 @@ impl PanelId {
             PanelId::Selection => tr!("Selection"),
             PanelId::Relations => tr!("Relations"),
             PanelId::Validation => tr!("Validation Results"),
+            PanelId::View3d if MAP_IN_VIEW3D_PLACE.load(std::sync::atomic::Ordering::Relaxed) => tr!("Map"),
             PanelId::View3d => tr!("3D View"),
             PanelId::Preset => tr!("Preset"),
             PanelId::Building3d => tr!("3D Building"),
@@ -147,6 +151,16 @@ impl Panels {
         let state = &mut self.states[id as usize];
         state.open = true;
         state.collapsed = false;
+    }
+
+    /// (open, collapsed), to put back with `set_open_state`.
+    pub fn open_state(&self, id: PanelId) -> (bool, bool) {
+        (self.states[id as usize].open, self.states[id as usize].collapsed)
+    }
+
+    pub fn set_open_state(&mut self, id: PanelId, (open, collapsed): (bool, bool)) {
+        self.states[id as usize].open = open;
+        self.states[id as usize].collapsed = collapsed;
     }
 
     /// Opens a closed panel, closes an open one (the panel shortcuts, as JOSM's toggle dialogs).
@@ -688,7 +702,12 @@ fn panel_body(app: &mut App, ui: &mut Ui, id: PanelId) {
                 Dock::Bottom => (ui.available_height() - 1.0).floor(),
                 _ => state.height,
             };
-            crate::view3d::panel(app, ui, view_height);
+            // the 3D building edit mode shows the map here, its 3D taking the main viewport
+            if app.edit3d.is_some() {
+                crate::edit3d::map_slot(app, ui, view_height);
+            } else {
+                crate::view3d::panel(app, ui, view_height);
+            }
         }
     }
 }

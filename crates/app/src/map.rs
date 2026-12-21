@@ -680,8 +680,14 @@ fn draw_mode(app: &mut App, response: &egui::Response) {
             edit.set_way_nodes(way, way_nodes);
             app.map.last_drawn_node = Some(node);
             finished = closes;
-            if closes && app.mode == Mode::BuildingPart && edit.dataset().tag(Primitive::Way(way), "building:part").is_none() {
+            let edited_building = app.edit3d.as_ref().map(|session| session.outline);
+            if closes && (app.mode == Mode::BuildingPart || edited_building.is_some()) && edit.dataset().tag(Primitive::Way(way), "building:part").is_none() {
                 edit.set_tag(Primitive::Way(way), "building:part", Some("yes"));
+                // in 3D building editing, a part drawn on the map stands from the ground to the building's height
+                if let Some(outline) = edited_building {
+                    let ceiling = crate::edit3d::ceiling_of(edit.dataset(), outline).0;
+                    edit.set_tag(Primitive::Way(way), "height", Some(&crate::edit3d::metres_value(ceiling)));
+                }
             }
         }
         (Some(last), None) => {
@@ -950,7 +956,7 @@ fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     crate::building3d::hints(app, painter);
 }
 
-pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
+pub fn map_ui(app: &mut App, ui: &mut Ui) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     app.view.rect = rect;
     app.view.pixels_per_point = ui.ctx().pixels_per_point();
@@ -1019,7 +1025,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
         }
     }
 
-    if let (Some(map2d), Some(render_state)) = (app.map2d.as_mut(), frame.wgpu_render_state()) {
+    if let (Some(map2d), Some(render_state)) = (app.map2d.as_mut(), app.render_state.as_ref()) {
         // inactive layers dimmed, the active one drawn last on top
         let mut layers: Vec<(&crate::render::LayerGpu, f32)> = Vec::new();
         for (index, layer) in app.layers.iter().enumerate() {

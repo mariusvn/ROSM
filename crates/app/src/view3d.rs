@@ -11,15 +11,15 @@ use b3d::{Scene, SceneBuilder};
 use egui::{Rect, Sense, Ui, Vec2};
 use osm::Primitive;
 
-const FIELD_OF_VIEW: f32 = 40.0 * std::f32::consts::PI / 180.0;
+pub(crate) const FIELD_OF_VIEW: f32 = 40.0 * std::f32::consts::PI / 180.0;
 
 /// Orbit camera; scene coordinates are local metres, x east, y north, z up.
 #[derive(Clone, Copy, PartialEq)]
-struct Camera {
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-    target: [f32; 3],
+pub(crate) struct Camera {
+    pub(crate) yaw: f32,
+    pub(crate) pitch: f32,
+    pub(crate) distance: f32,
+    pub(crate) target: [f32; 3],
 }
 
 impl Default for Camera {
@@ -31,14 +31,14 @@ impl Default for Camera {
 
 impl Camera {
     /// (right, up, forward) unit vectors; yaw 0 looks north from the south.
-    fn basis(&self) -> [[f32; 3]; 3] {
+    pub(crate) fn basis(&self) -> [[f32; 3]; 3] {
         let (cos_pitch, sin_pitch) = (self.pitch.cos(), self.pitch.sin());
         let forward = [-cos_pitch * self.yaw.sin(), cos_pitch * self.yaw.cos(), -sin_pitch];
         let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
         [right, cross(right, forward), forward]
     }
 
-    fn eye(&self) -> [f32; 3] {
+    pub(crate) fn eye(&self) -> [f32; 3] {
         let forward = self.basis()[2];
         [self.target[0] - forward[0] * self.distance, self.target[1] - forward[1] * self.distance, self.target[2] - forward[2] * self.distance]
     }
@@ -187,7 +187,7 @@ fn thumbnail_viewpoint(mesh: &b3d::Mesh, size: [u32; 2]) -> Option<Viewpoint> {
 }
 
 /// Nearest of the first `triangle_count` triangles hit by the ray (Möller–Trumbore): (distance, triangle index).
-fn ray_hit(triangles: &[f32], origin: [f32; 3], direction: [f32; 3], triangle_count: usize) -> Option<(f32, usize)> {
+pub(crate) fn ray_hit(triangles: &[f32], origin: [f32; 3], direction: [f32; 3], triangle_count: usize) -> Option<(f32, usize)> {
     let mut nearest: Option<(f32, usize)> = None;
     for triangle in 0..triangle_count {
         let corner = |k: usize| {

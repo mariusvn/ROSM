@@ -142,6 +142,8 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     let mut select_instead: Option<Vec<Primitive>> = None;
     let mut structure_tool: Option<StructureTool> = None;
     let mut pick_colour: Option<&'static str> = None;
+    let (in_edit3d, edit3d_outline) = (app.edit3d.is_some(), crate::edit3d::outline_for(dataset, &app.layers[layer_index].selection));
+    let mut enter_edit3d: Option<Primitive> = None;
     if editor.setback_inset == 0.0 {
         editor.setback_inset = 2.0;
     }
@@ -167,6 +169,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
         if !outlines.is_empty() && ui.button(tr!("Select building outline")).on_hover_text(tr!("Select the outline these building parts belong to")).clicked() {
             select_instead = Some(outlines);
+        }
+        if !in_edit3d {
+            if let Some(outline) = edit3d_outline {
+                if ui.button(tr!("Edit in 3D")).on_hover_text(tr!("Model the parts of this building in 3D, in the main view")).clicked() {
+                    enter_edit3d = Some(outline);
+                }
+            }
         }
 
         // quick input
@@ -394,6 +403,10 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     if let Some(outlines) = select_instead {
         app.layers[layer_index].selection = outlines;
+    }
+    if let Some(outline) = enter_edit3d {
+        crate::edit3d::enter(app, outline);
+        return;
     }
 
     let editor = &mut app.editor3d;
