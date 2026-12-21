@@ -1015,8 +1015,9 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
     }
+    let pointer_on_notes = app.colour_pick.is_none() && crate::notes::map_input(app, ui, &response);
     match app.mode {
-        _ if app.colour_pick.is_some() => {}
+        _ if app.colour_pick.is_some() || pointer_on_notes => {}
         Mode::Select | Mode::Lasso => select_mode(app, ui, &response),
         Mode::Measure => app.measurement_mode(&response),
         Mode::Draw | Mode::BuildingPart => draw_mode(app, &response),
@@ -1027,7 +1028,9 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
     }
     app.map.hover = None;
     app.map.hover_text = None;
-    if let (Some(at), Some(layer_index), Drag::None) = (hover_pos, app.active, &app.map.drag) {
+    if pointer_on_notes {
+        app.map.hover_text = hover_pos.and_then(|at| crate::notes::hover_text(app, at));
+    } else if let (Some(at), Some(layer_index), Drag::None) = (hover_pos, app.active, &app.map.drag) {
         let layer = &app.layers[layer_index];
         if let Some(&prim) = pick(&layer.dataset, &app.view, at, &layer.selection).first() {
             app.map.hover_text = Some(describe(&layer.dataset, &app.presets, prim));
@@ -1035,6 +1038,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         }
     }
 
+    crate::gpx::draw(&painter, &app.view, &app.gpx_layers);
     if let (Some(map2d), Some(render_state)) = (app.map2d.as_mut(), app.render_state.as_ref()) {
         // inactive layers dimmed, the active one drawn last on top
         let mut layers: Vec<(&crate::render::LayerGpu, f32)> = Vec::new();
@@ -1052,6 +1056,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         crate::labels::draw(&painter, &app.view, &layer.dataset);
     }
     overlays(app, &painter, hover_pos);
+    crate::notes::draw(app, &painter);
     party_walls(app, &painter);
     level_filter(app, ui, rect);
     crate::measurement::draw_path(app, &painter);
@@ -1088,7 +1093,8 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr!("Open an .osm file (Ctrl+O) or create a new layer (Ctrl+N)"), egui::FontId::proportional(15.0), crate::theme::WEAK);
     }
     let cursor = match (app.mode, &app.map.drag) {
-        _ if app.colour_pick.is_some() => egui::CursorIcon::Crosshair,
+        _ if app.colour_pick.is_some() || matches!(app.notes.new_note, Some(crate::notes::NewNote::Placing)) => egui::CursorIcon::Crosshair,
+        _ if pointer_on_notes => egui::CursorIcon::PointingHand,
         (_, Drag::Move { .. }) => egui::CursorIcon::Grabbing,
         (Mode::Draw | Mode::Building | Mode::BuildingPart | Mode::Measure, _) => egui::CursorIcon::Crosshair,
         (Mode::Extrude, Drag::Extrude { .. }) => egui::CursorIcon::Grabbing,

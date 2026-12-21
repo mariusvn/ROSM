@@ -772,8 +772,76 @@ fn imagery_row(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// What was clicked on the row of a layer that is only shown.
+enum ShownLayerClick {
+    Visibility,
+    Name,
+    Remove,
+}
+
+/// Row of a layer that is only shown (GPX track, notes): visibility, name, a note and a button to remove it.
+fn shown_layer_row(ui: &mut Ui, id: egui::Id, icon: egui::ImageSource<'static>, name: &str, note: &str, visible: bool) -> Option<ShownLayerClick> {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+    }
+    let checkbox_rect = Rect::from_center_size(egui::pos2(rect.left() + 14.5, rect.center().y), Vec2::splat(13.0));
+    let checkbox = ui.interact(checkbox_rect.expand(3.0), id.with("visible"), Sense::click()).on_hover_text(tr!("Layer visible"));
+    paint_visibility_checkbox(ui, checkbox_rect, visible, checkbox.hovered());
+    let text_color = if visible { theme::TEXT } else { theme::WEAK };
+    icons::paint(ui, icon, egui::pos2(rect.left() + 36.0, rect.center().y), 14.0, text_color);
+    let remove_rect = Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), Vec2::splat(20.0));
+    let remove = icons::button_at(ui, remove_rect, id.with("remove"), icon!("close"), tr!("Remove this layer"), true, false);
+    let note_galley = ui.painter().layout_no_wrap(note.to_string(), body_font(), theme::WEAK);
+    let note_left = remove_rect.left() - 6.0 - note_galley.size().x;
+    ui.painter().galley(egui::pos2(note_left, rect.center().y - note_galley.size().y / 2.0), note_galley, theme::WEAK);
+    paint_text_fit(ui, egui::pos2(rect.left() + 51.0, rect.center().y), name, body_font(), text_color, note_left - rect.left() - 59.0);
+    if checkbox.clicked() {
+        Some(ShownLayerClick::Visibility)
+    } else if remove.clicked() {
+        Some(ShownLayerClick::Remove)
+    } else {
+        response.on_hover_text(tr!("Click: zoom to this layer")).clicked().then_some(ShownLayerClick::Name)
+    }
+}
+
+/// GPX tracks and notes, between the data layers and the imagery.
+fn shown_layers(app: &mut App, ui: &mut Ui) {
+    let mut removed_gpx = None;
+    for (i, gpx_layer) in app.gpx_layers.iter_mut().enumerate() {
+        let note = tr!("{count} pts", count = i18n::group_digits(gpx_layer.point_count() as i64));
+        match shown_layer_row(ui, ui.id().with(("gpx_layer", i)), icon!("gpx-track"), &gpx_layer.name, &note, gpx_layer.visible) {
+            Some(ShownLayerClick::Visibility) => gpx_layer.visible = !gpx_layer.visible,
+            Some(ShownLayerClick::Remove) => removed_gpx = Some(i),
+            Some(ShownLayerClick::Name) => {
+                if let Some(bbox) = gpx_layer.bbox() {
+                    app.view.fit(bbox);
+                }
+            }
+            None => {}
+        }
+    }
+    if let Some(i) = removed_gpx {
+        app.gpx_layers.remove(i);
+    }
+    if app.notes.notes.is_empty() {
+        return;
+    }
+    let note = tr!("{count} notes", count = app.notes.notes.len());
+    match shown_layer_row(ui, ui.id().with("notes_layer"), icon!("note"), tr!("Notes"), &note, app.notes.visible) {
+        Some(ShownLayerClick::Visibility) => app.notes.visible = !app.notes.visible,
+        Some(ShownLayerClick::Remove) => app.notes.clear(),
+        Some(ShownLayerClick::Name) => {
+            let positions = app.notes.notes.iter().map(|note| osm::latlon_to_mercator(note.lat, note.lon));
+            let bbox = positions.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |bbox, position| [bbox[0].min(position[0]), bbox[1].min(position[1]), bbox[2].max(position[0]), bbox[3].max(position[1])]);
+            app.view.fit(bbox);
+        }
+        None => {}
+    }
+}
+
 fn layers(app: &mut App, ui: &mut Ui) {
-    if app.layers.is_empty() && app.imagery.active.is_none() {
+    if app.layers.is_empty() && app.imagery.active.is_none() && app.gpx_layers.is_empty() && app.notes.notes.is_empty() {
         return weak_message(ui, tr!("No layer: File › New Layer"));
     }
     for i in 0..app.layers.len() {
@@ -809,6 +877,7 @@ fn layers(app: &mut App, ui: &mut Ui) {
             app.map.reset();
         }
     }
+    shown_layers(app, ui);
     imagery_row(app, ui);
 }
 

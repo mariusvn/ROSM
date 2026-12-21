@@ -78,7 +78,12 @@ struct LoadedFile {
     recovered_uid: Option<String>,
     /// The file that was read.
     path: PathBuf,
-    result: Result<DataSet, String>,
+    result: Result<Loaded, String>,
+}
+
+enum Loaded {
+    Data(DataSet),
+    Gpx(crate::gpx::GpxLayer),
 }
 
 /// key=value (or key<Tab>value) lines of clipboard text.
@@ -216,6 +221,9 @@ struct CustomSourceForm {
 pub struct App {
     pub layers: Vec<Layer>,
     pub active: Option<usize>,
+    /// GPX files, shown under the data.
+    pub gpx_layers: Vec<crate::gpx::GpxLayer>,
+    pub notes: crate::notes::Notes,
     pub view: View,
     pub mode: Mode,
     pub map2d: Option<Map2d>,
@@ -371,6 +379,8 @@ impl App {
         let mut app = App {
             layers: Vec::new(),
             active: None,
+            gpx_layers: Vec::new(),
+            notes: Default::default(),
             view: View::default(),
             mode: Mode::Select,
             map2d,
@@ -547,7 +557,8 @@ impl App {
         let ((south, west), (north, east)) = (osm::mercator_to_latlon([visible[0], visible[1]]), osm::mercator_to_latlon([visible[2], visible[3]]));
         let read_area = (self.view.rect.width() > 0.0 && (east - west) * (north - south) <= 0.25).then_some([west, south, east, north]);
         std::thread::spawn(move || {
-            let result = osm::read_file(&path, read_area).map_err(|e| format!("{e:#}"));
+            let is_gpx = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gpx"));
+            let result = if is_gpx { crate::gpx::read(&path).map(Loaded::Gpx) } else { osm::read_file(&path, read_area).map(Loaded::Data) }.map_err(|e| format!("{e:#}"));
             // only a plain .osm is saved back to the file it came from; others go through "Save As"
             let is_plain_osm = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("osm"));
             let save_path = if uid.is_some() { None } else { is_plain_osm.then(|| path.clone()) };
@@ -565,7 +576,15 @@ impl App {
             }
             let layer_name = if loaded.recovered_uid.is_some() { tr!("Recovered {name}", name = loaded.file_name) } else { loaded.file_name };
             match loaded.result {
-                Ok(dataset) => {
+                Ok(Loaded::Gpx(gpx_layer)) => {
+                    // zoomed to like a first data layer; later ones by a click on their row
+                    if let (true, Some(bbox)) = (self.layers.is_empty() && self.gpx_layers.is_empty(), gpx_layer.bbox()) {
+                        self.view.fit(bbox);
+                    }
+                    self.info(tr!("{file}: {count} GPS points", file = layer_name, count = i18n::group_digits(gpx_layer.point_count() as i64)));
+                    self.gpx_layers.push(gpx_layer);
+                }
+                Ok(Loaded::Data(dataset)) => {
                     let recovered = loaded.recovered_uid.is_some();
                     if !recovered {
                         crate::splash::remember(&mut self.recent_files, &loaded.path, crate::splash::unix_now());
@@ -840,7 +859,7 @@ impl App {
                 self.add_layer(tr!("Layer {number}", number = layer_number), DataSet::new(), None, None);
             }
             Open => {
-                if let Some(paths) = rfd::FileDialog::new().add_filter(tr!("OSM data"), &["osm", "xml", "pbf", "gz", "bz2", "xz", "geojson", "json"]).pick_files() {
+                if let Some(paths) = rfd::FileDialog::new().add_filter(tr!("OSM data, GPX tracks"), &["osm", "xml", "pbf", "gz", "bz2", "xz", "geojson", "json", "gpx"]).pick_files() {
                     for path in paths {
                         self.open(ctx, path, None);
                     }
@@ -927,6 +946,8 @@ impl App {
             UpdateData => self.update_data(ctx),
             UpdateSelection => self.update_selection(ctx),
             History => self.open_history(ctx),
+            DownloadNotes => self.download_notes(ctx),
+            NewNote => self.start_new_note(),
             DownloadNew => self.download(ctx, false),
             Upload => self.open_upload(ctx),
             Preferences => self.preferences_open = true,
@@ -1114,6 +1135,10 @@ impl App {
                 }
                 ui.separator();
                 self.menu_item(ui, History);
+                ui.separator();
+                for action in [DownloadNotes, NewNote] {
+                    self.menu_item(ui, action);
+                }
             }).response);
             menu_titles.push(ui.menu_button(tr!("Selection"), |ui| {
                 for action in [SelectAll, SelectNone] {
@@ -1967,6 +1992,7 @@ impl eframe::App for App {
         self.tool_dialogs(&ctx);
         self.relation_editor_ui(&ctx);
         self.history_ui(&ctx);
+        self.notes_ui(&ctx);
         self.preferences_ui(&ctx);
         self.track_selection();
         self.track_imagery_used();

@@ -40,6 +40,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Mouse wheel: opacity. Source, offset: Imagery menu.", "Molette : opacité. Source, décalage : menu Imagerie."),
     ("No layer: File › New Layer", "Aucun calque : Fichier › Nouveau calque"),
     ("Layer visible", "Calque visible"),
+    ("Remove this layer", "Retirer ce calque"),
+    ("Click: zoom to this layer", "Clic : zoomer sur ce calque"),
+    ("{count} pts", "{count} pts"),
+    ("{count} notes", "{count} notes"),
+    ("Notes", "Notes"),
     ("{count} obj.", "{count} obj."),
     (
         "{nodes} nodes, {ways} ways, {relations} relations — unsaved changes",

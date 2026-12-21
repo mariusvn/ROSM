@@ -33,6 +33,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("the server answered {status}", "le serveur a répondu {status}"),
     ("upload", "envoi"),
     ("unreadable answer: {error}", "réponse illisible : {error}"),
+    ("reading the notes", "lecture des notes"),
+    ("changing the note", "modification de la note"),
+    ("the server refused: log out and log in again so that rosm may change notes", "le serveur a refusé : déconnectez-vous puis reconnectez-vous pour que rosm puisse modifier les notes"),
     // presets
     ("Optional", "Optionnel"),
     // b3d::quick::SHAPES labels, shown through i18n::translate

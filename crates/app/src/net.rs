@@ -19,6 +19,10 @@ pub enum NetMessage {
     Uploaded { layer_uid: String, uploaded: api::Uploaded },
     Conflict { layer_uid: String, conflict: api::Conflict, server_data: Option<DataSet> },
     History { kind: osm::Kind, id: i64, versions: Vec<api::HistoryVersion> },
+    /// The notes of a downloaded area.
+    Notes(Vec<api::Note>),
+    /// A note created or changed here, as the server has it now.
+    Note(api::Note),
     Unknown { layer_uid: String, unknown: api::Unknown },
 }
 
@@ -99,7 +103,7 @@ pub struct Net {
     /// Conflicts found by a download, shown one after the other.
     conflict_queue: Vec<ConflictState>,
     /// Automated runs (script, screenshot) may only upload to a server on this machine.
-    automated: bool,
+    pub(crate) automated: bool,
 }
 
 impl Net {
@@ -145,7 +149,7 @@ impl Net {
         net
     }
 
-    fn spawn(&mut self, ctx: &egui::Context, busy_text: &str, job: impl FnOnce() -> NetMessage + Send + 'static) {
+    pub(crate) fn spawn(&mut self, ctx: &egui::Context, busy_text: &str, job: impl FnOnce() -> NetMessage + Send + 'static) {
         self.busy = Some(busy_text.to_string());
         let (sender, ctx) = (self.message_sender.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -279,6 +283,8 @@ impl App {
                     ));
                 }
                 NetMessage::History { kind, id, versions } => self.history = Some(HistoryWindow { kind, id, versions }),
+                NetMessage::Notes(notes) => self.notes_received(notes),
+                NetMessage::Note(note) => self.note_sent(note),
                 NetMessage::Conflict { layer_uid, conflict, server_data } => {
                     self.net.conflict = Some(ConflictState::new(layer_uid, conflict, server_data.map(std::rc::Rc::new), true));
                 }

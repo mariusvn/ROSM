@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 /// Registered as the redirect URI of the rosm application on openstreetmap.org.
 pub const REDIRECT_PORT: u16 = 8113;
 pub const REDIRECT: &str = "http://127.0.0.1:8113/oauth/callback";
-pub const SCOPES: &str = "read_prefs write_api";
+/// The rosm application registered on the server must allow each of them, or the login is refused.
+pub const SCOPES: &str = "read_prefs write_api write_notes";
 /// Public client of openstreetmap.org (not a secret: PKCE protects the login).
 pub const OSM_CLIENT_ID: &str = "1TqEz4qXtk4mhrNCQrokfxIc6IGNgzjIFsMjUYSMyhg";
 
@@ -376,6 +377,101 @@ pub fn fetch_url(url: &str) -> Result<DataSet> {
     osm::read_osm(&success_body(i18n::tr!("import"), status_and_body(agent().get(url).call()?)?)?)
 }
 
+// ---------------- notes ----------------
+
+/// One entry of a note's thread; the first one is the note itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteComment {
+    /// Empty for an anonymous author.
+    pub user: String,
+    pub date: String,
+    /// "opened", "commented", "closed", "reopened" or "hidden".
+    pub action: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub id: i64,
+    pub lat: f64,
+    pub lon: f64,
+    pub open: bool,
+    pub comments: Vec<NoteComment>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoteAction {
+    Comment,
+    Close,
+    Reopen,
+}
+
+/// Most notes asked for in one call.
+const NOTES_LIMIT: usize = 1000;
+/// Closed notes are listed for this many days after they were closed, as on the website.
+const NOTES_CLOSED_DAYS: usize = 7;
+
+/// A note as the API writes it: a GeoJSON feature.
+fn parse_note(feature: &serde_json::Value) -> Option<Note> {
+    let properties = &feature["properties"];
+    let coordinates = feature["geometry"]["coordinates"].as_array()?;
+    let comments = properties["comments"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let text_of = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    Some(Note {
+        id: properties["id"].as_i64()?,
+        lon: coordinates.first()?.as_f64()?,
+        lat: coordinates.get(1)?.as_f64()?,
+        open: properties["status"].as_str() == Some("open"),
+        comments: comments
+            .iter()
+            .map(|comment| NoteComment { user: text_of(&comment["user"]), date: text_of(&comment["date"]), action: text_of(&comment["action"]), text: text_of(&comment["text"]) })
+            .collect(),
+    })
+}
+
+fn parse_notes(text: &str) -> Result<Vec<Note>> {
+    let json: serde_json::Value = serde_json::from_str(text)?;
+    let features = json["features"].as_array().ok_or_else(|| anyhow!("notes without features"))?;
+    Ok(features.iter().filter_map(parse_note).collect())
+}
+
+/// The notes of a box [min_lon, min_lat, max_lon, max_lat]: the open ones and those closed lately.
+pub fn notes(server: &Server, token: Option<&str>, bbox: [f64; 4]) -> Result<Vec<Note>> {
+    let url = server.url(&format!("notes.json?bbox={:.7},{:.7},{:.7},{:.7}&limit={NOTES_LIMIT}&closed={NOTES_CLOSED_DAYS}", bbox[0], bbox[1], bbox[2], bbox[3]));
+    let mut request = agent().get(url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    parse_notes(&success_body(i18n::tr!("reading the notes"), status_and_body(request.call()?)?)?)
+}
+
+/// Sends a change to the notes API and reads the note it answers with.
+fn post_note(server: &Server, token: &str, path: &str, parameters: &[(&str, &str)]) -> Result<Note> {
+    let query = form_urlencoded::Serializer::new(String::new()).extend_pairs(parameters).finish();
+    let response = agent().post(server.url(&format!("{path}?{query}"))).header("Authorization", format!("Bearer {token}")).send_empty()?;
+    let (status, text) = status_and_body(response)?;
+    if status == 403 {
+        // a token from before rosm asked for the notes permission
+        bail!(i18n::tr!("the server refused: log out and log in again so that rosm may change notes"));
+    }
+    let json: serde_json::Value = serde_json::from_str(&success_body(i18n::tr!("changing the note"), (status, text))?)?;
+    parse_note(&json).ok_or_else(|| anyhow!("note without id or position"))
+}
+
+/// Adds `text` to the thread of a note, closing or reopening it with `action`. Returns the note as it is now.
+pub fn change_note(server: &Server, token: &str, id: i64, action: NoteAction, text: &str) -> Result<Note> {
+    let action_path = match action {
+        NoteAction::Comment => "comment",
+        NoteAction::Close => "close",
+        NoteAction::Reopen => "reopen",
+    };
+    post_note(server, token, &format!("notes/{id}/{action_path}.json"), &[("text", text)])
+}
+
+pub fn create_note(server: &Server, token: &str, lat: f64, lon: f64, text: &str) -> Result<Note> {
+    post_note(server, token, "notes.json", &[("lat", &format!("{lat:.7}")), ("lon", &format!("{lon:.7}")), ("text", text)])
+}
+
 // ---------------- upload ----------------
 
 /// The server refused the upload because an object changed there meanwhile (HTTP 409).
@@ -563,6 +659,22 @@ mod tests {
         assert_eq!(versions[1].timestamp, "2024-01-02 03:04:05");
         assert_eq!(versions[1].tags[0], ("building".to_string(), "yes".to_string()));
         assert_ne!(versions[0].geometry, versions[1].geometry);
+    }
+
+    #[test]
+    fn notes_parsing() {
+        let notes = parse_notes(
+            r#"{"type":"FeatureCollection","features":[
+            {"type":"Feature","geometry":{"type":"Point","coordinates":[3.5,43.25]},"properties":{"id":7,"status":"open","comments":[
+                {"date":"2024-01-02 03:04:05 UTC","user":"a","action":"opened","text":"no door here"},
+                {"date":"2024-01-03 03:04:05 UTC","action":"commented","text":"sure?"}]}},
+            {"type":"Feature","geometry":{"type":"Point","coordinates":[3.6,43.3]},"properties":{"id":8,"status":"closed","comments":[]}}]}"#,
+        )
+        .unwrap();
+        assert_eq!((notes[0].id, notes[0].lon, notes[0].lat, notes[0].open), (7, 3.5, 43.25, true));
+        // an anonymous comment has no user
+        assert_eq!((notes[0].comments[1].user.as_str(), notes[0].comments[1].text.as_str()), ("", "sure?"));
+        assert!(!notes[1].open);
     }
 
     #[test]
