@@ -102,6 +102,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     let editor = &mut app.editor3d;
     let mut preview_tags: Option<Tags> = None;
     let mut pending: Option<PendingWrite> = None;
+    let mut select_instead: Option<Vec<Primitive>> = None;
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         // what is selected, as a renderer sees it
@@ -115,6 +116,16 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             tr!("{count} buildings or parts", count = buildings.len())
         };
         ui.label(egui::RichText::new(summary).color(theme::TEXT));
+        // the outline is often hidden under its parts on the map: reach it from a part
+        let mut outlines: Vec<Primitive> = Vec::new();
+        for outline in buildings.iter().filter(|&&building| mesher::is_part(dataset, building)).filter_map(|&part| mesher::outline_of(dataset, part)) {
+            if !outlines.contains(&outline) {
+                outlines.push(outline);
+            }
+        }
+        if !outlines.is_empty() && ui.button(tr!("Select building outline")).on_hover_text(tr!("Select the outline these building parts belong to")).clicked() {
+            select_instead = Some(outlines);
+        }
 
         // quick input
         let quick_response = ui.add(TextEdit::singleline(&mut editor.quick).desired_width(f32::INFINITY).hint_text(tr!("12m 4l gabled NE tiles · min3 r2.5 hipped slate")));
@@ -287,6 +298,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         appearance_row(ui, dataset, &buildings, tr!("Walls"), "building:material", "building:colour", WALL_MATERIALS, WALL_COLOURS, &mut preview_tags, &mut pending);
         appearance_row(ui, dataset, &buildings, tr!("Roof"), "roof:material", "roof:colour", ROOF_MATERIALS, ROOF_COLOURS, &mut preview_tags, &mut pending);
     });
+    if let Some(outlines) = select_instead {
+        app.layers[layer_index].selection = outlines;
+    }
 
     let editor = &mut app.editor3d;
     let new_preview = preview_tags.map(|tags| (frame, buildings.clone(), tags));
