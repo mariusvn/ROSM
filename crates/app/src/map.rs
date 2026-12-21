@@ -240,9 +240,9 @@ fn virtual_node_under(dataset: &DataSet, view: &View, selection: &[Primitive], a
 }
 
 fn draw_plus(painter: &egui::Painter, at: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.0_f32, color);
-    painter.line_segment([at - egui::vec2(3.0, 0.0), at + egui::vec2(3.0, 0.0)], stroke);
-    painter.line_segment([at - egui::vec2(0.0, 3.0), at + egui::vec2(0.0, 3.0)], stroke);
+    let stroke = Stroke::new(2.0_f32, color);
+    painter.line_segment([at - egui::vec2(4.0, 0.0), at + egui::vec2(4.0, 0.0)], stroke);
+    painter.line_segment([at - egui::vec2(0.0, 4.0), at + egui::vec2(0.0, 4.0)], stroke);
 }
 
 /// Small arrowheads along a selected way, every `DIRECTION_ARROW_SPACING` points, so its direction reads
