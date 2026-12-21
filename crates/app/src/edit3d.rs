@@ -176,8 +176,9 @@ pub struct Session {
     ground_imagery: bool,
     ground_key: Option<(String, [i64; 4], [i64; 2])>,
     ground_pending: Option<GroundPending>,
-    /// Viewport of the last frame: keys are taken while the pointer is over it.
-    viewport_rect: Rect,
+    /// The pointer was over the viewport last frame, not over a window above it (the map may float there): keys
+    /// are taken only then.
+    pointer_over_viewport: bool,
     /// Mode keys pressed this frame (taken before the global shortcuts see them), with Alt.
     keys: Vec<(Key, bool)>,
     /// Problems found when leaving, shown until the user goes back or leaves anyway.
@@ -285,7 +286,7 @@ pub fn enter(app: &mut App, outline: Primitive) {
         ground_imagery: true,
         ground_key: None,
         ground_pending: None,
-        viewport_rect: Rect::NOTHING,
+        pointer_over_viewport: false,
         keys: Vec::new(),
         exit_issues: None,
         refused_edits_seen: layer.dataset.refused_edits,
@@ -325,8 +326,7 @@ fn request_exit(app: &mut App) {
 pub fn take_keys(app: &mut App, ctx: &egui::Context) {
     let Some(session) = app.edit3d.as_mut() else { return };
     session.keys.clear();
-    let over_viewport = ctx.input(|input| input.pointer.hover_pos()).is_some_and(|pointer| session.viewport_rect.contains(pointer));
-    if !over_viewport || session.exit_issues.is_some() {
+    if !session.pointer_over_viewport || session.exit_issues.is_some() {
         return;
     }
     ctx.input_mut(|input| {
@@ -1460,7 +1460,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
         app.error(tr!("Only the building being edited can be changed in 3D editing"));
     }
     let session = app.edit3d.as_mut().unwrap();
-    session.viewport_rect = rect;
+    session.pointer_over_viewport = response.hovered();
     let layer = &app.layers[layer_index];
     let dataset = &layer.dataset;
     let snapping = !ui.input(|input| input.modifiers.ctrl || input.modifiers.command);

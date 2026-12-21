@@ -540,9 +540,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/edit3d.rs": {
-    "mtime": 1797873668.4590394,
-    "seen": 1797873721.6469998,
-    "ast_hash": "3e0420525e6738d7d1acd91bfe112300",
+    "mtime": 1797874013.343489,
+    "seen": 1797874046.8844495,
+    "ast_hash": "4b67dac717bc4806a5c4047fb566946c",
     "semantic_hash": ""
   },
   "crates/app/src/polygons.rs": {

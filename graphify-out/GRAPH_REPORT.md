@@ -1,17 +1,17 @@
 # Graph Report - rosm  (2026-12-21)
 
 ## Corpus Check
-- 89 files · ~262,719 words
+- 89 files · ~262,724 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: (none) 5, .osm 2, .hbs 1)
 
 ## Summary
-- 2512 nodes · 6390 edges · 120 communities (93 shown, 27 thin omitted)
+- 2512 nodes · 6383 edges · 120 communities (93 shown, 27 thin omitted)
 - Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 504 edges (avg confidence: 0.69)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `89a735be`
+- Built from commit: `d1b4716a`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -556,7 +556,7 @@ Nodes (3): Severity, Error, Warning
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `App` connect `Ui` to `3D GPU Renderer`, `Action Enum`, `Building 3D Panel`, `imagery.rs`, `net.rs`, `Context`, `.layer`, `filters.rs`, `splash.rs`, `map.rs`, `edit3d.rs`, `Keymap`, `.run`, `measurement.rs`, `PanelId`, `imagery_sources.rs`, `hover_at`, `Gesture`, `tools_ui.rs`, `.ui`, `Kind`, `TagsState`, `panels.rs`, `download.rs`, `Primitive`, `relations.rs`, `Map2d`, `Issue`, `Kind`, `prim_row_label`, `.imagery_area_menu`, `NetMessage`, `tr`?**
-  _High betweenness centrality (0.216) - this node is a cross-community bridge._
+  _High betweenness centrality (0.244) - this node is a cross-community bridge._
 - **Are the 75 inferred relationships involving `DataSet` (e.g. with `add_geometry()` and `add_node()`) actually correct?**
   _`DataSet` has 75 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `Push`, `Rectangle`, `Polygon` to the rest of the system?**
@@ -564,7 +564,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `3D GPU Renderer` be split into smaller, more focused modules?**
   _Cohesion score 0.05679974034404414 - nodes in this community are weakly interconnected._
 - **Why does `DataSet` connect `2D Tile Renderer` to `labels.rs`, `formats.rs`, `Building 3D Panel`, `api/src/lib.rs`, `validate.rs`, `osm/src/lib.rs`, `join_areas.rs`, `net.rs`, `Context`, `3D Scene Builder`, `filters.rs`, `sync.rs`, `map.rs`, `read_osm`, `mesher.rs`, `edit3d.rs`, `ops.rs`, `measurement.rs`, `s3db.rs`, `Gesture`, `.ui`, `tag_checker.rs`, `Point2`, `TagsState`, `panels.rs`, `Ui`, `osm/src/lib.rs`, `Primitive`, `relations.rs`, `Test`, `Issue`, `prim_row_label`, `fetch`, `plan_volume`, `review.rs`, `dataset_from_xml`, `kv_style`, `tools.rs`, `NetMessage`, `Local`, `mock_server`, `Stroke`, `CrossingKind`, `check_tags`?**
-  _High betweenness centrality (0.204) - this node is a cross-community bridge._
+  _High betweenness centrality (0.175) - this node is a cross-community bridge._
 - **Are the 67 inferred relationships involving `Primitive` (e.g. with `join()` and `join_areas()`) actually correct?**
   _`Primitive` has 67 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Action Enum` be split into smaller, more focused modules?**
