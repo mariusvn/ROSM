@@ -43,6 +43,8 @@ const GRAB_PIXELS: f32 = 8.0;
 const HATCH_SPACING: f64 = 1.5;
 /// Two points this close (metres) are the same node.
 const SAME_POINT: f64 = 0.01;
+/// Pieces of an addition thinner than this (metres) are strips left along a part the drawing missed.
+const SLIVER_WIDTH: f64 = 0.3;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
@@ -943,56 +945,103 @@ fn snap_value(raw: f64, scale: f64, candidates: &[f64], strong: Option<f64>, ste
     }
 }
 
-/// A point on the plane at height `z` under the pointer, snapped to the nodes, midpoints and sides of the building,
-/// else to the directions of its walls from `from`. `exclude`: nodes being moved (they snap to nothing of theirs).
-fn snapped_point(projection: &Projection, model: &Model, pointer: Pos2, z: f64, from: Option<Point2>, snapping: bool, exclude: &[u32]) -> Option<Point2> {
-    let raw = projection.on_plane(pointer, z)?;
-    if !snapping {
-        return Some(raw);
-    }
-    let pixels = |point: Point2| projection.project([point[0], point[1], z]).map_or(f32::MAX, |at| (at - pointer).length());
-    let nodes = model.positions.iter().filter(|(node, _)| !exclude.contains(node));
-    if let Some((_, &at)) = nodes.filter(|(_, at)| pixels(**at) < SNAP_PIXELS).min_by(|a, b| pixels(*a.1).total_cmp(&pixels(*b.1))) {
-        return Some(at);
-    }
-    let edges: Vec<(u32, u32, Point2, Point2)> = model.edges.iter().filter(|(a, b)| !exclude.contains(a) && !exclude.contains(b)).map(|&(a, b)| (a, b, model.at(a), model.at(b))).collect();
-    let midpoints = edges.iter().map(|&(_, _, a_at, b_at)| [(a_at[0] + b_at[0]) / 2.0, (a_at[1] + b_at[1]) / 2.0]);
-    if let Some(midpoint) = midpoints.filter(|&point| pixels(point) < SNAP_PIXELS).min_by(|&x, &y| pixels(x).total_cmp(&pixels(y))) {
-        return Some(midpoint);
-    }
-    // along a wall from the previous corner, or square to it
-    if let Some(from) = from {
-        let (dx, dy) = (raw[0] - from[0], raw[1] - from[1]);
-        if dx.hypot(dy) > 0.1 {
-            let angle = dy.atan2(dx);
-            let best = edges
-                .iter()
-                .flat_map(|&(_, _, a, b)| {
-                    let wall = (b[1] - a[1]).atan2(b[0] - a[0]);
-                    [wall, wall + std::f64::consts::FRAC_PI_2]
-                })
-                .map(|direction| {
-                    let difference = (angle - direction).rem_euclid(std::f64::consts::PI);
-                    (direction, difference.min(std::f64::consts::PI - difference))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((direction, _)) = best.filter(|&(_, difference)| difference < 3f64.to_radians()) {
-                let along = dx * direction.cos() + dy * direction.sin();
-                let snapped = [from[0] + along * direction.cos(), from[1] + along * direction.sin()];
-                if pixels(snapped) < SNAP_PIXELS * 2.0 {
-                    return Some(snapped);
-                }
-            }
+/// What a point on a plane was snapped to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SnapKind {
+    Node,
+    Midpoint,
+    Edge,
+    /// In line with a wall (or square to it) from the previous corner.
+    Direction,
+    /// In line with a wall from the previous corner, and on a side.
+    Crossing,
+    Free,
+}
+
+impl SnapKind {
+    fn label(self) -> Option<&'static str> {
+        match self {
+            SnapKind::Node => Some(tr!("Node")),
+            SnapKind::Midpoint => Some(tr!("Midpoint")),
+            SnapKind::Edge => Some(tr!("On edge")),
+            SnapKind::Direction => Some(tr!("In line with a wall")),
+            SnapKind::Crossing => Some(tr!("In line with a wall, on edge")),
+            SnapKind::Free => None,
         }
     }
-    let on_edges = edges.iter().map(|&(_, _, a_at, b_at)| {
-        let t = osm::distance_to_segment(raw, a_at, b_at).1;
-        [a_at[0] + (b_at[0] - a_at[0]) * t, a_at[1] + (b_at[1] - a_at[1]) * t]
-    });
-    if let Some(point) = on_edges.filter(|&point| pixels(point) < SNAP_PIXELS).min_by(|&x, &y| pixels(x).total_cmp(&pixels(y))) {
-        return Some(point);
+}
+
+/// Where a line from `from` along `direction` (unit) crosses segment a–b, if it does.
+fn line_crosses_segment(from: Point2, direction: Point2, a: Point2, b: Point2) -> Option<Point2> {
+    let side = [b[0] - a[0], b[1] - a[1]];
+    let denominator = direction[0] * side[1] - direction[1] * side[0];
+    if denominator.abs() < 1e-9 {
+        return None;
     }
-    Some(raw)
+    let to_a = [a[0] - from[0], a[1] - from[1]];
+    let u = (to_a[0] * direction[1] - to_a[1] * direction[0]) / denominator;
+    (-1e-9..=1.0 + 1e-9).contains(&u).then(|| [a[0] + side[0] * u, a[1] + side[1] * u])
+}
+
+/// A point on the plane at height `z` under the pointer, snapped to (in that order) the nodes, the midpoints of the
+/// sides of the building, a side where it crosses the line of a wall from `from`, a side, the line of a wall.
+/// `exclude`: nodes being moved (they snap to nothing of theirs).
+fn snapped_point(projection: &Projection, model: &Model, pointer: Pos2, z: f64, from: Option<Point2>, snapping: bool, exclude: &[u32]) -> Option<(Point2, SnapKind)> {
+    let raw = projection.on_plane(pointer, z)?;
+    if !snapping {
+        return Some((raw, SnapKind::Free));
+    }
+    let pixels = |point: Point2| projection.project([point[0], point[1], z]).map_or(f32::MAX, |at| (at - pointer).length());
+    let nearest = |points: &mut dyn Iterator<Item = Point2>, reach: f32| points.filter(|&point| pixels(point) < reach).min_by(|&x, &y| pixels(x).total_cmp(&pixels(y)));
+    let nodes = model.positions.iter().filter(|(node, _)| !exclude.contains(node)).map(|(_, &at)| at);
+    if let Some(at) = nearest(&mut nodes.into_iter(), SNAP_PIXELS) {
+        return Some((at, SnapKind::Node));
+    }
+    let edges: Vec<(Point2, Point2)> = model.edges.iter().filter(|(a, b)| !exclude.contains(a) && !exclude.contains(b)).map(|&(a, b)| (model.at(a), model.at(b))).collect();
+    if let Some(at) = nearest(&mut edges.iter().map(|&(a, b)| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]), SNAP_PIXELS) {
+        return Some((at, SnapKind::Midpoint));
+    }
+    // the line of a wall (or square to one) through the previous corner, when the pointer runs nearly along it
+    let line = from.and_then(|from| {
+        let (dx, dy) = (raw[0] - from[0], raw[1] - from[1]);
+        if dx.hypot(dy) <= 0.1 {
+            return None;
+        }
+        let angle = dy.atan2(dx);
+        let (direction, difference) = edges
+            .iter()
+            .flat_map(|&(a, b)| {
+                let wall = (b[1] - a[1]).atan2(b[0] - a[0]);
+                [wall, wall + std::f64::consts::FRAC_PI_2]
+            })
+            .map(|direction| {
+                let difference = (angle - direction).rem_euclid(std::f64::consts::PI);
+                (direction, difference.min(std::f64::consts::PI - difference))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (difference < 3f64.to_radians()).then(|| (from, [direction.cos(), direction.sin()]))
+    });
+    if let Some((from, direction)) = line {
+        let crossings = edges.iter().filter_map(|&(a, b)| line_crosses_segment(from, direction, a, b)).filter(|point| roofs::dist2(*point, from) > 1e-4);
+        if let Some(at) = nearest(&mut crossings.into_iter(), SNAP_PIXELS * 1.5) {
+            return Some((at, SnapKind::Crossing));
+        }
+    }
+    let on_edges = edges.iter().map(|&(a, b)| {
+        let t = osm::distance_to_segment(raw, a, b).1;
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    });
+    if let Some(at) = nearest(&mut on_edges.into_iter(), SNAP_PIXELS) {
+        return Some((at, SnapKind::Edge));
+    }
+    if let Some((from, direction)) = line {
+        let along = (raw[0] - from[0]) * direction[0] + (raw[1] - from[1]) * direction[1];
+        let at = [from[0] + direction[0] * along, from[1] + direction[1] * along];
+        if pixels(at) < SNAP_PIXELS * 2.0 {
+            return Some((at, SnapKind::Direction));
+        }
+    }
+    Some((raw, SnapKind::Free))
 }
 
 /// The four corners of the rectangle on side a→b reaching to the side through `c`.
@@ -1149,6 +1198,12 @@ fn building_axis(model: &Model) -> Point2 {
     }
 }
 
+/// Mean width of a ring: twice its area over its perimeter (a strip's width, half a square's side).
+fn thickness(ring: &[Point2]) -> f64 {
+    let perimeter: f64 = (0..ring.len()).map(|i| roofs::dist2(ring[i], ring[(i + 1) % ring.len()]).sqrt()).sum();
+    if perimeter > 0.0 { 2.0 * ring_area(ring) / perimeter } else { 0.0 }
+}
+
 /// Outer rings of the shapes, holes cut away, slivers dropped.
 fn pieces_of(shapes: Vec<polygons::Shape>, axis: Point2) -> Vec<Vec<Point2>> {
     polygons::without_holes(shapes, axis).into_iter().filter(|shape| polygons::area(shape) >= 0.1).map(|mut shape| shape.swap_remove(0)).collect()
@@ -1167,7 +1222,9 @@ fn plan_volume(dataset: &DataSet, model: &Model, op: &VolumeOp) -> Result<Volume
             let taken: Vec<polygons::Shape> = model.parts.iter().filter(|part| part.min.max(*base) + 0.05 < part.top.min(*top)).map(|part| part_shape(model, part)).collect();
             let inside = polygons::intersection(&[vec![ring.clone()]], &model.footprints);
             let free = polygons::difference(&inside, &polygons::union(&taken));
-            for piece in pieces_of(free, axis) {
+            // a strip left along a part the drawing just missed is not a part, unless the drawing is that thin itself
+            let thinnest = SLIVER_WIDTH.min(thickness(ring) * 0.9);
+            for piece in pieces_of(free, axis).into_iter().filter(|piece| thickness(piece) >= thinnest) {
                 plan.pieces.push(Piece { ring: Some(piece), tags: PieceTags::New(*on_part), heights: Some((*base, *top)), way: None });
             }
             if plan.pieces.is_empty() {
@@ -1585,6 +1642,8 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
     let mut hint: Option<String> = None;
     let mut refused_now: Option<String> = None;
     let mut preview: Option<(VolumeOp, VolumePlan)> = None;
+    // where the next corner goes (point, plane height, what it snapped to, previous corner): shown with a marker
+    let mut snap_shown: Option<(Point2, f64, SnapKind, Option<Point2>)> = None;
     let primary_drag_start = response.drag_started_by(egui::PointerButton::Primary) && !alt;
     let primary_click = response.clicked_by(egui::PointerButton::Primary) && !alt;
     let drag_pointer = response.interact_pointer_pos().or(pointer);
@@ -1636,7 +1695,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 Some(Gesture::Vertex { node, z, slide, wrote }) => {
-                    if let Some(at) = drag_pointer.and_then(|at| snapped_point(&projection, model, at, *z, None, snapping, &[*node])) {
+                    if let Some((at, _)) = drag_pointer.and_then(|at| snapped_point(&projection, model, at, *z, None, snapping, &[*node])) {
                         let mut target = at;
                         // a node on a side of the outline stays on that side
                         if let Some((start, end)) = slide {
@@ -1659,7 +1718,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 }
                 Some(Gesture::Wall { wall, anchor, z, moves, wrote }) => {
                     let exclude = [wall.a.0, wall.b.0];
-                    if let Some(at) = drag_pointer.and_then(|at| snapped_point(&projection, model, at, *z, None, snapping, &exclude)) {
+                    if let Some((at, _)) = drag_pointer.and_then(|at| snapped_point(&projection, model, at, *z, None, snapping, &exclude)) {
                         let offset = (at[0] - anchor[0]) * wall.normal[0] + (at[1] - anchor[1]) * wall.normal[1];
                         let new_positions = pushed(moves, wall.normal, offset);
                         hint = Some(tr!("Wall moved by {distance} m", distance = b3d::quick::fmt((offset * 100.0).round() / 100.0)).to_string());
@@ -1721,6 +1780,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 Some(Gesture::Footprint { corners, base, on_part }) => {
                     let from = corners.last().copied();
                     let placed = pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[]));
+                    snap_shown = placed.map(|(at, kind)| (at, *base, kind, from));
                     let closing = polygon && corners.len() >= 3 && pointer.zip(projection.project([corners[0][0], corners[0][1], *base])).is_some_and(|(at, first)| (at - first).length() < SNAP_PIXELS);
                     hint = Some(match (polygon, corners.len()) {
                         (true, count) if count >= 3 => tr!("Click: next corner · the first corner closes"),
@@ -1732,7 +1792,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                     let top = (*base + b3d::s3db::LEVEL).min(model.ceiling);
                     if primary_click && closing {
                         next_gesture = Some(Some(Gesture::FootprintTop { corners: corners.clone(), base: *base, on_part: *on_part, top }));
-                    } else if let (true, Some(at)) = (primary_click, placed) {
+                    } else if let (true, Some((at, _))) = (primary_click, placed) {
                         corners.push(at);
                         if !polygon && corners.len() == 3 {
                             let rectangle = rectangle_from(corners[0], corners[1], corners[2]).to_vec();
@@ -1791,10 +1851,10 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                             None => tr!("Click: first corner, on the floor"),
                         }
                         .to_string());
-                        if primary_click {
-                            if let Some(at) = snapped_point(&projection, model, at, base, None, snapping, &[]) {
-                                next_gesture = Some(Some(Gesture::Footprint { corners: vec![at], base, on_part }));
-                            }
+                        let placed = snapped_point(&projection, model, at, base, None, snapping, &[]);
+                        snap_shown = placed.map(|(at, kind)| (at, base, kind, None));
+                        if let (true, Some((at, _))) = (primary_click, placed) {
+                            next_gesture = Some(Some(Gesture::Footprint { corners: vec![at], base, on_part }));
                         }
                     } else if let (Some(wall), Some(at)) = (wall, pointer) {
                         hint = Some(tr!("Click: first corner on this wall").to_string());
@@ -1997,17 +2057,14 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
             _ => {}
         },
         Some(Gesture::Footprint { corners, base, .. }) => {
-            let from = corners.last().copied();
-            let next = pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[]));
             let mut points: Vec<Point2> = corners.clone();
-            if let Some(at) = next {
+            if let Some((at, ..)) = snap_shown {
                 if session.tool == Tool::Rectangle && corners.len() == 2 {
                     points = rectangle_from(points[0], points[1], at).to_vec();
                     points.push(points[0]);
                 } else {
                     points.push(at);
                 }
-                corner_marker(at, *base);
             }
             for pair in points.windows(2) {
                 line([pair[0][0], pair[0][1], *base], [pair[1][0], pair[1][1], *base], highlight);
@@ -2034,6 +2091,9 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
             None => draw_box(&projection, &painter, &wall_rectangle_corners(wall, *along, *depth), heights[0], heights[1], REFUSED_COLOUR, &line),
         },
         _ => {}
+    }
+    if let Some((at, z, kind, from)) = snap_shown {
+        draw_snap(&projection, &painter, at, z, kind, from);
     }
     // the hint next to the pointer
     if let (Some(text), Some(at)) = (refused_now.as_ref().or(hint.as_ref()), pointer) {
@@ -2095,6 +2155,51 @@ fn draw_box(projection: &Projection, painter: &egui::Painter, ring: &[Point2], b
     let top_face: Vec<Pos2> = ring.iter().filter_map(|point| projection.project([point[0], point[1], top])).collect();
     if top_face.len() == ring.len() && roofs::convex(ring) {
         painter.add(egui::Shape::convex_polygon(top_face, colour.gamma_multiply(0.25), Stroke::NONE));
+    }
+}
+
+/// The marker of a snapped corner: its shape and colour say what it snapped to (as SketchUp's), its name next to it,
+/// and the wall line it follows from the previous corner.
+fn draw_snap(projection: &Projection, painter: &egui::Painter, at: Point2, z: f64, kind: SnapKind, from: Option<Point2>) {
+    let Some(screen) = projection.project([at[0], at[1], z]) else { return };
+    const NODE: Color32 = Color32::from_rgb(0x43, 0xC0, 0x5A);
+    const MIDPOINT: Color32 = Color32::from_rgb(0x2B, 0xC4, 0xF0);
+    const EDGE: Color32 = Color32::from_rgb(0xF0, 0x4A, 0x4A);
+    const LINE: Color32 = Color32::from_rgb(0xD0, 0x5C, 0xF0);
+    if let (Some(from), SnapKind::Direction | SnapKind::Crossing) = (from, kind) {
+        if let Some(start) = projection.project([from[0], from[1], z]) {
+            painter.add(egui::Shape::dashed_line(&[start, screen], Stroke::new(1.5, LINE), 6.0, 4.0));
+        }
+    }
+    let outline = Stroke::new(1.5, Color32::BLACK);
+    match kind {
+        SnapKind::Node => {
+            painter.rect_filled(Rect::from_center_size(screen, Vec2::splat(9.0)), 1.0, NODE);
+            painter.rect_stroke(Rect::from_center_size(screen, Vec2::splat(9.0)), 1.0, outline, egui::StrokeKind::Outside);
+        }
+        SnapKind::Midpoint => {
+            painter.circle_filled(screen, 5.0, MIDPOINT);
+            painter.circle_stroke(screen, 5.0, outline);
+        }
+        SnapKind::Edge => {
+            painter.circle_stroke(screen, 6.0, Stroke::new(2.5, EDGE));
+        }
+        SnapKind::Crossing => {
+            painter.circle_filled(screen, 5.0, EDGE);
+            painter.circle_stroke(screen, 7.0, Stroke::new(1.5, LINE));
+        }
+        SnapKind::Direction => {
+            painter.circle_stroke(screen, 5.0, Stroke::new(2.0, LINE));
+        }
+        SnapKind::Free => {
+            painter.circle_stroke(screen, 5.0, Stroke::new(1.5, HOVER_COLOUR));
+        }
+    }
+    if let Some(label) = kind.label() {
+        let galley = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.0), Color32::WHITE);
+        let position = screen + Vec2::new(10.0, -galley.size().y - 8.0);
+        painter.rect_filled(Rect::from_min_size(position - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0)), 3.0, Color32::from_black_alpha(160));
+        painter.galley(position, galley, Color32::WHITE);
     }
 }
 
@@ -2422,6 +2527,34 @@ mod tests {
         assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: vec![[1.0, 1.0], [4.0, 1.0], [4.0, 4.0], [1.0, 4.0]], base: 0.0, top: 3.0, on_part: None }).is_err());
         assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: ring.clone(), base: 0.0, top: 13.0, on_part: None }).is_err());
         assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: vec![[5.0, 5.0], [9.0, 9.0], [9.0, 5.0], [5.0, 9.0]], base: 0.0, top: 3.0, on_part: None }).is_err());
+    }
+
+    #[test]
+    fn a_missed_wall_leaves_no_strip() {
+        let (dataset, _, _, model) = building(&[(LEFT, FLAT_PART)]);
+        // drawn over the left part, 15 cm past it: nothing is left to build
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: vec![[0.2, 0.0], [5.15, 0.0], [5.15, 10.0], [0.2, 10.0]], base: 0.0, top: 6.0, on_part: None }).is_err());
+        // a column drawn that thin on purpose stays
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: vec![[7.0, 7.0], [7.4, 7.0], [7.4, 7.4], [7.0, 7.4]], base: 0.0, top: 6.0, on_part: None }).is_ok());
+    }
+
+    #[test]
+    fn snapping_order_on_a_plane() {
+        let model = model_left_half();
+        // looking down on the building
+        let camera = Camera { yaw: 0.0, pitch: 89f32.to_radians(), distance: 30.0, target: [5.0, 5.0, 0.0] };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let projection = Projection::new(&camera, rect);
+        let snap = |point: Point2, from: Option<Point2>| snapped_point(&projection, &model, projection.project([point[0], point[1], 0.0]).unwrap(), 0.0, from, true, &[]).unwrap();
+        assert_eq!(snap([5.0, 0.03], None).1, SnapKind::Node);
+        assert_eq!(snap([2.5, 10.05], None).1, SnapKind::Midpoint);
+        assert_eq!(snap([7.0, 9.97], None).1, SnapKind::Edge);
+        // straight up from (7.5, 4), parallel to the walls: onto the far side where the line crosses it
+        let (at, kind) = snap([7.52, 9.9], Some([7.5, 4.0]));
+        assert_eq!(kind, SnapKind::Crossing);
+        assert!((at[0] - 7.5).abs() < 1e-9 && (at[1] - 10.0).abs() < 1e-9, "{at:?}");
+        assert_eq!(snap([7.52, 7.0], Some([7.5, 4.0])).1, SnapKind::Direction);
+        assert_eq!(snapped_point(&projection, &model, projection.project([7.0, 9.97, 0.0]).unwrap(), 0.0, None, false, &[]).unwrap().1, SnapKind::Free);
     }
 
     #[test]

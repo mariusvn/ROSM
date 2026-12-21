@@ -215,4 +215,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Removing this corner would leave way {id} with fewer than 3 corners", "Supprimer ce coin laisserait le chemin {id} avec moins de 3 coins"),
     ("Imagery on tops", "Imagerie sur les dessus"),
     ("The imagery also on flat tops, seen from above as on the map: draw on them without guessing", "L'imagerie aussi sur les dessus plats, vue d'en haut comme sur la carte : pour dessiner dessus sans deviner"),
+    ("Node", "Nœud"),
+    ("Midpoint", "Milieu"),
+    ("On edge", "Sur l'arête"),
+    ("In line with a wall", "Dans l'axe d'un mur"),
+    ("In line with a wall, on edge", "Dans l'axe d'un mur, sur l'arête"),
 ];
