@@ -61,3 +61,19 @@ icons = ["assets/logo/rosm.ico", "assets/logo/rosm-32.png", "assets/logo/rosm-12
 # sealed, and macOS calls a downloaded rosm.app "damaged" with no way to open it.
 [package.metadata.packager.macos]
 signing-identity = "-"
+
+# libraries opened at run time, not linked: the window (Wayland or X11), the keyboard map, the GPU (Vulkan, else
+# EGL) and the keychain (D-Bus). Without them rosm stops at start-up (NoWaylandLib…).
+[package.metadata.packager.deb]
+depends = [
+    "libdbus-1-3",
+    "libwayland-client0",
+    "libwayland-cursor0",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libx11-6",
+    "libxcursor1",
+    "libxrandr2",
+    "libxi6",
+    "libvulkan1 | libegl1",
+]
