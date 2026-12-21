@@ -31,6 +31,13 @@ The project is young and nothing has been released as a stable version yet.
 - **Imagery**: XYZ/TMS backgrounds with a disk cache, custom sources and offset.
 - **3D view**: buildings in the Simple 3D Buildings scheme, with 14 roof shapes, shadows and ambient occlusion.
   A "3D Building" panel edits height, roof, direction and slope.
+- **3D building editing**: an "Edit in 3D" mode, SketchUp style, for a building's `building:part`s.
+  - Parts are drawn as rectangles or polygons on the floor, on a top or on a wall, then pulled up to build or pushed
+    in to carve.
+  - Snapping goes to nodes, midpoints, edges and wall directions.
+  - Additions are clipped to the building's footprint and to the free space.
+  - There is also "Fill the rest" and merging of parts.
+  - On leaving, it checks coverage, heights and overlaps.
 - **OSM server**: OAuth 2.0 login (PKCE), downloading an area and uploading a changeset.
   Before uploading, rosm validates the changes, compares them with the server's current data (far moves,
   ways losing nodes, removed tags, deletions, objects changed meanwhile: each must be confirmed), fills the
