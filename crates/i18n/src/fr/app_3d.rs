@@ -212,4 +212,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{first} and {second} differ: {key}", "{first} et {second} diffèrent : {key}"),
     ("{part} is a multipolygon: it cannot be cut yet", "{part} est un multipolygone : il ne peut pas encore être découpé"),
     ("Merge", "Fusionner"),
+    ("Removing this corner would leave way {id} with fewer than 3 corners", "Supprimer ce coin laisserait le chemin {id} avec moins de 3 coins"),
 ];

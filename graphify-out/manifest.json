@@ -330,9 +330,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_3d.rs": {
-    "mtime": 1797873698.2655206,
-    "seen": 1797873721.6470354,
-    "ast_hash": "597be335494d6cf04e743cd9192e5210",
+    "mtime": 1797874148.8787608,
+    "seen": 1797874159.5206516,
+    "ast_hash": "47898783ec89d6ed8e35412e7954093b",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_dialogs.rs": {
@@ -540,9 +540,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/edit3d.rs": {
-    "mtime": 1797874013.343489,
-    "seen": 1797874046.8844495,
-    "ast_hash": "4b67dac717bc4806a5c4047fb566946c",
+    "mtime": 1797874112.2232766,
+    "seen": 1797874159.5206168,
+    "ast_hash": "9f565fcce04590ec6fb9998e87e40386",
     "semantic_hash": ""
   },
   "crates/app/src/polygons.rs": {

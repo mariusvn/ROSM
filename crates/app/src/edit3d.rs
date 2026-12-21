@@ -813,6 +813,16 @@ struct Hover {
     wall: Option<WallRef>,
 }
 
+impl Hover {
+    /// What a click selects: the node of a corner, else the part.
+    fn target(&self) -> Primitive {
+        match self.face {
+            Face::Vertex(node) => Primitive::Node(node),
+            _ => self.part,
+        }
+    }
+}
+
 /// The wall of `part` whose side is nearest to `point` (plan), with its outward normal.
 fn wall_at(model: &Model, part: &PartShape, point: Point2) -> Option<WallRef> {
     let mut best: Option<(f64, u32, u32)> = None;
@@ -1604,7 +1614,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                     _ => {}
                 }
                 if let Some(hover) = hover {
-                    effects.select = Some(Some(hover.part));
+                    effects.select = Some(Some(hover.target()));
                 }
             }
             match &mut session.gesture {
@@ -1662,8 +1672,8 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                         next_gesture = Some(None);
                     }
                 }
-                _ if primary_click && shift => effects.toggle_selected = hover.map(|hover| hover.part),
-                _ if primary_click => effects.select = Some(hover.map(|hover| hover.part)),
+                _ if primary_click && shift => effects.toggle_selected = hover.map(|hover| hover.target()),
+                _ if primary_click => effects.select = Some(hover.map(|hover| hover.target())),
                 _ => {
                     if let Some(hover) = hover {
                         hint = Some(match hover.face {
@@ -1896,6 +1906,14 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
     // the envelope stays visible behind the parts, faintly
     for ring in model.footprints.iter().flatten() {
         ring_at(ring, model.ceiling, Stroke::new(1.0, ENVELOPE_COLOUR.gamma_multiply(0.35)));
+    }
+    // selected corners: their vertical edges
+    for &prim in &layer.selection {
+        let Primitive::Node(node) = prim else { continue };
+        let Some(&at) = model.positions.get(&node) else { continue };
+        for part in model.parts.iter().filter(|part| part.rings.iter().flatten().any(|&n| n == node)) {
+            line([at[0], at[1], part.min], [at[0], at[1], part.wall_top], Stroke::new(3.0, crate::theme::SEL_ICON));
+        }
     }
     // hidden lines: every edge of the parts, through what is in front
     if session.hidden_lines {
@@ -2150,14 +2168,34 @@ fn apply(app: &mut App, layer_index: usize, local: Local, effects: Effects) {
     }
     if effects.delete_selected {
         let layer = &app.layers[layer_index];
-        let parts: Vec<Primitive> = layer.selection.iter().copied().filter(|&prim| mesher::is_part(&layer.dataset, prim)).collect();
-        if !parts.is_empty() {
-            app.op(tr!("Delete"), |edit, _| osm::ops::delete(edit, &parts));
+        let doomed: Vec<Primitive> = layer.selection.iter().copied().filter(|&prim| matches!(prim, Primitive::Node(_)) || mesher::is_part(&layer.dataset, prim)).collect();
+        match corner_deletion_refusal(&layer.dataset, &doomed) {
+            Some(reason) => app.error(reason),
+            None if !doomed.is_empty() => app.op(tr!("Delete"), |edit, _| osm::ops::delete(edit, &doomed)),
+            None => {}
         }
     }
     if effects.exit {
         request_exit(app);
     }
+}
+
+/// Why these nodes cannot be deleted, if they cannot: every closed way using them must keep 3 corners.
+fn corner_deletion_refusal(dataset: &DataSet, doomed: &[Primitive]) -> Option<String> {
+    let nodes: Vec<u32> = doomed.iter().filter_map(|&prim| if let Primitive::Node(node) = prim { Some(node) } else { None }).collect();
+    let mut ways: Vec<u32> = nodes.iter().flat_map(|&node| dataset.parent_ways(node)).collect();
+    ways.sort_unstable();
+    ways.dedup();
+    for way in ways.into_iter().filter(|&way| !doomed.contains(&Primitive::Way(way)) && dataset.ways[way as usize].is_closed()) {
+        let way_nodes = &dataset.ways[way as usize].nodes;
+        let mut corners: Vec<u32> = way_nodes[..way_nodes.len() - 1].iter().copied().filter(|node| !nodes.contains(node)).collect();
+        corners.sort_unstable();
+        corners.dedup();
+        if corners.len() < 3 {
+            return Some(tr!("Removing this corner would leave way {id} with fewer than 3 corners", id = dataset.meta(Primitive::Way(way)).id).to_string());
+        }
+    }
+    None
 }
 
 /// Bottom and top of every building in the scene, the floor and the ceiling: heights a gesture snaps to.
@@ -2436,6 +2474,18 @@ mod tests {
         assert_eq!(build_model(&dataset, outline, &local).parts.len(), 1);
         // the ends of the middle wall stay, on the straight sides: 6 corners and the closing node
         assert_eq!(dataset.ways[match merged[0] { Primitive::Way(way) => way, _ => unreachable!() } as usize].nodes.len(), 7);
+    }
+
+    #[test]
+    fn deleting_corners_keeps_three() {
+        let (dataset, _, _, model) = building(&[(LEFT, FLAT_PART)]);
+        let Primitive::Way(left) = model.parts[0].prim else { panic!() };
+        let corner = |i: usize| Primitive::Node(dataset.ways[left as usize].nodes[i]);
+        // each square keeps 3 corners without one of its own
+        assert!(corner_deletion_refusal(&dataset, &[corner(1)]).is_none());
+        assert!(corner_deletion_refusal(&dataset, &[corner(1), corner(2)]).is_some());
+        // the corner shared with the outline: both keep 3
+        assert!(corner_deletion_refusal(&dataset, &[corner(0)]).is_none());
     }
 
     #[test]
