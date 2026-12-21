@@ -895,7 +895,7 @@ fn party_walls(app: &App, painter: &egui::Painter) {
 }
 
 fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
-    let Some(layer) = app.layer() else { return };
+    let Some(layer) = app.layer().filter(|layer| layer.visible) else { return };
     let (dataset, view) = (&layer.dataset, &app.view);
     hatch_outside_downloaded(painter, view, &dataset.bounds);
     let visible_bbox = view.visible();
@@ -1016,8 +1016,13 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         }
     }
     let pointer_on_notes = app.colour_pick.is_none() && crate::notes::map_input(app, ui, &response);
+    // a hidden layer is not edited blind: only the modes that leave the data alone still work
+    let editing_hidden_layer = app.layer().is_some_and(|layer| !layer.visible) && !matches!(app.mode, Mode::Zoom | Mode::Measure);
+    if editing_hidden_layer && response.clicked_by(PointerButton::Primary) && !pointer_on_notes {
+        app.info(tr!("The active layer is hidden: show it in the Layers panel to edit it"));
+    }
     match app.mode {
-        _ if app.colour_pick.is_some() || pointer_on_notes => {}
+        _ if app.colour_pick.is_some() || pointer_on_notes || editing_hidden_layer => {}
         Mode::Select | Mode::Lasso => select_mode(app, ui, &response),
         Mode::Measure => app.measurement_mode(&response),
         Mode::Draw | Mode::BuildingPart => draw_mode(app, &response),
@@ -1030,7 +1035,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
     app.map.hover_text = None;
     if pointer_on_notes {
         app.map.hover_text = hover_pos.and_then(|at| crate::notes::hover_text(app, at));
-    } else if let (Some(at), Some(layer_index), Drag::None) = (hover_pos, app.active, &app.map.drag) {
+    } else if let (Some(at), Some(layer_index), Drag::None) = (hover_pos, app.active.filter(|&layer_index| app.layers[layer_index].visible), &app.map.drag) {
         let layer = &app.layers[layer_index];
         if let Some(&prim) = pick(&layer.dataset, &app.view, at, &layer.selection).first() {
             app.map.hover_text = Some(describe(&layer.dataset, &app.presets, prim));

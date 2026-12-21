@@ -3,6 +3,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("way", "way"),
     ("relation", "relation"),
     ("Add node", "Ajouter un nœud"),
+    ("The active layer is hidden: show it in the Layers panel to edit it", "Le calque actif est masqué : affichez-le dans le panneau Calques pour le modifier"),
     ("Move", "Déplacer"),
     ("Rotate", "Pivoter"),
     ("Scale", "Redimensionner"),
