@@ -67,6 +67,15 @@ impl App {
             ExtractNode => self.op(tr!("Extract Node"), tools::extract_node),
             ReplaceGeometry => self.op(tr!("Replace Geometry"), tools::replace_geometry),
             ReverseTerrace => self.op(tr!("Reverse House Numbers"), tools::reverse_terrace),
+            JoinAreas => self.op(tr!("Join overlapping Areas"), tools::join_areas),
+            AlignWayNodes => self.op(tr!("Align Way Nodes"), tools::align_way_nodes),
+            ReplaceMembership => self.op(tr!("Replace Membership"), tools::replace_membership),
+            UnglueRelation => self.unglue_relation(),
+            PasteRelations => self.paste_relations(),
+            BuildingShapeCircle | BuildingShapeRectangle => {
+                self.building_circle = action == BuildingShapeCircle;
+                self.map.building.clear();
+            }
             FollowLine => self.follow_line(),
             PastePrevTags => self.paste_prev_tags(),
             AddSource => self.add_source(),
@@ -139,6 +148,34 @@ impl App {
         if !created.is_empty() {
             layer.selection = created;
         }
+    }
+
+    /// Unglue Relation, then the copies are selected along with the originals, as in utilsplugin2.
+    fn unglue_relation(&mut self) {
+        let Some(layer) = self.layer() else { return self.op(tr!("Unglue Relation"), tools::unglue_relation) };
+        let (nodes_before, ways_before, relations_before) = (layer.dataset.nodes.len(), layer.dataset.ways.len(), layer.dataset.relations.len());
+        self.op(tr!("Unglue Relation"), tools::unglue_relation);
+        let Some(layer) = self.layer_mut() else { return };
+        let dataset = &layer.dataset;
+        let copies = (nodes_before as u32..dataset.nodes.len() as u32)
+            .map(Primitive::Node)
+            .chain((ways_before as u32..dataset.ways.len() as u32).map(Primitive::Way))
+            .chain((relations_before as u32..dataset.relations.len() as u32).map(Primitive::Relation))
+            .filter(|&prim| dataset.is_live(prim));
+        layer.selection.extend(copies);
+    }
+
+    /// Paste Relations: the objects of the last Copy that still exist in the active layer.
+    fn paste_relations(&mut self) {
+        let copied_ids = self.clipboard.as_ref().map(|clip| clip.copied.clone()).unwrap_or_default();
+        let copied: Vec<Primitive> = match self.layer() {
+            Some(layer) => copied_ids.iter().filter_map(|&(kind, id)| layer.dataset.by_id(kind, id)).filter(|&prim| layer.dataset.is_live(prim)).collect(),
+            None => Vec::new(),
+        };
+        if copied.is_empty() {
+            return self.error(tr!("Paste Relations: copy objects that are members of relations first"));
+        }
+        self.op(tr!("Paste Relations"), |edit, selection| tools::paste_relations(edit, selection, &copied));
     }
 
     /// F: while drawing along an existing way, adds its next node.
@@ -395,6 +432,20 @@ impl App {
         let Some(pointer) = response.interact_pointer_pos() else { return };
         let clicked_point = self.view.latlon_to_mercator(pointer);
         self.map.building.push(clicked_point);
+        if self.building_circle {
+            if let [first_side, opposite_side] = self.map.building[..] {
+                self.map.building.clear();
+                self.ensure_layer();
+                self.op_select_new(tr!("Draw Building"), |edit, _| {
+                    let diameter = [Primitive::Node(edit.add_node(first_side, osm::Tags::default())), Primitive::Node(edit.add_node(opposite_side, osm::Tags::default()))];
+                    tools::create_circle(edit, &diameter)?;
+                    let circle = edit.dataset().ways.len() as u32 - 1;
+                    edit.set_tag(Primitive::Way(circle), "building", Some("yes"));
+                    Ok(())
+                });
+            }
+            return;
+        }
         if self.map.building.len() < 3 {
             return;
         }
@@ -415,6 +466,16 @@ impl App {
         let stroke = Stroke::new(1.5_f32, crate::style::SEL);
         let pointer_mercator = self.view.latlon_to_mercator(hover_pos);
         let outline: Vec<Pos2> = match self.map.building[..] {
+            [first_side] if self.building_circle => {
+                let center = [(first_side[0] + pointer_mercator[0]) / 2.0, (first_side[1] + pointer_mercator[1]) / 2.0];
+                let radius = (pointer_mercator[0] - center[0]).hypot(pointer_mercator[1] - center[1]);
+                (0..=16)
+                    .map(|k| {
+                        let angle = k as f64 * std::f64::consts::TAU / 16.0;
+                        self.view.to_screen([center[0] + radius * angle.cos(), center[1] + radius * angle.sin()])
+                    })
+                    .collect()
+            }
             [first_corner] => vec![self.view.to_screen(first_corner), hover_pos],
             [first_corner, second_corner] => {
                 let corners = tools::building_corners(first_corner, second_corner, pointer_mercator);

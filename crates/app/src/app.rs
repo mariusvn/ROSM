@@ -90,6 +90,8 @@ pub struct Clip {
     center: [f64; 2],
     /// The tag text put on the system clipboard with the objects: other text there means tags were copied since.
     text: String,
+    /// The copied objects themselves, for Paste Relations.
+    pub(crate) copied: Vec<(osm::Kind, i64)>,
 }
 
 /// Full-width list row: label, and a weak note aligned right.
@@ -223,7 +225,7 @@ pub struct App {
     command_palette: Option<PaletteState>,
     pub preset_search: Option<PaletteState>,
     show_shortcuts: bool,
-    clipboard: Option<Clip>,
+    pub(crate) clipboard: Option<Clip>,
     autosave_dir: Option<PathBuf>,
     pub(crate) last_autosave: f64,
     /// Autosave files left by a previous session, offered for recovery at start.
@@ -260,6 +262,8 @@ pub struct App {
     custom_source_form: Option<CustomSourceForm>,
     /// Language saved in the settings, applied at the next start.
     pub(crate) language_at_next_start: i18n::Language,
+    /// Draw Buildings makes circles (two clicks: a diameter) instead of rectangles, as buildings_tools.
+    pub building_circle: bool,
     pub net: crate::net::Net,
     /// Last frame: (CPU time of our update in ms, tiles rebuilt).
     pub perf: (f32, usize),
@@ -374,6 +378,7 @@ impl App {
             imagery_offset_dialog_open: false,
             custom_source_form: None,
             language_at_next_start: saved_language.unwrap_or_else(i18n::language),
+            building_circle: false,
             net,
             perf: (0.0, 0),
             window_title: String::new(),
@@ -394,6 +399,7 @@ impl App {
             if let Some(storage) = cc.storage {
                 app.panels.restore(storage);
                 app.splash_at_start = storage.get_string("splash").as_deref() != Some("off");
+                app.building_circle = storage.get_string("building_shape").as_deref() == Some("circle");
                 app.recent_files = crate::splash::recent_files_from_string(&storage.get_string("recent_files").unwrap_or_default());
                 app.net.auto_source = storage.get_string("auto_source").as_deref() != Some("off");
                 if storage.get_string("remote_control").as_deref() == Some("on") && app.script.is_none() {
@@ -679,6 +685,7 @@ impl App {
                 [(nodes_bbox[0] + nodes_bbox[2]) / 2.0, (nodes_bbox[1] + nodes_bbox[3]) / 2.0]
             },
             text: tag_lines.join("\n"),
+            copied: layer.selection.iter().map(|&prim| (prim.kind(), dataset.meta(prim).id)).collect(),
         };
         // tags as text on the system clipboard, so they paste anywhere (and back with Ctrl+Shift+V)
         ctx.copy_text(clip.text.clone());
@@ -931,9 +938,6 @@ impl App {
                 }
             }).response);
             // same groups and order as JOSM's menus
-            let coming_soon = |ui: &mut Ui, label: &str| {
-                ui.add_enabled(false, Button::new(label)).on_disabled_hover_text(tr!("Coming soon"));
-            };
             menu_titles.push(ui.menu_button(tr!("Tools"), |ui| {
                 for action in [Split, Combine] {
                     self.menu_item(ui, action);
@@ -955,8 +959,7 @@ impl App {
                     self.menu_item(ui, action);
                 }
                 ui.separator();
-                coming_soon(ui, tr!("Join overlapping Areas"));
-                for action in [CreateMultipolygon, UpdateMultipolygon] {
+                for action in [JoinAreas, CreateMultipolygon, UpdateMultipolygon] {
                     self.menu_item(ui, action);
                 }
                 ui.separator();
@@ -966,25 +969,28 @@ impl App {
                 for action in [AddIntersections, SplitObject] {
                     self.menu_item(ui, action);
                 }
-                coming_soon(ui, tr!("Align Way Nodes"));
-                for action in [Symmetry, SplitAdjacent] {
+                for action in [AlignWayNodes, Symmetry, SplitAdjacent, UnglueRelation] {
                     self.menu_item(ui, action);
                 }
-                coming_soon(ui, tr!("Unglue Relation"));
                 ui.separator();
-                self.menu_item(ui, ReplaceGeometry);
-                coming_soon(ui, tr!("Replace Membership"));
-                for action in [ExtractNode, PastePrevTags, AddSource] {
+                for action in [ReplaceGeometry, ReplaceMembership, ExtractNode, PastePrevTags, AddSource, PasteRelations] {
                     self.menu_item(ui, action);
                 }
-                coming_soon(ui, tr!("Paste Relations"));
                 for action in [LatLonTool, CircleArc] {
                     self.menu_item(ui, action);
                 }
                 ui.separator();
                 self.menu_item(ui, DrawBuildings);
                 self.menu_item(ui, DrawBuildingPart);
-                coming_soon(ui, tr!("Building Drawing Modes"));
+                ui.menu_button(tr!("Draw buildings modes"), |ui| {
+                    for (action, circle) in [(BuildingShapeCircle, true), (BuildingShapeRectangle, false)] {
+                        let shortcut = self.keymap.text(ui.ctx(), action);
+                        if ui.add(Button::selectable(self.building_circle == circle, action.label()).shortcut_text(shortcut)).clicked() {
+                            self.pending.push(action);
+                            ui.close();
+                        }
+                    }
+                });
                 for action in [Terrace, ReverseTerrace] {
                     self.menu_item(ui, action);
                 }
@@ -1298,7 +1304,12 @@ impl App {
         } else if let Some((message, is_error)) = &self.status_message {
             (message.clone(), if *is_error { theme::ERROR } else { theme::MENU_TEXT })
         } else {
-            (self.mode.help().to_string(), theme::STATUS_TEXT)
+            let help = if self.mode == Mode::Building && self.building_circle {
+                tr!("Click one side of the circle, then the opposite side; Esc to cancel")
+            } else {
+                self.mode.help()
+            };
+            (help.to_string(), theme::STATUS_TEXT)
         };
         if busy {
             ui.put(egui::Rect::from_center_size(egui::pos2(cell_left + 14.0, ui.max_rect().center().y), egui::vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
@@ -1807,6 +1818,7 @@ impl eframe::App for App {
         self.imagery.store(storage);
         storage.set_string("theme", if crate::style::theme() == crate::style::Theme::Carto { "carto" } else { "josm" }.into());
         storage.set_string("language", self.language_at_next_start.code().into());
+        storage.set_string("building_shape", if self.building_circle { "circle" } else { "rectangle" }.into());
         storage.set_string("splash", if self.splash_at_start { "on" } else { "off" }.into());
         storage.set_string("auto_source", if self.net.auto_source { "on" } else { "off" }.into());
         storage.set_string("remote_control", if self.remote_control_enabled { "on" } else { "off" }.into());

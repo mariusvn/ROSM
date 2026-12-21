@@ -69,6 +69,13 @@ pub enum Action {
     DrawBuildingPart,
     Terrace,
     ReverseTerrace,
+    JoinAreas,
+    AlignWayNodes,
+    UnglueRelation,
+    ReplaceMembership,
+    PasteRelations,
+    BuildingShapeCircle,
+    BuildingShapeRectangle,
     Validate,
     Quick3d,
     Search,
@@ -81,7 +88,7 @@ pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, Upload,
-    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, Validate, Quick3d, ModeExtrude, Search, Preferences,
+    Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, Validate, Quick3d, ModeExtrude, Search, Preferences,
 ];
 
 impl Action {
@@ -153,6 +160,13 @@ impl Action {
             DrawBuildingPart => "Draw Building Part",
             Terrace => "Terrace a Building…",
             ReverseTerrace => "Reverse Terrace",
+            JoinAreas => "Join overlapping Areas",
+            AlignWayNodes => "Align Way Nodes",
+            UnglueRelation => "Unglue Relation",
+            ReplaceMembership => "Replace Membership",
+            PasteRelations => "Paste Relations",
+            BuildingShapeCircle => "Set building shape to circle",
+            BuildingShapeRectangle => "Set building shape to rectangle",
             Validate => "Validate Layer",
             Quick3d => "Quick 3D Entry",
             Search => "Search…",
@@ -238,6 +252,11 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(shift, Key::T), Terrace),
         (shortcut(ctrl | alt | shift, Key::V), ReverseTerrace),
         (shortcut(shift, Key::V), Validate),
+        (shortcut(shift, Key::J), JoinAreas),
+        (shortcut(shift, Key::L), AlignWayNodes),
+        (shortcut(alt | shift, Key::G), UnglueRelation),
+        (shortcut(alt, Key::Z), BuildingShapeCircle),
+        (shortcut(alt, Key::R), BuildingShapeRectangle),
         (shortcut(alt | shift, Key::B), Quick3d),
     ]
 }

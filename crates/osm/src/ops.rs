@@ -436,7 +436,7 @@ pub fn merged_tags(edit: &mut Edit, prims: &[Primitive]) -> Tags {
 }
 
 /// The primitive with the smallest positive (already uploaded) id, else the first one.
-fn oldest_primitive(dataset: &DataSet, prims: &[Primitive]) -> Primitive {
+pub(crate) fn oldest_primitive(dataset: &DataSet, prims: &[Primitive]) -> Primitive {
     *prims.iter().filter(|prim| dataset.meta(**prim).id > 0).min_by_key(|prim| dataset.meta(**prim).id).unwrap_or(&prims[0])
 }
 
