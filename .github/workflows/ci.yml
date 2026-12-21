@@ -29,7 +29,16 @@ jobs:
       - name: Package
         shell: bash
         working-directory: crates/app
-        run: cargo packager --release --formats ${{ matrix.os == 'windows-latest' && 'wix' || matrix.os == 'macos-latest' && 'app,dmg' || 'deb,appimage' }}
+        run: cargo packager --release --formats ${{ matrix.os == 'windows-latest' && 'wix' || matrix.os == 'macos-latest' && 'app,dmg' || 'deb' }}
+      # cargo-packager downloads its AppRun with mode 0744, which appimagetool refuses (other users could not run
+      # it): a first try fetches it, then it is made executable for all and the AppImage is packaged again
+      - name: Package AppImage
+        if: runner.os == 'Linux'
+        working-directory: crates/app
+        run: |
+          cargo packager --release --formats appimage || true
+          chmod a+rx ~/.cache/.cargo-packager/AppImage/AppRun-x86_64
+          cargo packager --release --formats appimage
       - uses: actions/upload-artifact@v7
         with:
           name: rosm-${{ matrix.os }}
