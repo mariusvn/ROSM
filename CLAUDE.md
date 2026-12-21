@@ -46,3 +46,33 @@ graphify update .
 ```
 
 `crates/app/assets/` (SVG icons) is excluded from the graph through `.graphifyignore`.
+
+## Bumping the version and publishing a release
+
+Versions follow semver below 1.0: a patch (`0.2.0` → `0.2.1`) for fixes and small additions, a minor
+(`0.2.x` → `0.3.0`) for a set of new features. When the requested number is unusual (a jump to `1.x`), ask.
+
+1. **Set the version in every place**, all to the same number:
+   - `VERSION` at the root: the version the app shows (welcome screen) and sends to OSM servers, read by
+     `api::VERSION` (`crates/api/src/lib.rs`). Easy to forget: the crates' versions are not shown anywhere.
+   - `version = "…"` on line 3 of every `crates/*/Cargo.toml` (api, app, b3d, i18n, osm, presets).
+   - `Cargo.lock`: run `cargo build` so it follows.
+2. **Commit** these files alone as `Version X.Y.Z`.
+3. **Tag** that commit with an annotated tag: `git tag -a vX.Y.Z -m "rosm X.Y.Z"`, then push the branch and the
+   tag (`git push`, `git push origin vX.Y.Z`). If the tag has to move to a later commit, `git tag -f -a` and
+   `git push -f origin vX.Y.Z`.
+4. **Wait for CI** on the tag (`.github/workflows/ci.yml` runs on every push): `gh run list`, then
+   `gh run watch <id> --exit-status`. Both jobs (Windows, macOS) must pass; they build the installers.
+5. **Download the installers** of that run: `gh run download <id> -D <scratch folder>`. Only two files go in
+   the release: `rosm_X.Y.Z_x64_en-US.msi` (Windows) and `rosm_X.Y.Z_aarch64.dmg` (macOS), not the bare
+   binaries.
+6. **Write the notes** in the format of the earlier releases (`gh release view v0.2.0` to see one):
+   - one sentence saying what kind of release it is;
+   - the same `> [!WARNING]` block on rosm not being stable software;
+   - `## New` and/or `## Fixed`: user-facing changes since the previous tag (`git log vPREV..vX.Y.Z`), in
+     the interface's words, platform-specific items prefixed with **Windows** / **macOS**;
+   - `## Installers`: the two files, with the macOS note (not signed or notarised: right-click → Open);
+   - a last line linking to the [0.1.0 notes](https://github.com/mariusvn/ROSM/releases/tag/v0.1.0) for the
+     features.
+7. **Publish**: `gh release create vX.Y.Z --verify-tag --title "rosm X.Y.Z" --notes-file notes.md <msi> <dmg>`.
+   It becomes the latest release.
