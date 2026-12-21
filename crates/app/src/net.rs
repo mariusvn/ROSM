@@ -287,14 +287,30 @@ impl App {
         });
     }
 
-    /// Downloads objects by id (remote control `load_object`), into the active layer or a new one.
-    pub fn load_objects(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, new_layer: bool) {
+    /// Downloads objects by id (remote control `load_object`, Download Object), into the active layer or a new one.
+    pub fn load_objects(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, new_layer: bool, relation_members: bool) {
         let target_layer_uid = if new_layer { None } else { self.layer().map(|layer| layer.uid.clone()) };
+        self.load_objects_into(ctx, objects, target_layer_uid, relation_members);
+    }
+
+    /// Downloads objects by id into the layer `target_layer_uid` (None: a new layer).
+    pub fn load_objects_into(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, target_layer_uid: Option<String>, relation_members: bool) {
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
-        self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_objects(&server, token.as_deref(), &objects) {
+        self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_objects(&server, token.as_deref(), &objects, relation_members) {
             Ok(data) => NetMessage::Downloaded { target_layer_uid, data },
             Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
         });
+    }
+
+    /// Downloads the members of the selected relations into the active layer (JOSM's "Download members").
+    pub fn download_members(&mut self, ctx: &egui::Context) {
+        let Some(layer) = self.layer() else { return };
+        let relations: Vec<(osm::Kind, i64)> =
+            layer.selection.iter().filter(|prim| matches!(prim, osm::Primitive::Relation(_))).map(|&prim| (osm::Kind::Relation, layer.dataset.meta(prim).id)).filter(|&(_, id)| id > 0).collect();
+        if relations.is_empty() {
+            return self.info(tr!("Select a relation already on the server first"));
+        }
+        self.load_objects(ctx, relations, false, true);
     }
 
     /// Opens an .osm file from the web as a new layer (remote control `import`).
@@ -373,7 +389,7 @@ impl App {
         self.net.spawn(ctx, &busy_text, move || match api::upload(&server, &token, &prepared, &changeset_tags) {
             Ok(uploaded) => NetMessage::Uploaded { layer_uid, uploaded },
             Err(e) => match (e.downcast_ref::<api::Conflict>(), e.downcast_ref::<api::Unknown>()) {
-                (Some(conflict), _) => NetMessage::Conflict { layer_uid, conflict: conflict.clone(), server_data: api::fetch(&server, Some(&token), conflict.kind, conflict.id).ok() },
+                (Some(conflict), _) => NetMessage::Conflict { layer_uid, conflict: conflict.clone(), server_data: api::fetch(&server, Some(&token), conflict.kind, conflict.id, false).ok() },
                 (_, Some(unknown)) => NetMessage::Unknown { layer_uid, unknown: unknown.clone() },
                 _ => NetMessage::UploadFailed(tr!("Upload: {error}", error = format!("{e:#}"))),
             },

@@ -58,8 +58,14 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// "way123", "w123", "node4", "n4", "relation5", "r5".
-fn parse_object(text: &str) -> Option<(Kind, i64)> {
+/// "way123", "w123", "node4", "n4", "relation5", "r5", "way/123", "https://www.openstreetmap.org/way/123".
+pub fn parse_object(text: &str) -> Option<(Kind, i64)> {
+    let lowercase = text.to_lowercase();
+    let mut segments = lowercase.trim_end_matches('/').rsplit('/');
+    let text = &match (segments.next(), segments.next()) {
+        (Some(id), Some(kind)) => format!("{kind}{id}"),
+        _ => lowercase.clone(),
+    };
     let digits_at = text.find(|c: char| c.is_ascii_digit() || c == '-')?;
     let kind = match &text[..digits_at] {
         "n" | "node" => Kind::Node,
@@ -159,9 +165,9 @@ fn serve(mut stream: TcpStream, sender: &Sender<Request>, ctx: &egui::Context) {
 pub struct Remote {
     receiver: Option<Receiver<Request>>,
     /// Objects to select once the download that asked for them is in.
-    pending_select: Vec<(Kind, i64)>,
+    pub(crate) pending_select: Vec<(Kind, i64)>,
     /// Then zoom to them (`load_object`).
-    zoom_to_selection: bool,
+    pub(crate) zoom_to_selection: bool,
 }
 
 impl Remote {
@@ -228,7 +234,7 @@ impl App {
                     self.remote.zoom_to_selection = false;
                 }
                 Command::LoadObjects { objects, new_layer } => {
-                    self.load_objects(ctx, objects.clone(), new_layer || self.active.is_none());
+                    self.load_objects(ctx, objects.clone(), new_layer || self.active.is_none(), false);
                     self.remote.pending_select = objects;
                     self.remote.zoom_to_selection = true;
                 }
@@ -257,6 +263,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_objects_and_urls() {
+        assert_eq!(parse_object("https://www.openstreetmap.org/way/123"), Some((Kind::Way, 123)));
+        assert_eq!(parse_object("relation/5/"), Some((Kind::Relation, 5)));
+        assert_eq!(parse_object("N4"), Some((Kind::Node, 4)));
+        assert_eq!(parse_object("4"), None);
+    }
 
     #[test]
     fn parses_josm_commands() {

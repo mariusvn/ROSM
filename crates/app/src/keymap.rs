@@ -47,6 +47,8 @@ pub enum Action {
     Logout,
     Download,
     DownloadNew,
+    DownloadObject,
+    DownloadMembers,
     Upload,
     Distribute,
     Mirror,
@@ -91,7 +93,7 @@ use Action::*;
 pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
-    Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, Upload,
+    Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, DownloadObject, DownloadMembers, Upload,
     Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe,
 ];
 
@@ -142,6 +144,8 @@ impl Action {
             Logout => "Log out",
             Download => "Download…",
             DownloadNew => "Download Visible Area",
+            DownloadObject => "Download Object…",
+            DownloadMembers => "Download Members",
             Upload => "Upload Data…",
             Distribute => "Distribute Nodes",
             Mirror => "Mirror",
@@ -238,6 +242,7 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(ctrl, Key::W), Wireframe),
         (shortcut(ctrl_shift, Key::ArrowDown), Download),
         (shortcut(ctrl_shift, Key::ArrowUp), Upload),
+        (shortcut(ctrl_shift, Key::O), DownloadObject),
         (shortcut(shift, Key::B), Distribute),
         (shortcut(shift, Key::M), Mirror),
         (shortcut(none, Key::F), FollowLine),

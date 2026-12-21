@@ -209,3 +209,68 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
 }
+
+/// "Download Object" dialog (JOSM's Ctrl+Shift+O): ids typed as `w123, n4, r5` or pasted as website links.
+#[derive(Default)]
+pub struct DownloadObjectDialog {
+    ids_text: String,
+    relation_members: bool,
+    /// The field got the keyboard when the dialog opened.
+    focused: bool,
+}
+
+impl App {
+    pub fn open_download_object(&mut self) {
+        self.download_object_state = Some(DownloadObjectDialog { relation_members: true, ..Default::default() });
+    }
+
+    pub fn download_object_dialog(&mut self, ctx: &egui::Context) {
+        use crate::dialog::{self as dialog, ButtonKind, DialogHeader};
+        let Some(mut state) = self.download_object_state.take() else { return };
+        let parsed: Vec<Option<(osm::Kind, i64)>> =
+            state.ids_text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|token| !token.is_empty()).map(crate::remote::parse_object).collect();
+        let unreadable = parsed.contains(&None);
+        let objects: Vec<(osm::Kind, i64)> = parsed.into_iter().flatten().collect();
+        let has_layer = self.layer().is_some();
+        let mut chosen_new_layer: Option<bool> = None;
+        let mut close = false;
+        let (_, close_clicked) = dialog::modal(ctx, "download_object", 460.0, DialogHeader::new(tr!("Download Object")).icon(crate::icons::icon!("download"), dialog::ICON_BLUE), |ui| {
+            dialog::body(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                dialog::label(ui, tr!("Object IDs"));
+                let field = ui.add(egui::TextEdit::singleline(&mut state.ids_text).hint_text("w123, n456, r789").desired_width(f32::INFINITY));
+                if !std::mem::replace(&mut state.focused, true) {
+                    field.request_focus();
+                }
+                if unreadable {
+                    dialog::mark_invalid(ui, &field);
+                    dialog::error_line(ui, tr!("Write each object as n123, w123 or r123, or paste its link"));
+                } else {
+                    dialog::hint(ui, tr!("Separate several objects with commas or spaces. Ways come with their nodes."));
+                }
+                ui.checkbox(&mut state.relation_members, tr!("Download relation members"));
+            });
+            dialog::footer(ui, |ui| {
+                let ready = !objects.is_empty() && !unreadable;
+                if dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    close = true;
+                }
+                if dialog::button(ui, tr!("Into a new layer"), ButtonKind::Plain, ready).clicked() {
+                    chosen_new_layer = Some(true);
+                }
+                if dialog::button(ui, tr!("Download"), ButtonKind::Primary, ready).clicked() || (ready && ui.input(|i| i.key_pressed(Key::Enter))) {
+                    chosen_new_layer = Some(!has_layer);
+                }
+            });
+        });
+        match chosen_new_layer {
+            Some(new_layer) => {
+                self.load_objects(ctx, objects.clone(), new_layer, state.relation_members);
+                self.remote.pending_select = objects;
+                self.remote.zoom_to_selection = true;
+            }
+            None if close || close_clicked => {}
+            None => self.download_object_state = Some(state),
+        }
+    }
+}

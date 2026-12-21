@@ -789,7 +789,15 @@ fn layers_bar(app: &mut App, ui: &mut Ui) {
             app.layers.swap(i, i + 1);
             app.active = Some(i + 1);
         }
-        icons::button(ui, 24.0, icon!("merge-layers"), tr!("Merge layers (coming soon)"), false, false);
+        let merge_button = icons::button(ui, 24.0, icon!("merge-layers"), tr!("Merge this layer into another layer"), active_layer.is_some() && layer_count > 1, false);
+        egui::Popup::menu(&merge_button).show(|ui| {
+            let source = active_layer.unwrap_or_default();
+            for target in (0..layer_count).filter(|&i| i != source) {
+                if ui.button(&app.layers[target].name).clicked() {
+                    app.merge_layer(source, target);
+                }
+            }
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let tooltip = if imagery_selected { tr!("Remove imagery") } else { tr!("Delete layer") };
             if icons::button(ui, 24.0, icon!("delete"), tooltip, active_layer.is_some() || imagery_selected, false).clicked() {

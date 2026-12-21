@@ -133,6 +133,7 @@ impl App {
         // new member list, and the map selection to set
         let mut new_members: Option<Vec<(Member, String)>> = None;
         let mut select: Option<Vec<Primitive>> = None;
+        let mut download_members = false;
         let as_pairs = |members: &[Member], roles: &[String]| -> Vec<(Member, String)> { members.iter().cloned().zip(roles.iter().cloned()).collect() };
         dialog::window(ctx, "relation_editor", 460.0, DialogHeader::new(&title).icon(icon!("relation"), dialog::ICON_BLUE), &mut open, |ui| {
             dialog::body(ui, |ui| {
@@ -187,6 +188,11 @@ impl App {
                         }
                         new_members = Some(pairs);
                     }
+                    let some_missing = members.iter().any(|member| layer.dataset.by_id(member.kind, member.id).is_none_or(|prim| !layer.dataset.is_live(prim)));
+                    let on_server = layer.dataset.meta(Primitive::Relation(relation)).id > 0;
+                    if icons::button(ui, 24.0, icon!("download"), tr!("Download the members that are not loaded"), some_missing && on_server, false).clicked() {
+                        download_members = true;
+                    }
                     if icons::button(ui, 24.0, icon!("members"), tr!("Select all members on the map"), !members.is_empty(), false).clicked() {
                         select = Some(live_members(&layer.dataset, relation));
                     }
@@ -220,6 +226,10 @@ impl App {
         }
         if let Some(prims) = select {
             layer.selection = prims;
+        }
+        if download_members {
+            let (layer_uid, relation_id) = (layer.uid.clone(), layer.dataset.meta(Primitive::Relation(relation)).id);
+            self.load_objects_into(ctx, vec![(osm::Kind::Relation, relation_id)], Some(layer_uid), true);
         }
         if !open {
             self.relation_editor = None;

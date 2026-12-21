@@ -95,7 +95,7 @@ Legend: **[MVP]** needed to edit and upload · **[V1]** comfort a JOSM user expe
 - [V1] POI icons (texture atlas), labels along ways and at the centre of areas, collision avoidance
 - [V1] Background imagery: TMS/XYZ (OSM, ESRI World Imagery, …), disk cache, opacity, offset
 - [V1] Imagery list from the editor-layer-index filtered on the view
-- [+] "Wireframe" style (Ctrl+W shortcut as in JOSM)
+- [+] "Wireframe" style (Ctrl+W shortcut as in JOSM) (done)
 - No MapCSS: the style is Rust code (a table of rules tag → colour/width/icon)
 
 ### 1.4 Editing (modes and actions)
@@ -248,7 +248,81 @@ The style and the 2D rendering stay modules of `app` as long as they have a sing
 
 ---
 
-## 3. Stages
+## 3. What is left (state on 2026-12-21, after 0.2.1)
+
+Gaps found by comparing with JOSM and with the "Not done" notes of the stages below. Done since 0.2.1 and
+no longer listed: Wireframe View, Lasso and Measurement modes, the six tools that were "Coming soon".
+
+### Editing safely (missing compared with JOSM)
+- **Update Data (Ctrl+U) and Update Selection (Ctrl+Alt+U)**: download again what the layer holds, so conflicts
+  show before the upload, not during it.
+- **Full conflict resolution**: today one "mine / theirs" choice per object; JOSM merges tag by tag, node by
+  node and member by member (tags changed on the server while the geometry was changed here).
+- **Richer validator**: about 400 lines of fixed checks. Missing: JOSM's tests (deprecated tags, misspelt keys,
+  nodes almost on top of each other, way crossings by kind…) and its MapCSS tag checker rules, which could be
+  read like the styles are.
+- **Object history** (Ctrl+H): versions, authors, what changed; today only a link to the website.
+
+### Daily comfort (missing compared with JOSM)
+- **Filters panel** (Ctrl+Shift+F): hide or grey objects matching a search.
+- **Download Object** (Ctrl+Shift+O) from the interface: `load_objects` (`net.rs`) already serves remote control.
+- **Selection List** and **Command Stack** panels: see the undo history, go back several steps at once.
+- **WMS imagery** (many national and regional orthophotos are WMS only).
+- **WMTS imagery**: today only a GetTile URL written as an XYZ template (IGN); missing: reading GetCapabilities,
+  choosing the layer, style and tile matrix set, other projections than Web Mercator.
+- **More worldwide imagery**: look for free, worldwide sources whose licence allows tracing for OSM (check each
+  against the OSM wiki's list of permitted sources and editor-layer-index), and add them to the built-in list.
+- **GPX tracks** as a layer.
+- **OSM Notes** as a layer.
+
+### Planned MVP / V1 but not built
+- **Merge layers** (MVP), still "coming soon" in the Layers panel.
+- **Improve Way Accuracy mode** (W).
+- **Favourite presets** pinned in the toolbar.
+- **Level filter** (`level:`) over the map.
+- **Download the members of an incomplete relation**.
+- **Light theme**.
+- **Imagery**: editor-layer-index list filtered on the view, area bookmarks, imagery and OSM server preferences.
+- **Relations**: member sorting and JOSM's connectivity column.
+- **Extrude**: dual align and new way modes.
+- **Remote control**: HTTPS on 8112.
+- [+] Sessions (layers + imagery + view), iD presets import.
+
+### 3D (not ported from josm-3d-buildings, stages 8 and 9)
+- Toggle for shadows in the 3D view (the code supports it; the edges toggle is done).
+- Structure tools: split into parts, setback storey, "to parts".
+- Colour picker on the imagery.
+- Recent styles, alignment on the neighbours.
+- 3D tag checks in the validator (parts outside their outline, part without `roof:shape`, height < min_height…).
+- Ground textured with imagery.
+
+### Development order
+
+Each stage still ends with something that can be launched and tried.
+
+| # | Stage | Content | Estimate |
+|---|---|---|---|
+| 11 | **Quick wins** (done) | Shadows toggle, Download Object dialog, download relation members, Merge layers | 3–4 d |
+| 12 | **Edit safely** | Update Data / Update Selection, conflict dialog tag by tag and node by node, object history | 2 wk |
+| 13 | **Validation** | JOSM's main tests, MapCSS tag checker rules, 3D tag checks, ignore list | 2 wk |
+| 14 | **Daily comfort** | Filters panel, favourite presets toolbar, Improve Way Accuracy, Selection List and Command Stack panels, level filter | 2 wk |
+| 15 | **Imagery** | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
+| 16 | **3D tools 2** | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
+| 17 | **Later** | Relation sorting and connectivity, extrude modes, HTTPS 8112, light theme, GPX, Notes, sessions, iD presets | as needed |
+
+Why this order: quick wins first; 12 and 13 next because they protect the data that gets uploaded; comfort and
+3D come after, as they only save time.
+
+## 4. Stages (history)
+
+### Stage 11 (quick wins): done
+- 3D view: "Hide shadows" button next to "Hide edges".
+- Data → Download Object… (Ctrl+Shift+O): ids typed as `w123, n4, r5` or pasted as website links, relation
+  members optional; the objects are selected and zoomed to once downloaded.
+- Data → Download Members (selected relations) and a button in the relation editor when members are missing,
+  into the relation's own layer.
+- Layers panel: merge the active layer into another (`DataSet::merge_layer`): new objects get fresh ids, edits
+  stay edits, an object edited in both layers keeps the target's version (reported). Not undoable, like JOSM.
 
 ### Upload safety (after stage 10)
 - Pre-upload review (`osm::review`, run when the upload form opens): the modified and deleted objects are read

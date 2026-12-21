@@ -253,6 +253,7 @@ pub struct App {
     pub show_perf: bool,
     pub imagery: crate::imagery::Imagery,
     pub download_dialog_state: Option<crate::download::DownloadDialog>,
+    pub download_object_state: Option<crate::download::DownloadObjectDialog>,
     pub tool_dialog: Option<crate::tools_ui::ToolDialog>,
     pub relation_editor: Option<crate::relations::RelationEditor>,
     /// Last Ctrl+F query, offered again.
@@ -375,6 +376,7 @@ impl App {
             show_perf: false,
             imagery: Default::default(),
             download_dialog_state: None,
+            download_object_state: None,
             tool_dialog: None,
             relation_editor: None,
             last_search: String::new(),
@@ -602,6 +604,28 @@ impl App {
     fn drop_autosave(&self, layer: &Layer) {
         if let Some(path) = self.autosave_path(layer) {
             let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Merges the layer `source` into `target` and closes `source` (JOSM's "Merge layer").
+    pub fn merge_layer(&mut self, source: usize, target: usize) {
+        let source_layer = self.layers.remove(source);
+        let target = if target > source { target - 1 } else { target };
+        let target_layer = &mut self.layers[target];
+        let report = target_layer.dataset.merge_layer(&source_layer.dataset);
+        for imagery in source_layer.imagery_used.iter() {
+            if !target_layer.imagery_used.contains(imagery) {
+                target_layer.imagery_used.push(imagery.clone());
+            }
+        }
+        let message = tr!("Merged “{source}” into “{target}”: {added} added, {updated} updated", source = source_layer.name, target = target_layer.name, added = report.added, updated = report.updated);
+        self.drop_autosave(&source_layer);
+        self.active = Some(target);
+        self.map.reset();
+        if report.kept_mine > 0 {
+            self.error(tr!("{message}; {count} objects edited in both layers kept as in “{target}”", message = message, count = report.kept_mine, target = self.layers[target].name));
+        } else {
+            self.info(message);
         }
     }
 
@@ -846,6 +870,8 @@ impl App {
                 self.info(tr!("Logged out of OSM"));
             }
             Download => self.open_download(),
+            DownloadObject => self.open_download_object(),
+            DownloadMembers => self.download_members(ctx),
             DownloadNew => self.download(ctx, false),
             Upload => self.open_upload(ctx),
             Preferences => self.preferences_open = true,
@@ -1024,7 +1050,7 @@ impl App {
                     None => self.menu_item(ui, Login),
                 }
                 ui.separator();
-                for action in [Download, DownloadNew, Upload] {
+                for action in [Download, DownloadNew, DownloadObject, DownloadMembers, Upload] {
                     self.menu_item(ui, action);
                 }
             }).response);
@@ -1734,6 +1760,7 @@ impl eframe::App for App {
         }
         let modal_open = self.net.modal_open()
             || self.download_dialog_state.is_some()
+            || self.download_object_state.is_some()
             || self.tool_dialog.is_some()
             || self.preferences_open
             || self.quit_dialog_open
@@ -1816,6 +1843,7 @@ impl eframe::App for App {
         }
         self.imagery_dialogs(&ctx);
         self.download_dialog(&ctx);
+        self.download_object_dialog(&ctx);
         self.tool_dialogs(&ctx);
         self.relation_editor_ui(&ctx);
         self.preferences_ui(&ctx);

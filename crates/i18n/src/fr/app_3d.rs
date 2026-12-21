@@ -4,6 +4,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Select building outline", "Sélectionner le contour du bâtiment"),
     ("Select the outline these building parts belong to", "Sélectionne le contour auquel appartiennent ces parties de bâtiment"),
     ("Hide edges", "Masquer les arêtes"),
+    ("Hide shadows", "Masquer les ombres"),
     ("Hide outlines with any part", "Masquer les contours dès qu'ils ont une partie"),
     ("Normally an outline is hidden only when its parts cover it entirely", "Normalement, un contour n'est masqué que si ses parties le couvrent entièrement"),
     ("No layer", "Aucun calque"),

@@ -155,6 +155,94 @@ impl DataSet {
         report
     }
 
+    /// Merges another layer into this one (JOSM's "Merge layer"), not undoable, like a download. Its local edits
+    /// come along: new objects get fresh negative ids here, modified and deleted ones stay so and get uploaded
+    /// from this layer. When both layers changed the same object, this layer's version is kept (`kept_mine`).
+    pub fn merge_layer(&mut self, source: &DataSet) -> MergeReport {
+        let mut report = MergeReport::default();
+        let mut new_ids: AHashMap<(Kind, i64), i64> = AHashMap::new();
+        let source_prims = (0..source.nodes.len() as u32)
+            .map(Primitive::Node)
+            .chain((0..source.ways.len() as u32).map(Primitive::Way))
+            .chain((0..source.relations.len() as u32).map(Primitive::Relation));
+        for prim in source_prims.clone() {
+            let meta = source.meta(prim);
+            if meta.id < 0 && !meta.deleted {
+                let new_id = self.allocate_new_id();
+                new_ids.insert((prim.kind(), meta.id), new_id);
+            }
+        }
+        let target_id = |kind: Kind, id: i64| if id < 0 { new_ids.get(&(kind, id)).copied() } else { Some(id) };
+        for prim in source_prims {
+            let source_meta = source.meta(prim);
+            // created then deleted, or deleted on a server copy without being edited: nothing to carry
+            if source_meta.deleted && (source_meta.id < 0 || !source_meta.modified) {
+                continue;
+            }
+            let Some(id) = target_id(prim.kind(), source_meta.id) else { continue };
+            let existing = self.by_id(prim.kind(), id);
+            if let Some(existing) = existing {
+                let target_meta = self.meta(existing);
+                let take_source = match (source_meta.modified, target_meta.modified) {
+                    (true, true) => {
+                        report.kept_mine += 1;
+                        false
+                    }
+                    (true, false) => true,
+                    (false, _) => !target_meta.modified && source_meta.version > target_meta.version,
+                };
+                if !take_source {
+                    continue;
+                }
+            }
+            let meta = Meta { id, ..source_meta.clone() };
+            let tags = Tags(source.tags(prim).0.iter().map(|&(k, v)| (self.strings.intern(source.strings.str(k)), self.strings.intern(source.strings.str(v)))).collect());
+            let state = match prim {
+                Primitive::Node(i) => State::Node(Node { meta, pos: source.nodes[i as usize].pos, tags }),
+                Primitive::Way(i) => {
+                    let source_nodes = &source.ways[i as usize].nodes;
+                    let nodes: Vec<u32> = source_nodes
+                        .iter()
+                        .filter_map(|&node| target_id(Kind::Node, source.nodes[node as usize].meta.id).and_then(|node_id| self.node_ids.get(&node_id).copied()))
+                        .collect();
+                    if nodes.len() != source_nodes.len() {
+                        self.missing_refs += source_nodes.len() - nodes.len();
+                        self.upload_allowed = false;
+                    }
+                    State::Way(Way { meta, nodes, tags })
+                }
+                Primitive::Relation(i) => {
+                    let members = source.relations[i as usize]
+                        .members
+                        .iter()
+                        .filter_map(|member| Some(Member { kind: member.kind, id: target_id(member.kind, member.id)?, role: self.strings.intern(source.strings.str(member.role)) }))
+                        .collect();
+                    State::Relation(Relation { meta, members, tags })
+                }
+            };
+            match existing {
+                Some(existing) => {
+                    self.write_downloaded_state(existing, state, true);
+                    report.updated += 1;
+                }
+                None => {
+                    match state {
+                        State::Node(node) => self.push_node(node),
+                        State::Way(way) => self.push_way(way),
+                        State::Relation(relation) => self.push_relation(relation),
+                    };
+                    report.added += 1;
+                }
+            }
+        }
+        self.bounds.extend_from_slice(&source.bounds);
+        self.missing_refs += source.missing_refs;
+        self.upload_allowed &= source.upload_allowed;
+        self.merges += 1;
+        self.build_index();
+        report
+    }
+
     /// Writes a downloaded state: through `write_state` (index, way count per node and dirty set kept in
     /// step), or as is when `build_index` follows.
     fn write_downloaded_state(&mut self, prim: Primitive, state: State, rebuild_index_after: bool) {
@@ -455,6 +543,35 @@ mod tests {
         edit.commit("bad");
         let problems = dataset.upload_problems();
         assert!(problems.iter().any(|problem| problem.contains("deleted")) && problems.iter().any(|problem| problem.contains("255")), "{problems:?}");
+    }
+
+    #[test]
+    fn merge_layer_carries_edits_and_renumbers_new_objects() {
+        let mut target = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='2' lon='2'/></osm>").unwrap();
+        let mut edit = target.edit();
+        edit.set_tag(Primitive::Node(1), "name", Some("target"));
+        edit.add_node([0.0, 0.0], Tags::default());
+        edit.commit("t");
+        let mut source = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='2' lon='2'/></osm>").unwrap();
+        let mut edit = source.edit();
+        edit.set_tag(Primitive::Node(0), "name", Some("source"));
+        edit.set_tag(Primitive::Node(1), "name", Some("source"));
+        let a = edit.add_node([10.0, 10.0], Tags::default());
+        let b = edit.add_node([20.0, 20.0], Tags::default());
+        edit.add_way(vec![a, b], Tags::default());
+        edit.commit("s");
+        let report = target.merge_layer(&source);
+        assert_eq!(report, MergeReport { added: 3, updated: 1, kept_mine: 1 });
+        assert_eq!(target.tag(Primitive::Node(0), "name"), Some("source"));
+        assert!(target.nodes[0].meta.modified);
+        assert_eq!(target.tag(Primitive::Node(1), "name"), Some("target"));
+        // ids stay distinct from the target's own new node
+        let mut new_ids: Vec<i64> = target.nodes.iter().map(|node| node.meta.id).filter(|&id| id < 0).collect();
+        new_ids.dedup();
+        assert_eq!(new_ids.len(), 3);
+        let way = &target.ways[0];
+        assert_eq!(way.nodes.iter().map(|&node| target.nodes[node as usize].pos).collect::<Vec<_>>(), vec![[10.0, 10.0], [20.0, 20.0]]);
+        assert_eq!(target.changes().create, 4);
     }
 
     #[test]

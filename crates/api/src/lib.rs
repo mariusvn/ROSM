@@ -230,10 +230,12 @@ pub fn download(server: &Server, token: Option<&str>, bbox: [f64; 4]) -> Result<
 }
 
 /// One object as the server has it now (with its nodes for a way), to resolve a conflict.
-pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64) -> Result<DataSet> {
+/// One object; a way comes with its nodes, a relation with its members when `relation_members`.
+pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64, relation_members: bool) -> Result<DataSet> {
     let path = match kind {
         Kind::Node => format!("node/{id}"),
         Kind::Way => format!("way/{id}/full"),
+        Kind::Relation if relation_members => format!("relation/{id}/full"),
         Kind::Relation => format!("relation/{id}"),
     };
     let mut request = agent().get(server.url(&path));
@@ -243,11 +245,11 @@ pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64) -> Resul
     osm::read_osm(&success_body(i18n::tr!("reading the object"), status_and_body(request.call()?)?)?)
 }
 
-/// Several objects (ways with their nodes), in one data set.
-pub fn fetch_objects(server: &Server, token: Option<&str>, objects: &[(Kind, i64)]) -> Result<DataSet> {
+/// Several objects (ways with their nodes, relations with their members if `relation_members`), in one data set.
+pub fn fetch_objects(server: &Server, token: Option<&str>, objects: &[(Kind, i64)], relation_members: bool) -> Result<DataSet> {
     let mut data = DataSet::new();
     for &(kind, id) in objects {
-        data.merge(&fetch(server, token, kind, id)?, None);
+        data.merge(&fetch(server, token, kind, id, relation_members)?, None);
     }
     Ok(data)
 }
