@@ -250,4 +250,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("no imagery used", "aucune imagerie utilisée"),
     ("Obtain source automatically", "Obtenir la source automatiquement"),
     ("The imagery shown while you edited this layer", "L'imagerie affichée pendant que vous modifiiez ce calque"),
+    ("Some of the ways were part of relations that have been modified. Please verify no errors have been introduced.", "Certaines ways faisaient partie de relations qui ont été modifiées. Vérifiez qu'aucune erreur n'a été introduite."),
+    ("Conflicts when combining primitives", "Conflits lors de la combinaison d'objets"),
+    ("The joined areas have different values for these keys.", "Les zones jointes ont des valeurs différentes pour ces clés."),
+    ("Choose a value", "Choisir une valeur"),
+    ("deleted", "supprimé"),
+    ("Please decide which values to keep", "Choisissez les valeurs à conserver"),
 ];

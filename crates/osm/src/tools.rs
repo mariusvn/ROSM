@@ -3,7 +3,7 @@
 //! extracting nodes, replacing geometry, terraces. Same contract as `ops`: work on an open `Edit`, return a
 //! user-facing error when the selection does not fit. Positions are Mercator metres.
 
-use crate::ops::{EditResult, merged_tags, oldest_primitive, remap_way_nodes, replace_relation_member, ring_nodes, selected_nodes, selected_ways};
+use crate::ops::{EditResult, remap_way_nodes, replace_relation_member, ring_nodes, selected_nodes, selected_ways};
 use crate::*;
 use std::f64::consts::TAU;
 
@@ -835,115 +835,6 @@ pub fn paste_relations(edit: &mut Edit, selection: &[Primitive], copied: &[Primi
     if changed_any { Ok(()) } else { Err(i18n::tr!("The selected objects are already members of these relations").into()) }
 }
 
-/// Shift+J: joins overlapping closed ways into one area, kept on the oldest way, with the tags of all
-/// (differing values joined by ";", as Combine Way). Holes left by the union make it a multipolygon.
-/// shortcut: closed ways only, not multipolygons, and the areas must form a single piece; JOSM also joins
-/// multipolygons and several separate groups at once. Port JoinAreasAction's way graph if that is needed.
-pub fn join_areas(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
-    let ways = selected_ways(edit.dataset(), selection);
-    if ways.is_empty() {
-        return Err(i18n::tr!("Please select at least one closed way that should be joined.").into());
-    }
-    if ways.iter().any(|&way_index| !edit.dataset().ways[way_index as usize].is_closed()) {
-        return Err(i18n::tr!("One of the selected ways is not closed and therefore cannot be joined.").into());
-    }
-    if ways.len() < 2 {
-        return Err(i18n::tr!("Select at least 2 ways").into());
-    }
-    // touching or nested areas do not cross: nothing to add then
-    let way_selection: Vec<Primitive> = ways.iter().map(|&way_index| Primitive::Way(way_index)).collect();
-    let _ = add_intersections(edit, &way_selection);
-    let dataset = edit.dataset();
-    let polygons: Vec<Vec<[f64; 2]>> =
-        ways.iter().map(|&way_index| ring_nodes(&dataset.ways[way_index as usize]).iter().map(|&node| node_position(dataset, node)).collect()).collect();
-    let inside_union = |point: [f64; 2]| polygons.iter().any(|polygon| point_in_ring(point, polygon));
-    // A segment is on the union's outline when the union is on one side of it only; it is then
-    // directed with the union on its left, so outer rings turn anticlockwise and holes clockwise.
-    let mut seen_segments: AHashSet<(u32, u32)> = AHashSet::new();
-    let mut outgoing: AHashMap<u32, Vec<u32>> = AHashMap::new();
-    let mut outline_segment_count = 0;
-    for &way_index in &ways {
-        for pair in dataset.ways[way_index as usize].nodes.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if a == b || !seen_segments.insert((a.min(b), a.max(b))) {
-                continue;
-            }
-            let (start, end) = (node_position(dataset, a), node_position(dataset, b));
-            let length = distance(start, end).max(1e-12);
-            let offset = (length * 0.01).min(1e-3);
-            let left_normal = [-(end[1] - start[1]) / length * offset, (end[0] - start[0]) / length * offset];
-            let middle = lerp(start, end, 0.5);
-            let left_inside = inside_union([middle[0] + left_normal[0], middle[1] + left_normal[1]]);
-            let right_inside = inside_union([middle[0] - left_normal[0], middle[1] - left_normal[1]]);
-            if left_inside != right_inside {
-                let (from, to) = if left_inside { (a, b) } else { (b, a) };
-                outgoing.entry(from).or_default().push(to);
-                outline_segment_count += 1;
-            }
-        }
-    }
-    let cannot_join = i18n::tr!("Cannot join these areas");
-    let mut outer_rings: Vec<Vec<u32>> = Vec::new();
-    let mut hole_rings: Vec<Vec<u32>> = Vec::new();
-    while let Some(&start) = outgoing.iter().find(|(_, targets)| !targets.is_empty()).map(|(from, _)| from) {
-        let mut ring = vec![start];
-        let (mut previous, mut current) = (start, outgoing.get_mut(&start).unwrap().pop().unwrap());
-        while current != start {
-            if ring.len() > outline_segment_count {
-                return Err(cannot_join.into());
-            }
-            ring.push(current);
-            let targets = outgoing.get_mut(&current).filter(|targets| !targets.is_empty()).ok_or(cannot_join)?;
-            // where areas touch at a node: the sharpest right turn, so each ring closes on itself
-            let (here, back) = (node_position(dataset, current), node_position(dataset, previous));
-            let back_angle = (back[1] - here[1]).atan2(back[0] - here[0]);
-            let turn_of = |target: u32| {
-                let towards = node_position(dataset, target);
-                ((towards[1] - here[1]).atan2(towards[0] - here[0]) - back_angle).rem_euclid(TAU)
-            };
-            let chosen = (0..targets.len()).min_by(|&i, &j| turn_of(targets[i]).total_cmp(&turn_of(targets[j]))).unwrap();
-            previous = current;
-            current = targets.swap_remove(chosen);
-        }
-        let points: Vec<[f64; 2]> = ring.iter().map(|&node| node_position(dataset, node)).collect();
-        let doubled_area: f64 = (0..points.len()).map(|i| {
-            let (p, q) = (points[i], points[(i + 1) % points.len()]);
-            p[0] * q[1] - q[0] * p[1]
-        }).sum();
-        ring.push(start);
-        if doubled_area > 0.0 { outer_rings.push(ring) } else { hole_rings.push(ring) }
-    }
-    let [outer_ring] = &outer_rings[..] else { return Err(i18n::tr!("No intersection found. Nothing was changed.").into()) };
-    let old_nodes: Vec<u32> = ways.iter().flat_map(|&way_index| dataset.ways[way_index as usize].nodes.clone()).collect();
-    let kept = oldest_primitive(dataset, &way_selection);
-    let Primitive::Way(kept_way) = kept else { unreachable!() };
-    let tags = merged_tags(edit, &way_selection);
-    edit.set_way_nodes(kept_way, outer_ring.clone());
-    edit.set_tags(kept, tags);
-    for &other in way_selection.iter().filter(|&&prim| prim != kept) {
-        replace_relation_member(edit, other, Some(kept));
-        edit.delete(other);
-    }
-    let mut multipolygon_ways = vec![kept];
-    for hole in hole_rings {
-        multipolygon_ways.push(Primitive::Way(edit.add_way(hole, Tags::default())));
-    }
-    if multipolygon_ways.len() > 1 {
-        create_multipolygon(edit, &multipolygon_ways)?;
-    }
-    for node in old_nodes {
-        let dataset = edit.dataset();
-        let orphaned = dataset.is_live(Primitive::Node(node))
-            && dataset.node_use(node) == 0
-            && dataset.nodes[node as usize].tags.is_empty()
-            && dataset.parent_relations(Primitive::Node(node)).is_empty();
-        if orphaned {
-            edit.delete(Primitive::Node(node));
-        }
-    }
-    Ok(())
-}
-
 /// Corners of a rectangle on base a→b reaching the line through c (Draw buildings).
 pub fn building_corners(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> [[f64; 2]; 4] {
     let base_length = distance(a, b).max(1e-9);
@@ -1240,13 +1131,6 @@ mod tests {
         assert!((dataset.nodes[nodes[1] as usize].pos[0] - before[0] - 10.0).abs() < 1e-9);
     }
 
-    fn square_xml(first_id: i64, way_id: i64, south: f64, west: f64, size: f64, tags: &str) -> String {
-        let corners = [(south, west), (south, west + size), (south + size, west + size), (south + size, west)];
-        let nodes: String = corners.iter().enumerate().map(|(i, &(lat, lon))| node_xml(first_id + i as i64, lat, lon)).collect();
-        let ids: Vec<i64> = (0..4).map(|i| first_id + i).chain([first_id]).collect();
-        nodes + &way_xml(way_id, &ids, tags)
-    }
-
     #[test]
     fn align_way_nodes_between_two_selected_or_around_one() {
         let mut dataset = dataset_from_xml(&format!(
@@ -1304,51 +1188,5 @@ mod tests {
         run(&mut dataset, &[Primitive::Way(1), Primitive::Way(0)], replace_membership);
         assert_eq!(member_ids(&dataset, 0), vec![10, 10]);
         assert_eq!(member_ids(&dataset, 1), vec![copy_id, 10]);
-    }
-
-    #[test]
-    fn join_two_overlapping_squares() {
-        let mut dataset = dataset_from_xml(&format!(
-            "{}{}",
-            square_xml(1, 10, 0.0, 0.0, 0.002, "<tag k='building' v='yes'/>"),
-            square_xml(5, 11, 0.001, 0.001, 0.002, "<tag k='building' v='house'/>")
-        ));
-        run(&mut dataset, &[Primitive::Way(0), Primitive::Way(1)], join_areas);
-        let joined = &dataset.ways[0];
-        assert!(!joined.meta.deleted && dataset.ways[1].meta.deleted);
-        assert!(joined.is_closed());
-        assert_eq!(joined.nodes.len(), 9, "6 corners and 2 crossings, closed");
-        assert_eq!(dataset.tag(Primitive::Way(0), "building"), Some("yes;house"));
-        assert!(dataset.nodes[2].meta.deleted && dataset.nodes[4].meta.deleted, "the corners inside the other square go");
-    }
-
-    #[test]
-    fn join_a_frame_makes_a_multipolygon_with_a_hole() {
-        let mut dataset = dataset_from_xml(&format!(
-            "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
-            node_xml(1, 0.0, 0.0), node_xml(2, 0.0, 0.003), node_xml(3, 0.001, 0.003), node_xml(4, 0.001, 0.0),
-            node_xml(5, 0.002, 0.0), node_xml(6, 0.002, 0.003), node_xml(7, 0.003, 0.003), node_xml(8, 0.003, 0.0),
-            node_xml(9, -0.0005, 0.0005), node_xml(10, -0.0005, 0.0009), node_xml(11, 0.0035, 0.0009), node_xml(12, 0.0035, 0.0005),
-            node_xml(13, -0.0005, 0.0021), node_xml(14, -0.0005, 0.0025), node_xml(15, 0.0035, 0.0025), node_xml(16, 0.0035, 0.0021),
-            way_xml(20, &[1, 2, 3, 4, 1], "<tag k='landuse' v='grass'/>"),
-            way_xml(21, &[5, 6, 7, 8, 5], "<tag k='landuse' v='grass'/>"),
-            way_xml(22, &[9, 10, 11, 12, 9], "<tag k='landuse' v='grass'/>"),
-            way_xml(23, &[13, 14, 15, 16, 13], "<tag k='landuse' v='grass'/>")
-        ));
-        run(&mut dataset, &(0..4).map(Primitive::Way).collect::<Vec<_>>(), join_areas);
-        let live_ways: Vec<usize> = (0..dataset.ways.len()).filter(|&i| !dataset.ways[i].meta.deleted).collect();
-        assert_eq!(live_ways.len(), 2, "the outline and the hole");
-        let relation = dataset.relations.last().unwrap();
-        assert_eq!(dataset.tag(Primitive::Relation(dataset.relations.len() as u32 - 1), "landuse"), Some("grass"));
-        let mut roles: Vec<&str> = relation.members.iter().map(|member| dataset.strings.str(member.role)).collect();
-        roles.sort_unstable();
-        assert_eq!(roles, vec!["inner", "outer"]);
-    }
-
-    #[test]
-    fn join_areas_refuses_separate_areas() {
-        let mut dataset = dataset_from_xml(&format!("{}{}", square_xml(1, 10, 0.0, 0.0, 0.001, ""), square_xml(5, 11, 0.0, 0.005, 0.001, "")));
-        let mut edit = dataset.edit();
-        assert!(join_areas(&mut edit, &[Primitive::Way(0), Primitive::Way(1)]).is_err());
     }
 }

@@ -91,4 +91,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("One of the selected ways is not closed and therefore cannot be joined.", "Une des ways sélectionnées n'est pas fermée et ne peut donc pas être jointe."),
     ("Cannot join these areas", "Impossible de joindre ces zones"),
     ("No intersection found. Nothing was changed.", "Aucune intersection trouvée. Rien n'a été modifié."),
+    ("Sorry. Cannot handle multipolygon relations with multiple outer ways.", "Désolé. Impossible de traiter les relations multipolygones ayant plusieurs ways extérieures."),
+    ("Cannot join inner and outer ways of a multipolygon", "Impossible de joindre les ways intérieures et extérieures d'un multipolygone"),
+    ("Sorry. Cannot handle way that is outer in multiple multipolygon relations.", "Désolé. Impossible de traiter une way extérieure dans plusieurs relations multipolygones."),
+    ("Some tag conflicts are not resolved", "Des conflits de tags ne sont pas résolus"),
 ];

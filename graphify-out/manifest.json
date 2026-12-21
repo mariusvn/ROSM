@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/tools_ui.rs": {
-    "mtime": 1797853035.617819,
-    "seen": 1797853111.6126459,
-    "ast_hash": "714f5219edff957a6955733ce5fe306d",
+    "mtime": 1797853687.7760737,
+    "seen": 1797853741.7298415,
+    "ast_hash": "251406e4da5d4c6ead41ff7bfaba991a",
     "semantic_hash": ""
   },
   "crates/app/src/validation.rs": {
@@ -228,14 +228,14 @@
     "semantic_hash": ""
   },
   "crates/osm/src/lib.rs": {
-    "mtime": 1797798064.7358737,
-    "seen": 1797798267.4166353,
-    "ast_hash": "0c542fc8fa5ebbcd113105f096004405",
+    "mtime": 1797853531.6538806,
+    "seen": 1797853741.7298667,
+    "ast_hash": "ed431414ef01e51d021bc99e5dcbfcb3",
     "semantic_hash": ""
   },
   "crates/osm/src/ops.rs": {
-    "mtime": 1797852881.695866,
-    "seen": 1797853111.6126695,
+    "mtime": 1797853528.5756724,
+    "seen": 1797853741.7298677,
     "ast_hash": "bb4fd12d5570dccf00cd0b8939595666",
     "semantic_hash": ""
   },
@@ -246,9 +246,9 @@
     "semantic_hash": ""
   },
   "crates/osm/src/tools.rs": {
-    "mtime": 1797852979.6223335,
-    "seen": 1797853111.6126733,
-    "ast_hash": "dec5a8c751ff0c9fcc3ac4c92f6e0809",
+    "mtime": 1797853655.429488,
+    "seen": 1797853741.7298715,
+    "ast_hash": "b7efe0ff05a3b8098232a3f92d0cc3fb",
     "semantic_hash": ""
   },
   "crates/osm/src/validate.rs": {
@@ -336,9 +336,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_dialogs.rs": {
-    "mtime": 1797807178.335888,
-    "seen": 1797807206.585175,
-    "ast_hash": "3b6d3477624443f18a5027c6202c7665",
+    "mtime": 1797853718.9391923,
+    "seen": 1797853741.7298543,
+    "ast_hash": "ca44fd38d18a86bbf2fbccccf7f77dc6",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_main.rs": {
@@ -378,9 +378,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/osm_edit.rs": {
-    "mtime": 1797853077.5963893,
-    "seen": 1797853111.6126645,
-    "ast_hash": "6c1e8544d9e52fe9d2fedad583cd2b16",
+    "mtime": 1797853718.9391923,
+    "seen": 1797853741.7298613,
+    "ast_hash": "f4d9227484ca1b9083290dc268a70b63",
     "semantic_hash": ""
   },
   "crates/i18n/src/lib.rs": {
@@ -483,6 +483,12 @@
     "mtime": 1797808093.7201233,
     "seen": 1797808464.9604003,
     "ast_hash": "bfaf70450f43934637a56216e4725cc5",
+    "semantic_hash": ""
+  },
+  "crates/osm/src/join_areas.rs": {
+    "mtime": 1797853655.4289775,
+    "seen": 1797853741.7298656,
+    "ast_hash": "16765f490b65224be02a6c241e9ddcf9",
     "semantic_hash": ""
   }
 }

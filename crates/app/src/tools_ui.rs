@@ -13,6 +13,8 @@ pub enum ToolDialog {
     Terrace { parts: String, first: String, step: String, street: String },
     /// Ctrl+F. `mode`: what becomes of the current selection (JOSM's four choices).
     Search { query: String, mode: SearchMode },
+    /// Join overlapping Areas when the ways' tags differ: one choice per key, as JOSM's tag conflict dialog.
+    JoinTags { decisions: Vec<osm::join_areas::TagDecision> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,7 +69,7 @@ impl App {
             ExtractNode => self.op(tr!("Extract Node"), tools::extract_node),
             ReplaceGeometry => self.op(tr!("Replace Geometry"), tools::replace_geometry),
             ReverseTerrace => self.op(tr!("Reverse House Numbers"), tools::reverse_terrace),
-            JoinAreas => self.op(tr!("Join overlapping Areas"), tools::join_areas),
+            JoinAreas => self.start_join_areas(),
             AlignWayNodes => self.op(tr!("Align Way Nodes"), tools::align_way_nodes),
             ReplaceMembership => self.op(tr!("Replace Membership"), tools::replace_membership),
             UnglueRelation => self.unglue_relation(),
@@ -147,6 +149,32 @@ impl App {
         let created: Vec<Primitive> = created.into_iter().filter(|&prim| layer.dataset.is_live(prim)).collect();
         if !created.is_empty() {
             layer.selection = created;
+        }
+    }
+
+    /// Join overlapping Areas: checks the selection, then joins, or first asks about the tags the ways disagree on.
+    fn start_join_areas(&mut self) {
+        let Some(layer) = self.layer() else { return self.error(tr!("No active layer")) };
+        match osm::join_areas::prepare(&layer.dataset, &layer.selection) {
+            Err(message) => self.error(tr!("{action}: {error}", action = tr!("Join overlapping Areas"), error = message)),
+            Ok(decisions) if decisions.iter().any(|decision| decision.choice == osm::join_areas::TagChoice::Undecided) => {
+                self.tool_dialog = Some(ToolDialog::JoinTags { decisions })
+            }
+            Ok(decisions) => self.join_areas(&decisions),
+        }
+    }
+
+    /// Joins with the tags decided, then selects the outlines and inner ways, as JOSM.
+    fn join_areas(&mut self, decisions: &[osm::join_areas::TagDecision]) {
+        let mut joined = None;
+        self.op(tr!("Join overlapping Areas"), |edit, selection| {
+            joined = Some(osm::join_areas::join_areas(edit, selection, decisions)?);
+            Ok(())
+        });
+        let (Some(joined), Some(layer)) = (joined, self.layer_mut()) else { return };
+        layer.selection = joined.ways.iter().map(|&way_index| Primitive::Way(way_index)).collect();
+        if joined.relations_changed {
+            self.info(tr!("Some of the ways were part of relations that have been modified. Please verify no errors have been introduced."));
         }
     }
 
@@ -288,6 +316,7 @@ impl App {
             ToolDialog::Coords { action, .. } => action.label().trim_end_matches('…').to_string(),
             ToolDialog::Terrace { .. } => tr!("Terrace a Building").to_string(),
             ToolDialog::Search { .. } => tr!("Search").to_string(),
+            ToolDialog::JoinTags { .. } => tr!("Conflicts when combining primitives").to_string(),
         };
         let (_, close_clicked) = dialog::modal(ctx, "tool_dialog", 400.0, DialogHeader::new(&title), |ui| {
             let error = dialog::body(ui, |ui| {
@@ -339,6 +368,35 @@ impl App {
                         });
                         if invalid_count {
                             error = Some(tr!("Between 2 and 100 houses").to_string());
+                        }
+                    }
+                    ToolDialog::JoinTags { decisions } => {
+                        use osm::join_areas::TagChoice;
+                        dialog::hint(ui, tr!("The joined areas have different values for these keys."));
+                        egui::Grid::new("join_tags").num_columns(2).min_col_width(130.0).spacing([10.0, 6.0]).show(ui, |ui| {
+                            for (i, decision) in decisions.iter_mut().enumerate() {
+                                ui.label(egui::RichText::new(&decision.key).monospace().color(dialog::LABEL));
+                                let joined_values = decision.values.join(";");
+                                let shown = match &decision.choice {
+                                    TagChoice::Undecided => egui::RichText::new(tr!("Choose a value")).italics(),
+                                    TagChoice::Keep(value) => egui::RichText::new(value.as_str()),
+                                    TagChoice::KeepAll => egui::RichText::new(joined_values.as_str()),
+                                    TagChoice::Delete => egui::RichText::new(tr!("deleted")).italics(),
+                                };
+                                egui::ComboBox::from_id_salt(("join_tag", i)).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                                    for value in decision.values.clone() {
+                                        ui.selectable_value(&mut decision.choice, TagChoice::Keep(value.clone()), value);
+                                    }
+                                    if decision.values.len() > 1 {
+                                        ui.selectable_value(&mut decision.choice, TagChoice::KeepAll, joined_values.as_str());
+                                    }
+                                    ui.selectable_value(&mut decision.choice, TagChoice::Delete, egui::RichText::new(tr!("deleted")).italics());
+                                });
+                                ui.end_row();
+                            }
+                        });
+                        if decisions.iter().any(|decision| decision.choice == TagChoice::Undecided) {
+                            error = Some(tr!("Please decide which values to keep").to_string());
                         }
                     }
                     ToolDialog::Search { query, mode } => {
@@ -416,6 +474,7 @@ impl App {
                 }
             }
             ToolDialog::Search { query, mode } => self.search(&query, mode),
+            ToolDialog::JoinTags { decisions } => self.join_areas(&decisions),
             ToolDialog::Terrace { parts, first, step, street } => {
                 let house_count = parts.trim().parse().unwrap_or(2);
                 let numbering = first.trim().parse::<i64>().ok().map(|first_number| (first_number, step.trim().parse::<i64>().unwrap_or(1)));
