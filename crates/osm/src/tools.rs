@@ -155,7 +155,8 @@ pub fn create_circle(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
 }
 
 /// Shift+C: arc of a circle through 3 selected nodes, in the order they were selected (a node every
-/// 15° or less). Replaces the a–b–c run of a way that has it, else draws a new way.
+/// 15° or less). Replaces the a–b–c run in every way that has it (ways sharing it stay joined, as in JOSM),
+/// else draws a new way.
 pub fn circle_arc(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     let nodes = selected_nodes(edit.dataset(), selection);
     let [first, middle, last] = nodes[..] else { return Err(i18n::tr!("Select 3 nodes").into()) };
@@ -180,6 +181,7 @@ pub fn circle_arc(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
         }
         arc_path.push(end_node);
     }
+    let mut replaced_any = false;
     for way_index in edit.dataset().parent_ways(middle) {
         let node_list = edit.dataset().ways[way_index as usize].nodes.clone();
         for i in 1..node_list.len().saturating_sub(1) {
@@ -193,11 +195,14 @@ pub fn circle_arc(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
                 new_nodes.extend(arc);
                 new_nodes.extend_from_slice(&node_list[i + 2..]);
                 edit.set_way_nodes(way_index, new_nodes);
-                return Ok(());
+                replaced_any = true;
+                break;
             }
         }
     }
-    edit.add_way(arc_path, Tags::default());
+    if !replaced_any {
+        edit.add_way(arc_path, Tags::default());
+    }
     Ok(())
 }
 
