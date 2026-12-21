@@ -229,8 +229,7 @@ pub fn download(server: &Server, token: Option<&str>, bbox: [f64; 4]) -> Result<
     osm::read_osm(&text)
 }
 
-/// One object as the server has it now (with its nodes for a way), to resolve a conflict.
-/// One object; a way comes with its nodes, a relation with its members when `relation_members`.
+/// One object as the server has it now; a way comes with its nodes, a relation with its members when `relation_members`.
 pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64, relation_members: bool) -> Result<DataSet> {
     let path = match kind {
         Kind::Node => format!("node/{id}"),
@@ -249,9 +248,82 @@ pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64, relation
 pub fn fetch_objects(server: &Server, token: Option<&str>, objects: &[(Kind, i64)], relation_members: bool) -> Result<DataSet> {
     let mut data = DataSet::new();
     for &(kind, id) in objects {
-        data.merge(&fetch(server, token, kind, id, relation_members)?, None);
+        match fetch(server, token, kind, id, relation_members) {
+            Ok(object) => {
+                data.merge(&object, None);
+            }
+            // deleted on the server: the others still come
+            Err(e) if objects.len() > 1 && format!("{e:#}").contains("410") => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(data)
+}
+
+/// The areas of `bounds_wgs84` ([min_lon, min_lat, max_lon, max_lat] each) downloaded again, in one data set.
+pub fn download_areas(server: &Server, token: Option<&str>, bounds_wgs84: &[[f64; 4]]) -> Result<DataSet> {
+    let mut data = DataSet::new();
+    for &bbox in bounds_wgs84 {
+        data.merge(&download(server, token, bbox)?, None);
+    }
+    Ok(data)
+}
+
+/// One version of an object, as the history API gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryVersion {
+    pub version: u32,
+    pub timestamp: String,
+    pub user: String,
+    pub changeset: i64,
+    /// false: this version deleted the object.
+    pub visible: bool,
+    pub tags: Vec<(String, String)>,
+    /// Position, node ids or members, compared between versions.
+    pub geometry: String,
+    /// Node count or member count, for ways and relations.
+    pub size: usize,
+}
+
+/// Every version of an object, oldest first.
+pub fn history(server: &Server, token: Option<&str>, kind: Kind, id: i64) -> Result<Vec<HistoryVersion>> {
+    let mut request = agent().get(server.url(&format!("{}/{id}/history.json", kind.name())));
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    parse_history(&success_body(i18n::tr!("reading the history"), status_and_body(request.call()?)?)?)
+}
+
+fn parse_history(text: &str) -> Result<Vec<HistoryVersion>> {
+    let json: serde_json::Value = serde_json::from_str(text)?;
+    let elements = json["elements"].as_array().ok_or_else(|| anyhow!("history without elements"))?;
+    let mut versions: Vec<HistoryVersion> = elements
+        .iter()
+        .map(|element| {
+            let mut tags: Vec<(String, String)> =
+                element["tags"].as_object().map(|tags| tags.iter().map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_string())).collect()).unwrap_or_default();
+            tags.sort();
+            let (geometry, size) = if let Some(nodes) = element["nodes"].as_array() {
+                (nodes.iter().map(|node| node.to_string()).collect::<Vec<_>>().join(","), nodes.len())
+            } else if let Some(members) = element["members"].as_array() {
+                (members.iter().map(|member| format!("{}{}:{}", member["type"].as_str().unwrap_or("?"), member["ref"], member["role"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(","), members.len())
+            } else {
+                (format!("{},{}", element["lat"], element["lon"]), 0)
+            };
+            HistoryVersion {
+                version: element["version"].as_u64().unwrap_or(0) as u32,
+                timestamp: element["timestamp"].as_str().unwrap_or_default().replace('T', " ").trim_end_matches('Z').to_string(),
+                user: element["user"].as_str().unwrap_or_default().to_string(),
+                changeset: element["changeset"].as_i64().unwrap_or(0),
+                visible: element["visible"].as_bool().unwrap_or(true),
+                tags,
+                geometry,
+                size,
+            }
+        })
+        .collect();
+    versions.sort_by_key(|version| version.version);
+    Ok(versions)
 }
 
 /// Ways fetched one by one with their nodes for the pre-upload review; past this, their node counts are not checked.
@@ -479,6 +551,18 @@ mod tests {
     #[test]
     fn pkce_rfc7636_vector() {
         assert_eq!(pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn history_parsing() {
+        let versions = parse_history(r#"{"elements":[
+            {"type":"way","id":5,"timestamp":"2024-01-02T03:04:05Z","version":2,"changeset":9,"user":"b","visible":true,"nodes":[1,2,3],"tags":{"name":"x","building":"yes"}},
+            {"type":"way","id":5,"timestamp":"2023-01-02T03:04:05Z","version":1,"changeset":8,"user":"a","visible":true,"nodes":[1,2]}]}"#).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!((versions[0].version, versions[0].user.as_str(), versions[0].size), (1, "a", 2));
+        assert_eq!(versions[1].timestamp, "2024-01-02 03:04:05");
+        assert_eq!(versions[1].tags[0], ("building".to_string(), "yes".to_string()));
+        assert_ne!(versions[0].geometry, versions[1].geometry);
     }
 
     #[test]

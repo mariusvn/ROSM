@@ -11,6 +11,8 @@ pub struct MergeReport {
     pub updated: usize,
     /// Objects the server sent that we modified locally: ours are kept (the upload will tell if it conflicts).
     pub kept_mine: usize,
+    /// Of those, the ones the server has a newer version of: the upload would fail on them.
+    pub conflicts: Vec<(Kind, i64)>,
 }
 
 /// Number of objects an upload would create, modify and delete.
@@ -19,6 +21,15 @@ pub struct Counts {
     pub create: usize,
     pub modify: usize,
     pub delete: usize,
+}
+
+impl MergeReport {
+    fn keep_mine(&mut self, kind: Kind, mine: &Meta, server: &Meta) {
+        self.kept_mine += 1;
+        if server.version > mine.version {
+            self.conflicts.push((kind, mine.id));
+        }
+    }
 }
 
 impl Counts {
@@ -78,7 +89,7 @@ impl DataSet {
             let meta = Meta { modified: false, deleted: false, ..server_node.meta.clone() };
             let index = match self.node_ids.get(&server_node.meta.id).copied() {
                 Some(i) if self.nodes[i as usize].meta.modified && !is_forced(Kind::Node, server_node.meta.id) => {
-                    report.kept_mine += 1;
+                    report.keep_mine(Kind::Node, &self.nodes[i as usize].meta, &server_node.meta);
                     continue;
                 }
                 Some(i) => {
@@ -108,7 +119,7 @@ impl DataSet {
             let meta = Meta { modified: false, deleted: false, ..server_way.meta.clone() };
             let index = match self.way_ids.get(&server_way.meta.id).copied() {
                 Some(i) if self.ways[i as usize].meta.modified && !is_forced(Kind::Way, server_way.meta.id) => {
-                    report.kept_mine += 1;
+                    report.keep_mine(Kind::Way, &self.ways[i as usize].meta, &server_way.meta);
                     continue;
                 }
                 Some(i) => {
@@ -131,7 +142,9 @@ impl DataSet {
                 .collect();
             let meta = Meta { modified: false, deleted: false, ..server_rel.meta.clone() };
             match self.rel_ids.get(&server_rel.meta.id).copied() {
-                Some(i) if self.relations[i as usize].meta.modified && !is_forced(Kind::Relation, server_rel.meta.id) => report.kept_mine += 1,
+                Some(i) if self.relations[i as usize].meta.modified && !is_forced(Kind::Relation, server_rel.meta.id) => {
+                    report.keep_mine(Kind::Relation, &self.relations[i as usize].meta, &server_rel.meta)
+                }
                 Some(i) => {
                     self.write_downloaded_state(Primitive::Relation(i), State::Relation(Relation { meta, members, tags }), rebuild_index_after);
                     report.updated += 1;
@@ -143,7 +156,12 @@ impl DataSet {
                 }
             }
         }
-        self.bounds.extend_from_slice(&other.bounds);
+        // Update Data downloads the same areas again: keep each once
+        for bbox in &other.bounds {
+            if !self.bounds.contains(bbox) {
+                self.bounds.push(*bbox);
+            }
+        }
         self.missing_refs += other.missing_refs;
         self.upload_allowed &= other.missing_refs == 0;
         self.merges += 1;
@@ -561,7 +579,7 @@ mod tests {
         edit.add_way(vec![a, b], Tags::default());
         edit.commit("s");
         let report = target.merge_layer(&source);
-        assert_eq!(report, MergeReport { added: 3, updated: 1, kept_mine: 1 });
+        assert_eq!(report, MergeReport { added: 3, updated: 1, kept_mine: 1, conflicts: vec![] });
         assert_eq!(target.tag(Primitive::Node(0), "name"), Some("source"));
         assert!(target.nodes[0].meta.modified);
         assert_eq!(target.tag(Primitive::Node(1), "name"), Some("target"));
@@ -583,7 +601,7 @@ mod tests {
         let server = read_osm("<osm><node id='1' version='2' lat='1' lon='1'><tag k='name' v='theirs'/></node>\
             <node id='2' version='2' lat='3' lon='3'/><node id='3' version='1' lat='4' lon='4'/></osm>").unwrap();
         let report = dataset.merge(&server, None);
-        assert_eq!(report, MergeReport { added: 1, updated: 1, kept_mine: 1 });
+        assert_eq!(report, MergeReport { added: 1, updated: 1, kept_mine: 1, conflicts: vec![(Kind::Node, 1)] });
         assert_eq!(dataset.tag(Primitive::Node(0), "name"), Some("mine"));
         assert_eq!(dataset.nodes[1].meta.version, 2);
         dataset.merge(&server, Some((Kind::Node, 1)));

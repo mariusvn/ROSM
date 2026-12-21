@@ -18,6 +18,7 @@ pub enum NetMessage {
     Downloaded { target_layer_uid: Option<String>, data: DataSet },
     Uploaded { layer_uid: String, uploaded: api::Uploaded },
     Conflict { layer_uid: String, conflict: api::Conflict, server_data: Option<DataSet> },
+    History { kind: osm::Kind, id: i64, versions: Vec<api::HistoryVersion> },
     Unknown { layer_uid: String, unknown: api::Unknown },
 }
 
@@ -63,7 +64,18 @@ enum Review {
 pub struct ConflictState {
     layer_uid: String,
     conflict: api::Conflict,
-    server_data: Option<DataSet>,
+    server_data: Option<std::rc::Rc<DataSet>>,
+    /// Shown by an upload (nothing sent), or by a download that brought a newer version of an edited object.
+    during_upload: bool,
+    /// Differing tag key → keep the server's value.
+    theirs_for_tag: std::collections::BTreeMap<String, bool>,
+    geometry_theirs: bool,
+}
+
+impl ConflictState {
+    fn new(layer_uid: String, conflict: api::Conflict, server_data: Option<std::rc::Rc<DataSet>>, during_upload: bool) -> Self {
+        ConflictState { layer_uid, conflict, server_data, during_upload, theirs_for_tag: Default::default(), geometry_theirs: false }
+    }
 }
 
 pub struct Net {
@@ -84,6 +96,8 @@ pub struct Net {
     /// "Obtain source automatically" in the upload form (JOSM's), remembered.
     pub auto_source: bool,
     conflict: Option<ConflictState>,
+    /// Conflicts found by a download, shown one after the other.
+    conflict_queue: Vec<ConflictState>,
     /// Automated runs (script, screenshot) may only upload to a server on this machine.
     automated: bool,
 }
@@ -114,6 +128,7 @@ impl Net {
             suggested_source: String::new(),
             auto_source: true,
             conflict: None,
+            conflict_queue: Vec::new(),
             automated,
         };
         if let Some(stored_token) = net.token.clone() {
@@ -211,8 +226,15 @@ impl App {
                             if was_saved {
                                 layer.saved = layer.dataset.version;
                             }
+                            let layer_uid = layer.uid.clone();
                             let kept_text = if merge.kept_mine > 0 { tr!(", {count} locally modified objects kept", count = merge.kept_mine) } else { String::new() };
                             self.info(tr!("Downloaded: {added} new, {updated} updated{kept}", added = merge.added, updated = merge.updated, kept = kept_text));
+                            // edited here and changed on the server: resolve now rather than at upload
+                            let server_data = std::rc::Rc::new(data);
+                            for (kind, id) in merge.conflicts {
+                                let conflict = api::Conflict { kind, id, message: tr!("Edited here and changed on the server").to_string() };
+                                self.net.conflict_queue.push(ConflictState::new(layer_uid.clone(), conflict, Some(server_data.clone()), false));
+                            }
                         }
                         None => {
                             let layer_number = self.layers.len() + 1;
@@ -255,8 +277,9 @@ impl App {
                         url = format!("{}/changeset/{}", self.net.server.web, unknown.changeset)
                     ));
                 }
+                NetMessage::History { kind, id, versions } => self.history = Some(HistoryWindow { kind, id, versions }),
                 NetMessage::Conflict { layer_uid, conflict, server_data } => {
-                    self.net.conflict = Some(ConflictState { layer_uid, conflict, server_data });
+                    self.net.conflict = Some(ConflictState::new(layer_uid, conflict, server_data.map(std::rc::Rc::new), true));
                 }
             }
         }
@@ -311,6 +334,93 @@ impl App {
             return self.info(tr!("Select a relation already on the server first"));
         }
         self.load_objects(ctx, relations, false, true);
+    }
+
+    /// Downloads again the areas the active layer holds (JOSM's Update Data): changes made on the server
+    /// since show now, and objects edited on both sides open the conflict dialog.
+    pub fn update_data(&mut self, ctx: &egui::Context) {
+        let Some(layer) = self.layer() else { return };
+        if layer.dataset.bounds.is_empty() {
+            return self.info(tr!("This layer has no downloaded area: use Update Selection"));
+        }
+        let bounds_wgs84: Vec<[f64; 4]> = layer
+            .dataset
+            .bounds
+            .iter()
+            .map(|bbox| {
+                let ((south, west), (north, east)) = (osm::mercator_to_latlon([bbox[0], bbox[1]]), osm::mercator_to_latlon([bbox[2], bbox[3]]));
+                [west, south, east, north]
+            })
+            .collect();
+        if bounds_wgs84.iter().any(|bbox| (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > api::MAX_AREA) {
+            return self.error(tr!("An area of this layer is too large for the API: use Update Selection"));
+        }
+        let target_layer_uid = Some(layer.uid.clone());
+        let (server, token) = (self.net.server.clone(), self.net.token.clone());
+        self.net.spawn(ctx, tr!("Updating…"), move || match api::download_areas(&server, token.as_deref(), &bounds_wgs84) {
+            Ok(data) => NetMessage::Downloaded { target_layer_uid, data },
+            Err(e) => NetMessage::Failed(tr!("Update: {error}", error = format!("{e:#}"))),
+        });
+    }
+
+    /// Downloads again the selected objects already on the server (JOSM's Update Selection).
+    pub fn update_selection(&mut self, ctx: &egui::Context) {
+        let Some(layer) = self.layer() else { return };
+        let objects: Vec<(osm::Kind, i64)> = layer.selection.iter().map(|&prim| (prim.kind(), layer.dataset.meta(prim).id)).filter(|&(_, id)| id > 0).collect();
+        if objects.is_empty() {
+            return self.info(tr!("Select objects already on the server first"));
+        }
+        let target_layer_uid = Some(layer.uid.clone());
+        self.load_objects_into(ctx, objects, target_layer_uid, false);
+    }
+
+    /// Fetches the history of the selected object and shows it.
+    pub fn open_history(&mut self, ctx: &egui::Context) {
+        let Some(layer) = self.layer() else { return };
+        let [prim] = layer.selection[..] else { return self.info(tr!("Select one object to see its history")) };
+        let (kind, id) = (prim.kind(), layer.dataset.meta(prim).id);
+        if id < 0 {
+            return self.info(tr!("This object is new: it has no history on the server yet"));
+        }
+        let (server, token) = (self.net.server.clone(), self.net.token.clone());
+        self.net.spawn(ctx, tr!("Reading the history…"), move || match api::history(&server, token.as_deref(), kind, id) {
+            Ok(versions) => NetMessage::History { kind, id, versions },
+            Err(e) => NetMessage::Failed(tr!("History: {error}", error = format!("{e:#}"))),
+        });
+    }
+
+    /// The object history window, while open: one row per version, newest first, with what it changed.
+    pub fn history_ui(&mut self, ctx: &egui::Context) {
+        use crate::dialog::{self as dialog, DialogHeader};
+        let Some(history) = &self.history else { return };
+        let mut open = true;
+        let title = tr!("History of {kind} {id}", kind = history.kind.name(), id = history.id);
+        let web_url = format!("{}/{}/{}/history", self.net.server.web, history.kind.name(), history.id);
+        dialog::window(ctx, "history", 620.0, DialogHeader::new(&title).icon(crate::icons::icon!("history"), dialog::ICON_BLUE), &mut open, |ui| {
+            dialog::body(ui, |ui| {
+                let rows: Vec<[dialog::Cell; 4]> = history
+                    .versions
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .map(|(i, version)| {
+                        let previous = i.checked_sub(1).map(|i| &history.versions[i]);
+                        [
+                            dialog::Cell::mono(&format!("v{}", version.version)),
+                            dialog::Cell::plain(&version.timestamp),
+                            dialog::Cell::plain(&format!("{} · {}", version.user, version.changeset)),
+                            dialog::Cell::plain(&history_changes(previous, version)),
+                        ]
+                    })
+                    .collect();
+                let header = [tr!("Version").to_string(), tr!("Date (UTC)").to_string(), tr!("User · changeset").to_string(), tr!("Changes").to_string()];
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| dialog::table(ui, &[0.1, 0.24, 0.24, 0.42], Some(&header), &rows));
+                ui.hyperlink_to(tr!("Open on the website"), web_url);
+            });
+        });
+        if !open {
+            self.history = None;
+        }
     }
 
     /// Opens an .osm file from the web as a new layer (remote control `import`).
@@ -591,12 +701,18 @@ impl App {
                 });
             });
         }
-        if let Some(state) = self.net.conflict.take() {
+        if self.net.conflict.is_none() && !self.net.conflict_queue.is_empty() {
+            self.net.conflict = Some(self.net.conflict_queue.remove(0));
+        }
+        if let Some(mut state) = self.net.conflict.take() {
             let mut choice = None;
             let (kind, id) = (state.conflict.kind, state.conflict.id);
-            let theirs = state.server_data.as_ref().and_then(|data| data.by_id(kind, id).map(|prim| (data, prim)));
+            let server_data = state.server_data.clone();
+            let theirs = server_data.as_deref().and_then(|data| data.by_id(kind, id).map(|prim| (data, prim)));
             let mine = self.layers.iter().find(|layer| layer.uid == state.layer_uid).and_then(|layer| layer.dataset.by_id(kind, id).map(|prim| (&layer.dataset, prim)));
-            let (_, close_clicked) = dialog::modal(ctx, "conflict", 460.0, DialogHeader::new(tr!("Conflict: nothing was uploaded")).icon(icon!("error"), dialog::ICON_RED), |ui| {
+            let title = if state.during_upload { tr!("Conflict: nothing was uploaded") } else { tr!("Conflict with the server's version") };
+            let remaining = self.net.conflict_queue.len();
+            let (_, close_clicked) = dialog::modal(ctx, "conflict", 520.0, DialogHeader::new(title).icon(icon!("error"), dialog::ICON_RED), |ui| {
                 dialog::body(ui, |ui| {
                     let sentence = match kind {
                         osm::Kind::Node => tr!("Node {id} was modified on the server since your download."),
@@ -616,73 +732,183 @@ impl App {
                     let version_suffix = |side: Option<(&DataSet, osm::Primitive)>| side.map(|(data, prim)| format!(" (v{})", data.meta(prim).version)).unwrap_or_default();
                     let tag_list = |side: Option<(&DataSet, osm::Primitive)>| side.map(|(data, prim)| data.tag_pairs(prim)).unwrap_or_default();
                     let (my_tags, their_tags) = (tag_list(mine), tag_list(theirs));
-                    let mut keys: Vec<&String> = my_tags.iter().map(|tag| &tag.0).collect();
-                    keys.extend(their_tags.iter().map(|tag| &tag.0).filter(|key| !my_tags.iter().any(|tag| &tag.0 == *key)));
-                    let value_of = |tags: &[(String, String)], key: &str| tags.iter().find(|tag| tag.0 == key).map(|tag| tag.1.clone());
-                    let mut differing_tags = 0;
-                    let rows: Vec<[dialog::Cell; 3]> = keys
-                        .iter()
-                        .map(|key| {
-                            let (my_value, their_value) = (value_of(&my_tags, key), value_of(&their_tags, key));
-                            let diff = my_value != their_value;
-                            differing_tags += usize::from(diff);
-                            let cell = |value: Option<String>| match value {
-                                Some(value) => dialog::Cell { diff, ..dialog::Cell::plain(&value) },
-                                None => dialog::Cell { diff, absent: true, ..dialog::Cell::plain(tr!("absent")) },
-                            };
-                            [dialog::Cell::plain(key), cell(my_value), cell(their_value)]
-                        })
-                        .collect();
-                    let header = [tr!("Key").to_string(), tr!("Yours{version}", version = version_suffix(mine)), tr!("Server{version}", version = version_suffix(theirs))];
-                    dialog::table(ui, &[0.3, 0.35, 0.35], Some(&header), &rows);
-                    let geometry_note = match (mine, theirs) {
-                        (Some((my_data, my_prim)), Some((their_data, their_prim))) if geometry_signature(my_data, my_prim) == geometry_signature(their_data, their_prim) => {
-                            tr!("The geometry is identical.")
-                        }
-                        (Some(_), Some(_)) => tr!("The geometry differs too."),
-                        _ => "",
+                    let geometry_differs = match (mine, theirs) {
+                        (Some((my_data, my_prim)), Some((their_data, their_prim))) => geometry_signature(my_data, my_prim) != geometry_signature(their_data, their_prim),
+                        _ => false,
                     };
-                    let mut summary = format!("{}.", plural(differing_tags, tr!("No tag differences"), tr!("1 difference"), tr!("{count} differences")));
-                    if !geometry_note.is_empty() {
-                        summary = format!("{summary} {geometry_note}");
+                    let differing_keys = differing_tag_keys(&my_tags, &their_tags);
+                    if differing_keys.is_empty() && !geometry_differs {
+                        dialog::hint(ui, tr!("No differences: only the version number changed on the server."));
+                    } else {
+                        // one row per difference: click the side to keep
+                        egui::Grid::new("conflict_choices").num_columns(3).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
+                            dialog::label(ui, tr!("Key"));
+                            dialog::label(ui, tr!("Yours{version}", version = version_suffix(mine)));
+                            dialog::label(ui, tr!("Server{version}", version = version_suffix(theirs)));
+                            ui.end_row();
+                            let value_of = |tags: &[(String, String)], key: &str| tags.iter().find(|tag| tag.0 == key).map_or(tr!("absent").to_string(), |tag| tag.1.clone());
+                            for key in &differing_keys {
+                                let take_theirs = state.theirs_for_tag.entry(key.clone()).or_insert(false);
+                                ui.label(RichText::new(key).monospace());
+                                if ui.radio(!*take_theirs, value_of(&my_tags, key)).clicked() {
+                                    *take_theirs = false;
+                                }
+                                if ui.radio(*take_theirs, value_of(&their_tags, key)).clicked() {
+                                    *take_theirs = true;
+                                }
+                                ui.end_row();
+                            }
+                            if geometry_differs {
+                                let geometry_label = |side: Option<(&DataSet, osm::Primitive)>| side.map(|(data, prim)| geometry_summary(data, prim)).unwrap_or_default();
+                                ui.label(RichText::new(tr!("Geometry")).italics());
+                                if ui.radio(!state.geometry_theirs, geometry_label(mine)).clicked() {
+                                    state.geometry_theirs = false;
+                                }
+                                if ui.radio(state.geometry_theirs, geometry_label(theirs)).clicked() {
+                                    state.geometry_theirs = true;
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        dialog::hint(ui, tr!("Pick the value to keep on each line. The result is uploaded as your version."));
                     }
-                    dialog::hint(ui, summary);
+                    if remaining > 0 {
+                        dialog::hint(ui, tr!("{count} more conflicts after this one.", count = remaining));
+                    }
                 });
                 dialog::footer(ui, |ui| {
                     if dialog::button(ui, tr!("Later"), ButtonKind::Plain, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         choice = Some(Resolve::Later);
                     }
-                    dialog::spacer(ui, 290.0);
+                    dialog::spacer(ui, 300.0);
                     if dialog::button(ui, tr!("Take the server's version"), ButtonKind::Plain, theirs.is_some()).clicked() {
                         choice = Some(Resolve::Theirs);
                     }
-                    if dialog::button(ui, tr!("Keep mine"), ButtonKind::Plain, theirs.is_some()).on_hover_text(tr!("Your version will replace the server's on the next upload")).clicked() {
-                        choice = Some(Resolve::Mine);
+                    if dialog::button(ui, tr!("Apply"), ButtonKind::Primary, theirs.is_some()).on_hover_text(tr!("The chosen values replace the server's on the next upload")).clicked() {
+                        choice = Some(Resolve::Chosen);
                     }
                 });
             });
             if close_clicked {
                 choice = Some(Resolve::Later);
             }
-            match (choice, state.server_data.as_ref(), self.layers.iter_mut().find(|layer| layer.uid == state.layer_uid)) {
+            match (choice, server_data.as_deref(), self.layers.iter_mut().find(|layer| layer.uid == state.layer_uid)) {
                 (None, ..) => self.net.conflict = Some(state),
-                (Some(Resolve::Later), ..) => self.info(tr!("Conflict unresolved: the upload is still to do")),
-                (Some(resolution), Some(server_data), Some(layer)) => {
-                    if resolution == Resolve::Mine {
-                        // take the server's version number, keep our content
-                        let server_version = server_data.by_id(kind, id).map(|prim| server_data.meta(prim).version);
-                        if let (Some(server_version), Some(prim)) = (server_version, layer.dataset.by_id(kind, id)) {
-                            layer.dataset.set_version(prim, server_version);
-                        }
+                (Some(Resolve::Later), ..) => {
+                    if state.during_upload {
+                        self.info(tr!("Conflict unresolved: the upload is still to do"));
                     } else {
-                        layer.dataset.merge(server_data, Some((kind, id)));
+                        self.info(tr!("Conflict unresolved: the upload will report it again"));
                     }
-                    self.info(tr!("Conflict resolved: upload again (Ctrl+Shift+↑)"));
+                }
+                (Some(resolution), Some(server_data), Some(layer)) => {
+                    match resolution {
+                        Resolve::Theirs => {
+                            layer.dataset.merge(server_data, Some((kind, id)));
+                        }
+                        _ => resolve_with_choices(&mut layer.dataset, server_data, kind, id, &state.theirs_for_tag, state.geometry_theirs),
+                    }
+                    if state.during_upload {
+                        self.info(tr!("Conflict resolved: upload again (Ctrl+Shift+↑)"));
+                    } else {
+                        self.info(tr!("Conflict resolved"));
+                    }
                 }
                 _ => {}
             }
         }
     }
+}
+
+/// Keys whose value differs between the two tag lists (a missing key counts as a value).
+fn differing_tag_keys(my_tags: &[(String, String)], their_tags: &[(String, String)]) -> Vec<String> {
+    let mut keys: Vec<String> = my_tags.iter().chain(their_tags).map(|tag| tag.0.clone()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.retain(|key| my_tags.iter().find(|tag| &tag.0 == key) != their_tags.iter().find(|tag| &tag.0 == key));
+    keys
+}
+
+/// Our version with the server's values where chosen, numbered as the server's version so the next upload
+/// replaces it. Undoable, except the version number (as in "Keep mine" before).
+fn resolve_with_choices(dataset: &mut DataSet, server_data: &DataSet, kind: osm::Kind, id: i64, theirs_for_tag: &std::collections::BTreeMap<String, bool>, geometry_theirs: bool) {
+    let (Some(prim), Some(their_prim)) = (dataset.by_id(kind, id), server_data.by_id(kind, id)) else { return };
+    // the server's nodes and members we lack (our edited object itself is kept)
+    dataset.merge(server_data, None);
+    let (my_tags, their_tags) = (dataset.tag_pairs(prim), server_data.tag_pairs(their_prim));
+    let mut tags: Vec<(String, String)> = my_tags.iter().filter(|tag| !theirs_for_tag.get(&tag.0).copied().unwrap_or(false)).cloned().collect();
+    tags.extend(their_tags.iter().filter(|tag| theirs_for_tag.get(&tag.0).copied().unwrap_or(false)).cloned());
+    let mut edit = dataset.edit();
+    let tags = edit.intern_tags(&tags);
+    edit.set_tags(prim, tags);
+    if geometry_theirs {
+        match (prim, their_prim) {
+            (osm::Primitive::Node(node), osm::Primitive::Node(their_node)) => edit.move_node(node, server_data.nodes[their_node as usize].pos),
+            (osm::Primitive::Way(way), osm::Primitive::Way(their_way)) => {
+                let nodes: Option<Vec<u32>> = server_data.ways[their_way as usize]
+                    .nodes
+                    .iter()
+                    .map(|&node| edit.dataset().by_id(osm::Kind::Node, server_data.nodes[node as usize].meta.id).and_then(|prim| if let osm::Primitive::Node(i) = prim { Some(i) } else { None }))
+                    .collect();
+                if let Some(nodes) = nodes {
+                    edit.set_way_nodes(way, nodes);
+                }
+            }
+            (osm::Primitive::Relation(relation), osm::Primitive::Relation(their_relation)) => {
+                let members = server_data.relations[their_relation as usize]
+                    .members
+                    .iter()
+                    .map(|member| osm::Member { kind: member.kind, id: member.id, role: edit.intern(server_data.strings.str(member.role)) })
+                    .collect();
+                edit.set_members(relation, members);
+            }
+            _ => {}
+        }
+    }
+    edit.commit(tr!("Resolve conflict"));
+    dataset.set_version(prim, server_data.meta(their_prim).version);
+}
+
+/// "52.1234, 4.5678", "12 nodes", "3 members".
+fn geometry_summary(data: &DataSet, prim: osm::Primitive) -> String {
+    match prim {
+        osm::Primitive::Node(i) => {
+            let (lat, lon) = osm::mercator_to_latlon(data.nodes[i as usize].pos);
+            format!("{}, {}", i18n::format_decimal(lat, 6), i18n::format_decimal(lon, 6))
+        }
+        osm::Primitive::Way(i) => tr!("{count} nodes", count = data.ways[i as usize].nodes.len()),
+        osm::Primitive::Relation(i) => tr!("{count} members", count = data.relations[i as usize].members.len()),
+    }
+}
+
+pub struct HistoryWindow {
+    kind: osm::Kind,
+    id: i64,
+    versions: Vec<api::HistoryVersion>,
+}
+
+/// What a version changed compared with the one before: "created", tags added, changed, removed, geometry.
+fn history_changes(previous: Option<&api::HistoryVersion>, version: &api::HistoryVersion) -> String {
+    let Some(previous) = previous else { return tr!("created").to_string() };
+    if !version.visible {
+        return tr!("deleted").to_string();
+    }
+    let mut changes: Vec<String> = Vec::new();
+    if !previous.visible {
+        changes.push(tr!("restored").to_string());
+    }
+    for (key, value) in &version.tags {
+        match previous.tags.iter().find(|tag| &tag.0 == key) {
+            None => changes.push(format!("+{key}={value}")),
+            Some(old) if &old.1 != value => changes.push(format!("{key}: {} → {value}", old.1)),
+            _ => {}
+        }
+    }
+    changes.extend(previous.tags.iter().filter(|old| !version.tags.iter().any(|tag| tag.0 == old.0)).map(|old| format!("−{}", old.0)));
+    if previous.geometry != version.geometry {
+        changes.push(if previous.size != version.size { tr!("geometry ({before} → {after})", before = previous.size, after = version.size) } else { tr!("geometry").to_string() });
+    }
+    if changes.is_empty() { tr!("no visible change").to_string() } else { changes.join(", ") }
 }
 
 /// `none`, `one`, or `many` with its `{count}` placeholder filled, depending on `count`.
@@ -729,14 +955,47 @@ fn change_counts(ui: &mut egui::Ui, cells: &[(usize, &str, Color32); 3]) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Resolve {
-    Mine,
+    Chosen,
     Theirs,
     Later,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::NetMessage;
+    use super::*;
+
+    #[test]
+    fn resolves_tag_by_tag_with_the_server_version() {
+        let mut dataset = osm::read_osm("<osm><node id='1' version='1' lat='1' lon='1'><tag k='name' v='a'/><tag k='shop' v='x'/></node></osm>").unwrap();
+        let mut edit = dataset.edit();
+        edit.set_tag(osm::Primitive::Node(0), "name", Some("mine"));
+        edit.set_tag(osm::Primitive::Node(0), "shop", Some("mine"));
+        edit.commit("t");
+        let server = osm::read_osm("<osm><node id='1' version='3' lat='2' lon='2'><tag k='name' v='theirs'/><tag k='shop' v='theirs'/></node></osm>").unwrap();
+        let choices = std::collections::BTreeMap::from([("shop".to_string(), true)]);
+        resolve_with_choices(&mut dataset, &server, osm::Kind::Node, 1, &choices, true);
+        let node = osm::Primitive::Node(0);
+        assert_eq!((dataset.tag(node, "name"), dataset.tag(node, "shop")), (Some("mine"), Some("theirs")));
+        assert_eq!(dataset.nodes[0].pos, server.nodes[0].pos);
+        assert_eq!((dataset.nodes[0].meta.version, dataset.nodes[0].meta.modified), (3, true));
+    }
+
+    #[test]
+    fn history_lists_what_changed() {
+        let version = |number: u32, tags: &[(&str, &str)], geometry: &str| api::HistoryVersion {
+            version: number,
+            timestamp: String::new(),
+            user: String::new(),
+            changeset: 0,
+            visible: true,
+            tags: tags.iter().map(|&(k, v)| (k.to_string(), v.to_string())).collect(),
+            geometry: geometry.to_string(),
+            size: 0,
+        };
+        let (first, second) = (version(1, &[("a", "1"), ("b", "1")], "x"), version(2, &[("a", "2"), ("c", "1")], "y"));
+        assert_eq!(history_changes(Some(&first), &second), "a: 1 → 2, +c=1, −b, geometry");
+        assert_eq!(history_changes(None, &first), "created");
+    }
 
     #[test]
     fn only_the_upload_reply_ends_the_upload() {

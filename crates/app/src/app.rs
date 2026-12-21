@@ -256,6 +256,7 @@ pub struct App {
     pub download_object_state: Option<crate::download::DownloadObjectDialog>,
     pub tool_dialog: Option<crate::tools_ui::ToolDialog>,
     pub relation_editor: Option<crate::relations::RelationEditor>,
+    pub history: Option<crate::net::HistoryWindow>,
     /// Last Ctrl+F query, offered again.
     pub last_search: String,
     pub preferences_open: bool,
@@ -379,6 +380,7 @@ impl App {
             download_object_state: None,
             tool_dialog: None,
             relation_editor: None,
+            history: None,
             last_search: String::new(),
             preferences_open: false,
             remote: crate::remote::Remote::new(),
@@ -872,6 +874,9 @@ impl App {
             Download => self.open_download(),
             DownloadObject => self.open_download_object(),
             DownloadMembers => self.download_members(ctx),
+            UpdateData => self.update_data(ctx),
+            UpdateSelection => self.update_selection(ctx),
+            History => self.open_history(ctx),
             DownloadNew => self.download(ctx, false),
             Upload => self.open_upload(ctx),
             Preferences => self.preferences_open = true,
@@ -1050,9 +1055,15 @@ impl App {
                     None => self.menu_item(ui, Login),
                 }
                 ui.separator();
-                for action in [Download, DownloadNew, DownloadObject, DownloadMembers, Upload] {
+                for action in [Download, DownloadNew, DownloadObject, DownloadMembers] {
                     self.menu_item(ui, action);
                 }
+                ui.separator();
+                for action in [UpdateData, UpdateSelection, Upload] {
+                    self.menu_item(ui, action);
+                }
+                ui.separator();
+                self.menu_item(ui, History);
             }).response);
             menu_titles.push(ui.menu_button(tr!("Selection"), |ui| {
                 for action in [SelectAll, SelectNone] {
@@ -1846,6 +1857,7 @@ impl eframe::App for App {
         self.download_object_dialog(&ctx);
         self.tool_dialogs(&ctx);
         self.relation_editor_ui(&ctx);
+        self.history_ui(&ctx);
         self.preferences_ui(&ctx);
         self.track_selection();
         self.track_imagery_used();
