@@ -49,7 +49,7 @@ pub fn parse_coords(text: &str) -> Result<Vec<[f64; 2]>, String> {
 }
 
 impl App {
-    /// Runs an action from the "Tools" / "More tools" menus. Returns false for any other action.
+    /// Runs an action from the "Tools" and "Buildings" menus. Returns false for any other action.
     pub fn run_tool(&mut self, action: Action) -> bool {
         use Action::*;
         let snap_tolerance = 8.0 * self.view.mercator_metres_per_point();

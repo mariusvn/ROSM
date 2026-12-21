@@ -47,7 +47,7 @@ The project is young and nothing has been released as a stable version yet.
   pre-filled changeset tags), so openstreetmap.org and HOT's Tasking Manager can open their work in rosm.
   Off by default: Edit → Preferences.
 - **Safety**: autosave, crash recovery and atomic saving.
-- **Languages**: English (default) and French, chosen in Edit → Preferences or View → Language (applied at
+- **Languages**: English (default) and French, chosen in Edit → Preferences (applied at
   the next start).
 
 The design choices and stages are in [PLAN.md](PLAN.md).

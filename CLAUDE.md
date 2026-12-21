@@ -14,7 +14,7 @@ French exists only as a translation:
   `cargo test -p i18n` fails if a `tr!` string has no French entry or if placeholders differ.
 - Use JOSM's English wording when JOSM has an equivalent.
 - Not translated: logs, CLI errors, panics, OSM tag keys and values.
-- The language is fixed at startup (View → Language, applied at the next start; `--lang en|fr` for one run).
+- The language is fixed at startup (Edit → Preferences, applied at the next start; `--lang en|fr` for one run).
 
 ## Naming and comments
 

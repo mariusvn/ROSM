@@ -142,7 +142,7 @@ fn list_row(ui: &mut Ui, selected: bool, label: &str, note: &str, row: Row) -> e
     response
 }
 
-/// Icon of an action where the toolbar or mode palette has one.
+/// Icon of an action, in the menus and the command palette; the same one as in the toolbar and mode palette.
 fn action_icon(action: Action) -> Option<egui::ImageSource<'static>> {
     use crate::icons::icon;
     use Action::*;
@@ -172,8 +172,46 @@ fn action_icon(action: Action) -> Option<egui::ImageSource<'static>> {
         Preferences => icon!("preferences"),
         Delete => icon!("delete"),
         Validate => icon!("validate"),
+        NewLayer => icon!("new-layer"),
+        Copy => icon!("copy"),
+        Paste => icon!("paste"),
+        PasteTags => icon!("paste-tags"),
+        SelectAll => icon!("select-all"),
+        SelectNone => icon!("deselect"),
+        ZoomOut => icon!("zoom-out"),
+        Wireframe => icon!("wireframe"),
+        Reverse => icon!("reverse-way"),
+        Simplify => icon!("simplify"),
+        MergeNodes => icon!("merge-nodes"),
+        JoinNode => icon!("join-node-to-way"),
+        Unglue => icon!("unglue"),
+        Disconnect => icon!("detach"),
+        AlignLine => icon!("align-line"),
+        Distribute => icon!("distribute"),
+        Mirror => icon!("mirror"),
+        CreateMultipolygon => icon!("multipolygon"),
+        AddNode => icon!("add-node"),
+        MoveNode => icon!("move"),
+        ExtractNode => icon!("extract-node"),
+        DownloadNew => icon!("download-area"),
+        UpdateData => icon!("refresh"),
+        History => icon!("history"),
+        DownloadGps => icon!("gpx-track"),
+        NewNote => icon!("note"),
+        Login | Logout => icon!("user"),
+        Shortcuts => icon!("keyboard"),
         _ => return None,
     })
+}
+
+/// First cell of a menu line: the icon, or the same width left blank so that the names line up.
+fn menu_icon(icon: Option<egui::ImageSource<'static>>) -> egui::Atom<'static> {
+    use egui::AtomExt as _;
+    let size = egui::Vec2::splat(14.0);
+    match icon {
+        Some(icon) => egui::Image::new(icon).tint(crate::theme::ICON).atom_size(size),
+        None => egui::Atom::default().atom_size(size),
+    }
 }
 
 /// "12 min ago", "3 h ago", "2 d ago".
@@ -292,6 +330,7 @@ pub struct App {
     /// Last Ctrl+F query, offered again.
     pub last_search: String,
     pub preferences_open: bool,
+    pub preferences_section: crate::preferences::Section,
     pub remote: crate::remote::Remote,
     /// Preference, saved with the settings.
     pub remote_control_enabled: bool,
@@ -439,6 +478,7 @@ impl App {
             wmts_form: None,
             last_search: String::new(),
             preferences_open: false,
+            preferences_section: Default::default(),
             remote: crate::remote::Remote::new(),
             remote_control_enabled: false,
             validation: None,
@@ -996,14 +1036,32 @@ impl App {
         self.tags.forced_preset = Some(preset_index);
     }
 
+    /// A menu line: the action's icon, name and shortcut.
     fn menu_item(&mut self, ui: &mut Ui, action: Action) {
+        self.menu_item_selected(ui, action, false);
+    }
+
+    /// `selected`: a setting that is on (wireframe, the building shape in use).
+    fn menu_item_selected(&mut self, ui: &mut Ui, action: Action, selected: bool) {
         let shortcut = self.keymap.text(ui.ctx(), action);
-        if ui.add(Button::new(action.label()).shortcut_text(shortcut)).clicked() {
+        if ui.add(Button::new((menu_icon(action_icon(action)), action.label())).selected(selected).shortcut_text(shortcut)).clicked() {
             self.pending.push(action);
             ui.close();
         }
     }
 
+    fn menu_items(&mut self, ui: &mut Ui, actions: &[Action]) {
+        for &action in actions {
+            self.menu_item(ui, action);
+        }
+    }
+
+    /// Submenu of actions, its title lined up with the menu lines around it.
+    fn submenu(&mut self, ui: &mut Ui, title: &str, actions: &[Action]) {
+        ui.menu_button((menu_icon(None), title), |ui| self.menu_items(ui, actions));
+    }
+
+    /// Each menu starts with what is used most; the rarer tools sit in submenus named after what they act on.
     fn menus(&mut self, ui: &mut Ui) {
         use Action::*;
         ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
@@ -1013,31 +1071,23 @@ impl App {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
             menu_titles.push(ui.menu_button(tr!("File"), |ui| {
-                for action in [NewLayer, Open, Save, SaveAs, CloseLayer] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[NewLayer, Open, Save, SaveAs, CloseLayer]);
                 ui.separator();
                 self.menu_item(ui, Quit);
             }).response);
             menu_titles.push(ui.menu_button(tr!("Edit"), |ui| {
-                for action in [Undo, Redo] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[Undo, Redo]);
                 ui.separator();
-                for action in [Copy, Paste, PasteTags, Delete] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[Copy, Paste, PasteTags, PastePrevTags, PasteRelations, Delete]);
                 ui.separator();
-                for action in [Search, Palette] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[SelectAll, SelectNone, Search]);
+                ui.separator();
+                self.menu_item(ui, Palette);
                 ui.separator();
                 self.menu_item(ui, Preferences);
             }).response);
             menu_titles.push(ui.menu_button(tr!("View"), |ui| {
-                for action in [ZoomIn, ZoomOut, ZoomData, ZoomSelection] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[ZoomIn, ZoomOut, ZoomData, ZoomSelection]);
                 ui.separator();
                 let current_theme = crate::style::chosen_theme();
                 for (theme, label) in [(crate::style::Theme::Josm, tr!("JOSM style (editing)")), (crate::style::Theme::Carto, tr!("OSM map style (preview)"))] {
@@ -1046,118 +1096,55 @@ impl App {
                         ui.close();
                     }
                 }
-                let shortcut = self.keymap.text(ui.ctx(), Wireframe);
-                if ui.add(Button::new(Wireframe.label()).selected(crate::style::wireframe()).shortcut_text(shortcut)).clicked() {
-                    self.pending.push(Wireframe);
-                    ui.close();
-                }
-                ui.menu_button(tr!("Language"), |ui| {
-                    for language in i18n::Language::ALL {
-                        if ui.radio(self.language_at_next_start == language, language.native_name()).clicked() {
-                            if self.language_at_next_start != language {
-                                self.language_at_next_start = language;
-                                self.info(tr!("Restart rosm to apply the new language."));
-                            }
-                            ui.close();
-                        }
-                    }
-                });
+                self.menu_item_selected(ui, Wireframe, crate::style::wireframe());
                 ui.separator();
-                self.menu_item(ui, Perf);
+                ui.menu_button((menu_icon(None), tr!("Windows")), |ui| self.panels.toggles(ui));
             }).response);
             menu_titles.push(ui.menu_button(tr!("Mode"), |ui| {
-                for action in [ModeSelect, ModeLasso, ModeDraw, ModeZoom, ModeExtrude, ModeImproveWay, ModeMeasure] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[ModeSelect, ModeLasso, ModeDraw, ModeZoom, ModeExtrude, ModeImproveWay, ModeMeasure]);
             }).response);
-            // same groups and order as JOSM's menus
             menu_titles.push(ui.menu_button(tr!("Tools"), |ui| {
-                for action in [Split, Combine] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[Split, Combine, Reverse, Simplify]);
                 ui.separator();
-                for action in [Reverse, Simplify] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[MergeNodes, JoinNode, Unglue, Disconnect]);
                 ui.separator();
-                for action in [Circle, AlignLine, Distribute, Orthogonalize, Mirror] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[Orthogonalize, Circle, AlignLine, Distribute, Mirror]);
                 ui.separator();
-                for action in [FollowLine, AddNode, MoveNode, CreateCircle] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[JoinAreas, CreateMultipolygon, UpdateMultipolygon]);
                 ui.separator();
-                for action in [MergeNodes, JoinNode, MoveOntoWay, Disconnect, Unglue] {
-                    self.menu_item(ui, action);
-                }
-                ui.separator();
-                for action in [JoinAreas, CreateMultipolygon, UpdateMultipolygon] {
-                    self.menu_item(ui, action);
-                }
+                self.submenu(ui, tr!("Nodes"), &[AddNode, MoveNode, MoveOntoWay, ExtractNode, AddIntersections, AlignWayNodes, LatLonTool]);
+                self.submenu(ui, tr!("Ways"), &[FollowLine, CreateCircle, CircleArc, SplitObject, SplitAdjacent, Symmetry, ReplaceGeometry]);
+                self.submenu(ui, tr!("Tags and relations"), &[AddSource, UnglueRelation, ReplaceMembership]);
                 ui.separator();
                 self.menu_item(ui, Validate);
             }).response);
-            menu_titles.push(ui.menu_button(tr!("More tools"), |ui| {
-                for action in [AddIntersections, SplitObject] {
-                    self.menu_item(ui, action);
-                }
-                for action in [AlignWayNodes, Symmetry, SplitAdjacent, UnglueRelation] {
-                    self.menu_item(ui, action);
+            menu_titles.push(ui.menu_button(tr!("Buildings"), |ui| {
+                self.menu_items(ui, &[DrawBuildings, DrawBuildingPart]);
+                for (action, circle) in [(BuildingShapeRectangle, false), (BuildingShapeCircle, true)] {
+                    self.menu_item_selected(ui, action, self.building_circle == circle);
                 }
                 ui.separator();
-                for action in [ReplaceGeometry, ReplaceMembership, ExtractNode, PastePrevTags, AddSource, PasteRelations] {
-                    self.menu_item(ui, action);
-                }
-                for action in [LatLonTool, CircleArc] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[Terrace, ReverseTerrace]);
                 ui.separator();
-                self.menu_item(ui, DrawBuildings);
-                self.menu_item(ui, DrawBuildingPart);
-                ui.menu_button(tr!("Draw buildings modes"), |ui| {
-                    for (action, circle) in [(BuildingShapeCircle, true), (BuildingShapeRectangle, false)] {
-                        let shortcut = self.keymap.text(ui.ctx(), action);
-                        if ui.add(Button::selectable(self.building_circle == circle, action.label()).shortcut_text(shortcut)).clicked() {
-                            self.pending.push(action);
-                            ui.close();
-                        }
-                    }
-                });
-                for action in [Terrace, ReverseTerrace] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_item(ui, Quick3d);
                 ui.separator();
-                for action in [LeanCalibrate, LeanMeasure, LeanToBase] {
-                    self.menu_item(ui, action);
-                }
+                self.menu_items(ui, &[LeanCalibrate, LeanMeasure, LeanToBase]);
             }).response);
             menu_titles.push(ui.menu_button(tr!("Data"), |ui| {
+                self.menu_items(ui, &[Download, DownloadNew, DownloadObject, DownloadMembers]);
+                ui.separator();
+                self.menu_items(ui, &[UpdateData, UpdateSelection, Upload]);
+                ui.separator();
+                self.menu_item(ui, History);
+                ui.separator();
+                self.menu_items(ui, &[DownloadGps, DownloadNotes, NewNote]);
+                ui.separator();
                 match self.net.user.clone() {
                     Some(user) => {
                         ui.weak(tr!("Logged in: {user} ({server})", user = user, server = self.net.server.name));
                         self.menu_item(ui, Logout);
                     }
                     None => self.menu_item(ui, Login),
-                }
-                ui.separator();
-                for action in [Download, DownloadNew, DownloadObject, DownloadMembers] {
-                    self.menu_item(ui, action);
-                }
-                ui.separator();
-                for action in [UpdateData, UpdateSelection, Upload] {
-                    self.menu_item(ui, action);
-                }
-                ui.separator();
-                self.menu_item(ui, History);
-                ui.separator();
-                for action in [DownloadGps, DownloadNotes, NewNote] {
-                    self.menu_item(ui, action);
-                }
-            }).response);
-            menu_titles.push(ui.menu_button(tr!("Selection"), |ui| {
-                for action in [SelectAll, SelectNone] {
-                    self.menu_item(ui, action);
                 }
             }).response);
             menu_titles.push(ui.menu_button(tr!("Presets"), |ui| {
@@ -1167,8 +1154,11 @@ impl App {
                 self.preset_menu(ui, &menu);
             }).response);
             menu_titles.push(ui.menu_button(tr!("Imagery"), |ui| self.imagery_menu(ui)).response);
-            menu_titles.push(ui.menu_button(tr!("Windows"), |ui| self.panels.toggles(ui)).response);
-            menu_titles.push(ui.menu_button(tr!("Help"), |ui| self.menu_item(ui, Shortcuts)).response);
+            menu_titles.push(ui.menu_button(tr!("Help"), |ui| {
+                self.menu_item(ui, Shortcuts);
+                ui.separator();
+                self.menu_item(ui, Perf);
+            }).response);
             // as in Windows menu bars: while one menu is open, hovering another title opens that one instead
             let menu_ids: Vec<egui::Id> = menu_titles.iter().map(egui::Popup::default_response_id).collect();
             if menu_ids.iter().any(|&id| egui::Popup::is_id_open(ui.ctx(), id)) {

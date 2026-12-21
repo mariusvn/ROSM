@@ -107,7 +107,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     // lean.rs
     ("Now click the same corner where the wall meets the ground", "Cliquez maintenant le même coin là où le mur touche le sol"),
     ("The two points are too close to measure a lean: zoom in, or use a taller building", "Les deux points sont trop proches pour mesurer un dévers : zoomez, ou prenez un bâtiment plus haut"),
-    ("Calibrate the roof lean first (More tools), on a building whose height is known", "Calibrez d'abord le dévers des toits (Plus d'outils), sur un bâtiment de hauteur connue"),
+    ("Calibrate the roof lean first (Buildings menu), on a building whose height is known", "Calibrez d'abord le dévers des toits (menu Bâtiments), sur un bâtiment de hauteur connue"),
     ("The roof lean was calibrated on “{imagery}”: calibrate it again on the imagery shown", "Le dévers des toits a été calibré sur « {imagery} » : recalibrez-le sur l'imagerie affichée"),
     ("Show the imagery first: the lean is measured on it", "Affichez d'abord l'imagerie : le dévers se mesure dessus"),
     ("Select one building with a height or levels: its height calibrates the lean", "Sélectionnez un seul bâtiment avec une hauteur ou des niveaux : sa hauteur calibre le dévers"),

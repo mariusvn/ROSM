@@ -133,7 +133,7 @@ impl App {
     /// The lean, when it was measured on the imagery shown now; else says why not.
     fn lean_for_shown_imagery(&mut self) -> Option<[f64; 2]> {
         let Some(lean) = &self.lean else {
-            self.error(tr!("Calibrate the roof lean first (More tools), on a building whose height is known"));
+            self.error(tr!("Calibrate the roof lean first (Buildings menu), on a building whose height is known"));
             return None;
         };
         if self.imagery.active_source().map(|source| source.name.as_str()) != Some(lean.source.as_str()) {

@@ -175,7 +175,7 @@ Legend: **[MVP]** needed to edit and upload · **[V1]** comfort a JOSM user expe
 - [V1] Search (Ctrl+F): simple syntax `key=value`, `type:way`, `id:123`
 - [V1] Preferences: server, imagery, style, shortcuts
 - [V1] Light and dark themes
-- Interface languages: English (default) and French, chosen in View → Language, applied at next start (done)
+- Interface languages: English (default) and French, chosen in Edit → Preferences, applied at next start (done)
 
 ### 1.9 Main shortcuts (aligned on JOSM)
 
@@ -382,7 +382,7 @@ where it should be; what stands `height` metres up appears at `base + height × 
 the whole picture. So the data is leaned like the picture, instead of straightening the picture, which would
 need a height model.
 
-- More tools → Calibrate Roof Lean: one selected building with a height or levels, then two clicks (a roof
+- Buildings → Calibrate Roof Lean: one selected building with a height or levels, then two clicks (a roof
   corner, the same corner on the ground) give the vector. Kept with the settings, tied to the imagery source.
 - Height from Roof Lean: the same two clicks on any building write its `height` (a pitched roof adds its own
   height). Clicks that go across or against the lean are refused: the sign of another picture of the mosaic.
