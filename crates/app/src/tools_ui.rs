@@ -61,7 +61,7 @@ impl App {
             Disconnect => self.op(tr!("Disconnect Node"), tools::disconnect),
             CreateMultipolygon => self.op_select_new(tr!("Create Multipolygon"), tools::create_multipolygon),
             UpdateMultipolygon => self.op(tr!("Update Multipolygon"), tools::update_multipolygon),
-            AddIntersections => self.op(tr!("Add Nodes at Intersections"), tools::add_intersections),
+            AddIntersections => self.op_select_new(tr!("Add Nodes at Intersections"), tools::add_intersections),
             SplitObject => self.op(tr!("Split Object"), tools::split_object),
             SplitAdjacent => self.op(tr!("Split Adjacent Ways"), tools::split_adjacent),
             ExtractNode => self.op(tr!("Extract Node"), tools::extract_node),
@@ -121,23 +121,23 @@ impl App {
         self.info(tr!("Search: {found} found, {selected} selected", found = found_count, selected = selected_count));
     }
 
-    /// Like `op`, then selects what the action created (the newest relation, else way, else node).
+    /// Like `op`, then selects what the action created: its relation, else its ways, else its nodes.
     pub fn op_select_new(&mut self, name: &str, edit_fn: impl FnOnce(&mut osm::Edit, &[Primitive]) -> ops::EditResult) {
         let Some(layer) = self.layer() else { return self.op(name, edit_fn) };
         let (nodes_before, ways_before, relations_before) = (layer.dataset.nodes.len(), layer.dataset.ways.len(), layer.dataset.relations.len());
         self.op(name, edit_fn);
         let Some(layer) = self.layer_mut() else { return };
-        let created = if layer.dataset.relations.len() > relations_before {
-            Some(Primitive::Relation(layer.dataset.relations.len() as u32 - 1))
+        // what was created, of the highest kind: the relation, the ways, else the nodes (Unglue's copies)
+        let created: Vec<Primitive> = if layer.dataset.relations.len() > relations_before {
+            (relations_before as u32..layer.dataset.relations.len() as u32).map(Primitive::Relation).collect()
         } else if layer.dataset.ways.len() > ways_before {
-            Some(Primitive::Way(layer.dataset.ways.len() as u32 - 1))
-        } else if layer.dataset.nodes.len() > nodes_before {
-            Some(Primitive::Node(layer.dataset.nodes.len() as u32 - 1))
+            (ways_before as u32..layer.dataset.ways.len() as u32).map(Primitive::Way).collect()
         } else {
-            None
+            (nodes_before as u32..layer.dataset.nodes.len() as u32).map(Primitive::Node).collect()
         };
-        if let Some(created) = created.filter(|&prim| layer.dataset.is_live(prim)) {
-            layer.selection = vec![created];
+        let created: Vec<Primitive> = created.into_iter().filter(|&prim| layer.dataset.is_live(prim)).collect();
+        if !created.is_empty() {
+            layer.selection = created;
         }
     }
 

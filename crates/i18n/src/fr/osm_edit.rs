@@ -16,6 +16,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Select a node", "Sélectionnez un nœud"),
     ("No way close enough to the node", "Aucune way assez proche du nœud"),
     ("Select a node shared by several ways", "Sélectionnez un nœud partagé par plusieurs ways"),
+    ("Select either a node shared by several ways, or a way with some of its nodes", "Sélectionnez soit un nœud partagé par plusieurs ways, soit une way avec certains de ses nœuds"),
     ("Nothing to simplify", "Rien à simplifier"),
     // tools.rs
     ("Select an open way, or at least 3 nodes", "Sélectionnez une way ouverte, ou au moins 3 nœuds"),

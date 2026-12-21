@@ -556,61 +556,98 @@ pub fn insert_into_segment(edit: &mut Edit, a: u32, b: u32, node: u32) {
     }
 }
 
-/// J: inserts each selected node into the way segments passing within `tolerance` (Mercator metres).
+/// J, like JOSM: inserts each selected node into the nearest way segment within `tolerance` (Mercator metres),
+/// and into every other segment as near (one per way), so ways sharing that segment stay joined. With ways
+/// selected, only their segments count.
 pub fn join_node_to_way(edit: &mut Edit, selection: &[Primitive], tolerance: f64) -> EditResult {
     let nodes = selected_nodes(edit.dataset(), selection);
     if nodes.is_empty() {
         return Err(i18n::tr!("Select a node").into());
     }
+    let chosen_ways = selected_ways(edit.dataset(), selection);
     let mut joined_any = false;
     for node in nodes {
-        let position = edit.dataset().nodes[node as usize].pos;
+        let dataset = edit.dataset();
+        let position = dataset.nodes[node as usize].pos;
         let search_box = [position[0] - tolerance, position[1] - tolerance, position[0] + tolerance, position[1] + tolerance];
-        let nearby_ways: Vec<u32> =
-            edit.dataset().query(search_box).filter_map(|prim| if let Primitive::Way(way_index) = prim { Some(way_index) } else { None }).collect();
-        for way_index in nearby_ways {
-            let way = &edit.dataset().ways[way_index as usize];
-            let mut node_list = way.nodes.clone();
-            let mut i = 0;
-            let mut changed = false;
-            while i + 1 < node_list.len() {
-                let (segment_start, segment_end) = (node_list[i], node_list[i + 1]);
-                if segment_start != node && segment_end != node {
-                    let start_position = edit.dataset().nodes[segment_start as usize].pos;
-                    let end_position = edit.dataset().nodes[segment_end as usize].pos;
-                    let (distance, along) = distance_to_segment(position, start_position, end_position);
-                    if distance <= tolerance && along > 0.0 && along < 1.0 {
-                        node_list.insert(i + 1, node);
-                        changed = true;
-                        i += 1;
-                    }
-                }
-                i += 1;
-            }
-            if changed {
-                edit.set_way_nodes(way_index, node_list);
-                joined_any = true;
-            }
+        let candidate_ways: Vec<u32> = if chosen_ways.is_empty() {
+            dataset.query(search_box).filter_map(|prim| if let Primitive::Way(way_index) = prim { Some(way_index) } else { None }).collect()
+        } else {
+            chosen_ways.clone()
+        };
+        // nearest segment of each way: (distance, way, index of the segment's first node)
+        let mut nearest_per_way: Vec<(f64, u32, usize)> = Vec::new();
+        for way_index in candidate_ways {
+            let way_nodes = &dataset.ways[way_index as usize].nodes;
+            let nearest_segment = way_nodes
+                .windows(2)
+                .enumerate()
+                .filter(|(_, segment)| !segment.contains(&node))
+                .filter_map(|(i, segment)| {
+                    let (distance, along) = distance_to_segment(position, dataset.nodes[segment[0] as usize].pos, dataset.nodes[segment[1] as usize].pos);
+                    (distance <= tolerance && along > 0.0 && along < 1.0).then_some((distance, way_index, i))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            nearest_per_way.extend(nearest_segment);
+        }
+        let Some(min_distance) = nearest_per_way.iter().map(|candidate| candidate.0).min_by(f64::total_cmp) else { continue };
+        // a millimetre apart: the same segment, shared by several ways
+        for (_, way_index, segment) in nearest_per_way.into_iter().filter(|candidate| candidate.0 <= min_distance + 1e-3) {
+            let mut node_list = edit.dataset().ways[way_index as usize].nodes.clone();
+            node_list.insert(segment + 1, node);
+            edit.set_way_nodes(way_index, node_list);
+            joined_any = true;
         }
     }
     if joined_any { Ok(()) } else { Err(i18n::tr!("No way close enough to the node").into()) }
 }
 
-/// G: gives each way but the first its own copy of the selected node(s).
+/// G, like JOSM: a node shared by several ways gets its own copy in some of them.
+/// - a way, with some of its nodes (or alone: all its nodes): only that way gets copies;
+/// - nodes alone: every parent way but one gets a copy, the original staying in an unmodified way if any.
 pub fn unglue(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     let nodes = selected_nodes(edit.dataset(), selection);
+    let ways = selected_ways(edit.dataset(), selection);
+    let usage = i18n::tr!("Select either a node shared by several ways, or a way with some of its nodes");
+    let shared = |edit: &Edit, node: u32| edit.dataset().parent_ways(node).len() >= 2;
     let mut unglued_any = false;
-    for node in nodes {
-        let parent_ways = edit.dataset().parent_ways(node);
-        let position = edit.dataset().nodes[node as usize].pos;
-        for &way_index in parent_ways.iter().skip(1) {
-            let copy = edit.add_node(position, Tags::default());
-            let node_list = edit.dataset().ways[way_index as usize].nodes.iter().map(|&other| if other == node { copy } else { other }).collect();
-            edit.set_way_nodes(way_index, node_list);
-            unglued_any = true;
+    match ways[..] {
+        [way] => {
+            let way_nodes = &edit.dataset().ways[way as usize].nodes;
+            if nodes.iter().any(|node| !way_nodes.contains(node)) {
+                return Err(usage.into());
+            }
+            let mut to_unglue = if nodes.is_empty() { ring_nodes(&edit.dataset().ways[way as usize]).to_vec() } else { nodes };
+            to_unglue.sort_unstable();
+            to_unglue.dedup();
+            to_unglue.retain(|&node| shared(edit, node));
+            for node in to_unglue {
+                give_own_copy(edit, way, node);
+                unglued_any = true;
+            }
         }
+        [] => {
+            for node in nodes {
+                let mut parent_ways = edit.dataset().parent_ways(node);
+                // the original stays where it changes the least: an unmodified way first
+                parent_ways.sort_by_key(|&way| edit.dataset().ways[way as usize].meta.modified);
+                for way in parent_ways.into_iter().skip(1) {
+                    give_own_copy(edit, way, node);
+                    unglued_any = true;
+                }
+            }
+        }
+        _ => return Err(usage.into()),
     }
     if unglued_any { Ok(()) } else { Err(i18n::tr!("Select a node shared by several ways").into()) }
+}
+
+/// Replaces `node` in `way` (every occurrence, the closing one too) by a new untagged node at the same place.
+fn give_own_copy(edit: &mut Edit, way: u32, node: u32) {
+    let position = edit.dataset().nodes[node as usize].pos;
+    let copy = edit.add_node(position, Tags::default());
+    let node_list = edit.dataset().ways[way as usize].nodes.iter().map(|&other| if other == node { copy } else { other }).collect();
+    edit.set_way_nodes(way, node_list);
 }
 
 /// Douglas–Peucker between `first` and `last`: marks in `keep` the points that deviate more than `tolerance`.
@@ -708,6 +745,62 @@ mod tests {
         let result = action(&mut edit);
         edit.commit("op");
         result
+    }
+
+    /// Two squares side by side sharing the wall x = 10: (left, right, wall bottom node, wall top node).
+    fn two_buildings(dataset: &mut DataSet) -> (u32, u32, u32, u32) {
+        let left = add_closed_way(dataset, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let (bottom, top) = (dataset.ways[left as usize].nodes[1], dataset.ways[left as usize].nodes[2]);
+        let mut edit = dataset.edit();
+        let (far_bottom, far_top) = (edit.add_node([20.0, 0.0], Tags::default()), edit.add_node([20.0, 10.0], Tags::default()));
+        let right = edit.add_way(vec![bottom, far_bottom, far_top, top, bottom], Tags::default());
+        edit.commit("add");
+        (left, right, bottom, top)
+    }
+
+    #[test]
+    fn unglue_with_a_way_selected_only_unglues_that_way() {
+        let mut dataset = DataSet::new();
+        let (left, right, bottom, top) = two_buildings(&mut dataset);
+        run(&mut dataset, |edit| unglue(edit, &[Primitive::Way(right), Primitive::Node(top)])).unwrap();
+        assert!(dataset.ways[left as usize].nodes.contains(&top));
+        assert!(!dataset.ways[right as usize].nodes.contains(&top));
+        // the other shared node, not selected, stays shared
+        assert!(dataset.ways[right as usize].nodes.contains(&bottom));
+        // a node that is not in the selected way is refused
+        let mut dataset = DataSet::new();
+        let (left, _, _, _) = two_buildings(&mut dataset);
+        let lone = add_open_way(&mut dataset, &[[50.0, 50.0], [60.0, 50.0]]);
+        let lone_node = dataset.ways[lone as usize].nodes[0];
+        assert!(run(&mut dataset, |edit| unglue(edit, &[Primitive::Way(left), Primitive::Node(lone_node)])).is_err());
+    }
+
+    #[test]
+    fn unglue_a_way_alone_frees_all_its_shared_nodes() {
+        let mut dataset = DataSet::new();
+        let (left, right, bottom, top) = two_buildings(&mut dataset);
+        run(&mut dataset, |edit| unglue(edit, &[Primitive::Way(right)])).unwrap();
+        assert!(!dataset.ways[right as usize].nodes.iter().any(|node| [bottom, top].contains(node)));
+        assert!(dataset.ways[left as usize].nodes.contains(&bottom) && dataset.ways[left as usize].nodes.contains(&top));
+        assert!(dataset.ways[right as usize].is_closed());
+    }
+
+    #[test]
+    fn join_node_goes_into_a_shared_segment_and_only_into_selected_ways() {
+        let mut dataset = DataSet::new();
+        let (left, right, _, _) = two_buildings(&mut dataset);
+        let mut edit = dataset.edit();
+        let node = edit.add_node([10.2, 5.0], Tags::default());
+        edit.commit("node");
+        run(&mut dataset, |edit| join_node_to_way(edit, &[Primitive::Node(node)], 1.0)).unwrap();
+        assert!(dataset.ways[left as usize].nodes.contains(&node) && dataset.ways[right as usize].nodes.contains(&node));
+        let mut dataset = DataSet::new();
+        let (left, right, _, _) = two_buildings(&mut dataset);
+        let mut edit = dataset.edit();
+        let node = edit.add_node([10.2, 5.0], Tags::default());
+        edit.commit("node");
+        run(&mut dataset, |edit| join_node_to_way(edit, &[Primitive::Node(node), Primitive::Way(left)], 1.0)).unwrap();
+        assert!(dataset.ways[left as usize].nodes.contains(&node) && !dataset.ways[right as usize].nodes.contains(&node));
     }
 
     #[test]

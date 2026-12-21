@@ -812,7 +812,7 @@ impl App {
                 let snap_tolerance = 6.0 * self.view.mercator_metres_per_point();
                 self.op(tr!("Join Node to Way"), |edit, selection| ops::join_node_to_way(edit, selection, snap_tolerance));
             }
-            Unglue => self.op(tr!("Unglue Ways"), ops::unglue),
+            Unglue => self.op_select_new(tr!("Unglue Ways"), ops::unglue),
             Simplify => self.op(tr!("Simplify Way"), |edit, selection| ops::simplify(edit, selection, 3.0)),
             PresetSearch => self.preset_search = Some(PaletteState::default()),
             Palette => self.command_palette = Some(PaletteState::default()),
