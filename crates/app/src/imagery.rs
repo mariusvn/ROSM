@@ -311,6 +311,7 @@ impl Imagery {
             for x in first_x..=last_x {
                 let rect = screen_rect(tile_box(z, x, y));
                 let key: TileKey = (source_id.clone(), z, x, y);
+                let absent_on_server = matches!(self.tiles.get(&key), Some(TileSlot::Missing(failed_at)) if failed_at.is_infinite());
                 match self.tiles.get_mut(&key) {
                     Some(TileSlot::Ready(texture, last_used)) => {
                         *last_used = frame_number;
@@ -319,14 +320,25 @@ impl Imagery {
                     }
                     Some(TileSlot::Missing(failed_at)) if now - *failed_at < RETRY_DELAY => {}
                     _ => {
-                        let cache_path = self.cache_directory.as_ref().map(|directory| directory.join(&source.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default();
                         let distance_to_center = (rect.center() - center).length();
-                        self.wanted_tiles.push((distance_to_center, Job { key: key.clone(), url: tile_url(&source, z, x, y), cache_path, max_connections: source.conns }));
+                        self.wanted_tiles.push((distance_to_center, self.job(&source, &source_id, z, x, y)));
                     }
                 }
-                // nearest loaded ancestor, scaled up
+                // nearest loaded ancestor, scaled up; where the server has no tile at this zoom (a source whose
+                // best zoom varies by area), the first ancestor not tried yet is asked for
+                let mut ask_ancestor = absent_on_server;
                 for levels_up in 1..=6u8.min(z) {
-                    let ancestor_key: TileKey = (source_id.clone(), z - levels_up, x >> levels_up, y >> levels_up);
+                    let (ancestor_z, ancestor_x, ancestor_y) = (z - levels_up, x >> levels_up, y >> levels_up);
+                    let ancestor_key: TileKey = (source_id.clone(), ancestor_z, ancestor_x, ancestor_y);
+                    match self.tiles.get(&ancestor_key) {
+                        None if ask_ancestor => {
+                            let distance_to_center = (rect.center() - center).length();
+                            self.wanted_tiles.push((distance_to_center, self.job(&source, &source_id, ancestor_z, ancestor_x, ancestor_y)));
+                            ask_ancestor = false;
+                        }
+                        Some(TileSlot::Missing(failed_at)) if !failed_at.is_infinite() => ask_ancestor = false,
+                        _ => {}
+                    }
                     if let Some(TileSlot::Ready(texture, last_used)) = self.tiles.get_mut(&ancestor_key) {
                         *last_used = frame_number;
                         let uv_size = 1.0 / (1u32 << levels_up) as f32;
@@ -343,6 +355,11 @@ impl Imagery {
         }
     }
 
+    fn job(&self, source: &Source, source_id: &Arc<str>, z: u8, x: u32, y: u32) -> Job {
+        let cache_path = self.cache_directory.as_ref().map(|directory| directory.join(&source.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default();
+        Job { key: (source_id.clone(), z, x, y), url: tile_url(source, z, x, y), cache_path, max_connections: source.conns }
+    }
+
     /// Hands this frame's missing tiles to the workers (nearest the centre first); older requests are dropped.
     pub fn end_frame(&mut self) {
         let mut wanted_tiles = std::mem::take(&mut self.wanted_tiles);
@@ -350,7 +367,9 @@ impl Imagery {
         wanted_tiles.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut queue = self.shared.queue.lock().unwrap();
         let downloading = std::mem::take(&mut queue.1);
-        queue.0 = wanted_tiles.into_iter().map(|(_, job)| job).filter(|job| !downloading.contains(&job.key)).collect();
+        // sibling tiles missing on the server all ask for the same ancestor: once is enough
+        let mut queued = AHashSet::new();
+        queue.0 = wanted_tiles.into_iter().map(|(_, job)| job).filter(|job| !downloading.contains(&job.key) && queued.insert(job.key.clone())).collect();
         queue.1 = downloading;
         drop(queue);
         self.shared.jobs_available.notify_all();
