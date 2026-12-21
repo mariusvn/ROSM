@@ -20,7 +20,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       # compiled dependencies, per OS and Cargo.lock; kept even when a test fails
+      # not on our own Mac: uploading the cache (about 1 GB) takes longer than building without it
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           cache-on-failure: true
       - run: cargo test --workspace
