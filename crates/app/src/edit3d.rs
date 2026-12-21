@@ -9,6 +9,7 @@
 //! on a part's wall is pulled out of it.
 
 use crate::app::App;
+use crate::polygons;
 use crate::render3d::{self as r3, GpuMesh, RenderOptions, RenderTarget, Renderer3d, Viewpoint, look_at, normalize, perspective};
 use crate::view3d::{Camera, FIELD_OF_VIEW, ray_hit};
 use ahash::{AHashMap, AHashSet};
@@ -24,6 +25,8 @@ const ENVELOPE_COLOUR: Color32 = Color32::from_rgb(0x22, 0xC3, 0xE6);
 const UNCOVERED: u32 = 0xE0703A;
 const REFUSED_COLOUR: Color32 = Color32::from_rgb(0xF0, 0x5A, 0x4F);
 const HOVER_COLOUR: Color32 = Color32::from_rgb(0xFF, 0xD2, 0x4A);
+/// The box a carving takes out.
+const CARVE_COLOUR: Color32 = Color32::from_rgb(0xE8, 0x5D, 0xD0);
 /// Buildings outside the edited one that a gesture changes too (party walls).
 const NEIGHBOUR_COLOUR: Color32 = Color32::from_rgb(0xFF, 0x8C, 0x00);
 /// Buildings this far around the edited one are shown (and snapped to).
@@ -52,21 +55,6 @@ pub enum Tool {
 enum Handle {
     Top,
     Bottom,
-}
-
-/// What a point was snapped onto: a node, a side (two nodes), or nothing.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Snap {
-    Node(u32),
-    Edge(u32, u32),
-    Free,
-}
-
-/// A corner of a footprint being drawn: local metres, and what it landed on.
-#[derive(Clone, Copy)]
-struct Corner {
-    at: Point2,
-    snap: Snap,
 }
 
 /// A wall of a part: its two nodes (positions in local metres), the outward normal and the height it spans.
@@ -106,12 +94,13 @@ enum Gesture {
     /// Pushing a wall along its normal: each of its two nodes moves along its line (node, start, unit direction).
     Wall { wall: WallRef, anchor: Point2, z: f64, moves: [(u32, Point2, Point2); 2], wrote: bool },
     /// Corners placed so far on the plane at `base` (the floor, or the flat top of `on_part`).
-    Footprint { corners: Vec<Corner>, base: f64, on_part: Option<Primitive> },
-    /// The footprint is closed: its top follows the pointer.
-    FootprintTop { corners: Vec<Corner>, base: f64, on_part: Option<Primitive>, top: f64 },
+    Footprint { corners: Vec<Point2>, base: f64, on_part: Option<Primitive> },
+    /// The footprint is closed: the pointer sets its top (above `base`: a new part) or, on a part's top, how deep it
+    /// carves (below `base`).
+    FootprintTop { corners: Vec<Point2>, base: f64, on_part: Option<Primitive>, top: f64 },
     /// A rectangle on a part's wall: its first corner (along the wall, height) once placed.
     WallRectangle { wall: WallRef, first: Option<[f64; 2]> },
-    /// The wall rectangle is placed: how far it is pulled out of the wall.
+    /// The wall rectangle is placed: how far it is pulled out of the wall (negative: carved into it).
     WallDepth { wall: WallRef, along: [f64; 2], heights: [f64; 2], depth: f64 },
 }
 
@@ -612,35 +601,6 @@ fn crosses_itself(ring: &[Point2]) -> bool {
     (0..count).any(|i| ((i + 2)..count).any(|j| (i, j) != (0, count - 1) && segments_cross(ring[i], ring[(i + 1) % count], ring[j], ring[(j + 1) % count])))
 }
 
-/// Why a box on `ring` from `base` to `top` cannot be a new part, if it cannot.
-fn refusal(model: &Model, ring: &[Point2], base: f64, top: f64) -> Option<String> {
-    if ring_area(ring) < 0.1 {
-        return Some(tr!("Too small").to_string());
-    }
-    if crosses_itself(ring) {
-        return Some(tr!("The outline crosses itself").to_string());
-    }
-    // the sides, sampled: inside the footprint or on its edge
-    let outside = (0..ring.len()).any(|i| {
-        (0..=8).any(|k| {
-            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-            let t = k as f64 / 8.0;
-            !in_or_on_footprints(&model.footprints, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
-        })
-    });
-    if outside {
-        return Some(tr!("Outside the building's footprint").to_string());
-    }
-    if top > model.ceiling + 0.005 {
-        return Some(tr!("Above the building's height").to_string());
-    }
-    let footprint = vec![vec![ring.to_vec()]];
-    if let Some(part) = model.parts.iter().find(|part| part.min.max(base) + 0.05 < part.top.min(top) && plans_overlap(&part.footprints, &footprint)) {
-        return Some(tr!("Overlaps another part ({height} m high)", height = b3d::quick::fmt(part.top)).to_string());
-    }
-    None
-}
-
 /// Why nodes cannot move there, if they cannot: each part they belong to keeps an area, stays a simple polygon
 /// inside the footprint and off the other parts.
 fn move_refusal(model: &Model, moves: &[(u32, Point2)]) -> Option<String> {
@@ -970,33 +930,22 @@ fn snap_value(raw: f64, scale: f64, candidates: &[f64], strong: Option<f64>, ste
     }
 }
 
-/// The node or side a point lies on (within 1 cm), so a corner computed there joins it.
-fn snap_of(model: &Model, point: Point2) -> Snap {
-    if let Some((&node, _)) = model.positions.iter().find(|(_, at)| roofs::dist2(**at, point) < SAME_POINT * SAME_POINT) {
-        return Snap::Node(node);
-    }
-    match model.edges.iter().find(|&&(a, b)| distance_to_segment(point, model.at(a), model.at(b)) < SAME_POINT) {
-        Some(&(a, b)) => Snap::Edge(a, b),
-        None => Snap::Free,
-    }
-}
-
 /// A point on the plane at height `z` under the pointer, snapped to the nodes, midpoints and sides of the building,
 /// else to the directions of its walls from `from`. `exclude`: nodes being moved (they snap to nothing of theirs).
-fn snapped_point(projection: &Projection, model: &Model, pointer: Pos2, z: f64, from: Option<Point2>, snapping: bool, exclude: &[u32]) -> Option<(Point2, Snap)> {
+fn snapped_point(projection: &Projection, model: &Model, pointer: Pos2, z: f64, from: Option<Point2>, snapping: bool, exclude: &[u32]) -> Option<Point2> {
     let raw = projection.on_plane(pointer, z)?;
     if !snapping {
-        return Some((raw, Snap::Free));
+        return Some(raw);
     }
     let pixels = |point: Point2| projection.project([point[0], point[1], z]).map_or(f32::MAX, |at| (at - pointer).length());
     let nodes = model.positions.iter().filter(|(node, _)| !exclude.contains(node));
-    if let Some((&node, &at)) = nodes.filter(|(_, at)| pixels(**at) < SNAP_PIXELS).min_by(|a, b| pixels(*a.1).total_cmp(&pixels(*b.1))) {
-        return Some((at, Snap::Node(node)));
+    if let Some((_, &at)) = nodes.filter(|(_, at)| pixels(**at) < SNAP_PIXELS).min_by(|a, b| pixels(*a.1).total_cmp(&pixels(*b.1))) {
+        return Some(at);
     }
     let edges: Vec<(u32, u32, Point2, Point2)> = model.edges.iter().filter(|(a, b)| !exclude.contains(a) && !exclude.contains(b)).map(|&(a, b)| (a, b, model.at(a), model.at(b))).collect();
-    let midpoints = edges.iter().map(|&(a, b, a_at, b_at)| (a, b, [(a_at[0] + b_at[0]) / 2.0, (a_at[1] + b_at[1]) / 2.0]));
-    if let Some((a, b, midpoint)) = midpoints.filter(|&(_, _, point)| pixels(point) < SNAP_PIXELS).min_by(|x, y| pixels(x.2).total_cmp(&pixels(y.2))) {
-        return Some((midpoint, Snap::Edge(a, b)));
+    let midpoints = edges.iter().map(|&(_, _, a_at, b_at)| [(a_at[0] + b_at[0]) / 2.0, (a_at[1] + b_at[1]) / 2.0]);
+    if let Some(midpoint) = midpoints.filter(|&point| pixels(point) < SNAP_PIXELS).min_by(|&x, &y| pixels(x).total_cmp(&pixels(y))) {
+        return Some(midpoint);
     }
     // along a wall from the previous corner, or square to it
     if let Some(from) = from {
@@ -1018,19 +967,19 @@ fn snapped_point(projection: &Projection, model: &Model, pointer: Pos2, z: f64, 
                 let along = dx * direction.cos() + dy * direction.sin();
                 let snapped = [from[0] + along * direction.cos(), from[1] + along * direction.sin()];
                 if pixels(snapped) < SNAP_PIXELS * 2.0 {
-                    return Some((snapped, Snap::Free));
+                    return Some(snapped);
                 }
             }
         }
     }
-    let on_edges = edges.iter().map(|&(a, b, a_at, b_at)| {
+    let on_edges = edges.iter().map(|&(_, _, a_at, b_at)| {
         let t = osm::distance_to_segment(raw, a_at, b_at).1;
-        (a, b, [a_at[0] + (b_at[0] - a_at[0]) * t, a_at[1] + (b_at[1] - a_at[1]) * t])
+        [a_at[0] + (b_at[0] - a_at[0]) * t, a_at[1] + (b_at[1] - a_at[1]) * t]
     });
-    if let Some((a, b, point)) = on_edges.filter(|&(_, _, point)| pixels(point) < SNAP_PIXELS).min_by(|x, y| pixels(x.2).total_cmp(&pixels(y.2))) {
-        return Some((point, Snap::Edge(a, b)));
+    if let Some(point) = on_edges.filter(|&point| pixels(point) < SNAP_PIXELS).min_by(|&x, &y| pixels(x).total_cmp(&pixels(y))) {
+        return Some(point);
     }
-    Some((raw, Snap::Free))
+    Some(raw)
 }
 
 /// The four corners of the rectangle on side a→b reaching to the side through `c`.
@@ -1108,61 +1057,342 @@ fn write_height(app: &mut App, part: Primitive, handle: Handle, value: f64) {
     edit.commit(name);
 }
 
-/// Adds the part drawn with a footprint tool or out of a wall; returns it.
-#[allow(clippy::too_many_arguments)]
-fn add_part(app: &mut App, model: &Model, local: &Local, outline: Primitive, corners: &[Corner], base: f64, top: f64, on_part: Option<Primitive>) -> Option<Primitive> {
-    let layer = app.layer_mut()?;
-    let mut edit = layer.dataset.edit();
-    // nodes added on one side so far, to put the next one between the right two
-    let mut added_on_side: AHashMap<(u32, u32), Vec<(u32, Point2)>> = AHashMap::new();
-    let mut nodes: Vec<u32> = Vec::with_capacity(corners.len() + 1);
-    for corner in corners {
-        let snap = if corner.snap == Snap::Free { snap_of(model, corner.at) } else { corner.snap };
-        let node = match snap {
-            Snap::Node(node) => node,
-            Snap::Edge(a, b) => {
-                let node = edit.add_node(local.merc(corner.at), Tags::default());
-                let key = (a.min(b), a.max(b));
-                let (start, end) = (model.at(key.0), model.at(key.1));
-                let t = |point: Point2| osm::distance_to_segment(point, start, end).1;
-                // the side as it is now: its ends and what was added on it, in order
-                let mut chain: Vec<(u32, Point2)> = vec![(key.0, start)];
-                chain.extend(added_on_side.get(&key).cloned().unwrap_or_default());
-                chain.push((key.1, end));
-                chain.sort_by(|x, y| t(x.1).total_cmp(&t(y.1)));
-                let at = t(corner.at);
-                let i = chain.iter().position(|(_, point)| t(*point) > at).unwrap_or(chain.len() - 1).max(1);
-                osm::ops::insert_into_segment(&mut edit, chain[i - 1].0, chain[i].0, node);
-                added_on_side.entry(key).or_default().push((node, corner.at));
-                node
+// ---------- volumes: adding, carving, filling, merging ----------
+
+/// Tags of a piece being written.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PieceTags {
+    /// A new part: building:part=yes, with the colour and material of the part it was drawn on.
+    New(Option<Primitive>),
+    /// All the tags of this part; `true`: without its roof (the walls of a part whose roof was split off).
+    Of(Primitive, bool),
+    /// The roof split off this part: its tags without the levels of its walls.
+    RoofOf(Primitive),
+}
+
+/// A part to write: its footprint (None: the nodes of the part its tags come from), its tags, the heights to set
+/// (None: those of the tags), and the way it rewrites (None: a new way).
+#[derive(Debug)]
+struct Piece {
+    ring: Option<Vec<Point2>>,
+    tags: PieceTags,
+    heights: Option<(f64, f64)>,
+    way: Option<u32>,
+}
+
+/// What a volume edit writes.
+#[derive(Default, Debug)]
+struct VolumePlan {
+    pieces: Vec<Piece>,
+    delete: Vec<Primitive>,
+}
+
+#[derive(Clone, Debug)]
+enum VolumeOp {
+    /// A box on `ring` from `base` to `top`, keeping only what is inside the footprint and not taken by a part.
+    Add { ring: Vec<Point2>, base: f64, top: f64, on_part: Option<Primitive> },
+    /// The box on `ring` from `bottom` to `top` taken out of every part it meets.
+    Carve { ring: Vec<Point2>, bottom: f64, top: f64 },
+    /// What no part covers, from the ground to the ceiling.
+    Fill,
+    Merge(Vec<Primitive>),
+}
+
+impl VolumeOp {
+    fn undo_name(&self) -> &'static str {
+        match self {
+            VolumeOp::Add { .. } => tr!("Add building part"),
+            VolumeOp::Carve { .. } => tr!("Carve"),
+            VolumeOp::Fill => tr!("Fill the rest"),
+            VolumeOp::Merge(_) => tr!("Merge parts"),
+        }
+    }
+}
+
+/// Why a drawn footprint cannot be used, if it cannot.
+fn drawn_ring_refusal(ring: &[Point2]) -> Result<(), String> {
+    if ring_area(ring) < 0.1 {
+        return Err(tr!("Too small").to_string());
+    }
+    if crosses_itself(ring) {
+        return Err(tr!("The outline crosses itself").to_string());
+    }
+    Ok(())
+}
+
+fn part_shape(model: &Model, part: &PartShape) -> polygons::Shape {
+    part.rings.iter().map(|ring| ring.iter().map(|&node| model.at(node)).collect()).collect()
+}
+
+/// Direction of the outline's longest side: holes are cut along it.
+fn building_axis(model: &Model) -> Point2 {
+    let longest = model.footprints.iter().flatten().flat_map(|ring| (0..ring.len()).map(move |i| (ring[i], ring[(i + 1) % ring.len()]))).max_by(|a, b| roofs::dist2(a.0, a.1).total_cmp(&roofs::dist2(b.0, b.1)));
+    match longest {
+        Some((a, b)) if roofs::dist2(a, b) > 1e-6 => {
+            let length = roofs::dist2(a, b).sqrt();
+            [(b[0] - a[0]) / length, (b[1] - a[1]) / length]
+        }
+        _ => [1.0, 0.0],
+    }
+}
+
+/// Outer rings of the shapes, holes cut away, slivers dropped.
+fn pieces_of(shapes: Vec<polygons::Shape>, axis: Point2) -> Vec<Vec<Point2>> {
+    polygons::without_holes(shapes, axis).into_iter().filter(|shape| polygons::area(shape) >= 0.1).map(|mut shape| shape.swap_remove(0)).collect()
+}
+
+fn plan_volume(dataset: &DataSet, model: &Model, op: &VolumeOp) -> Result<VolumePlan, String> {
+    let axis = building_axis(model);
+    let name = |prim: Primitive| format!("{} {}", prim.kind().name(), dataset.meta(prim).id);
+    let mut plan = VolumePlan::default();
+    match op {
+        VolumeOp::Add { ring, base, top, on_part } => {
+            drawn_ring_refusal(ring)?;
+            if *top > model.ceiling + 0.005 {
+                return Err(tr!("Above the building's height").to_string());
             }
-            Snap::Free => edit.add_node(local.merc(corner.at), Tags::default()),
+            let taken: Vec<polygons::Shape> = model.parts.iter().filter(|part| part.min.max(*base) + 0.05 < part.top.min(*top)).map(|part| part_shape(model, part)).collect();
+            let inside = polygons::intersection(&[vec![ring.clone()]], &model.footprints);
+            let free = polygons::difference(&inside, &polygons::union(&taken));
+            for piece in pieces_of(free, axis) {
+                plan.pieces.push(Piece { ring: Some(piece), tags: PieceTags::New(*on_part), heights: Some((*base, *top)), way: None });
+            }
+            if plan.pieces.is_empty() {
+                return Err(tr!("Nothing left to build there: the space is taken or outside the building").to_string());
+            }
+        }
+        VolumeOp::Carve { ring, bottom, top } => {
+            drawn_ring_refusal(ring)?;
+            let cutter = vec![vec![ring.clone()]];
+            for part in &model.parts {
+                if part.min.max(*bottom) + 0.05 >= part.top.min(*top) {
+                    continue;
+                }
+                let shape = part_shape(model, part);
+                let inside = polygons::intersection(std::slice::from_ref(&shape), &cutter);
+                if inside.iter().map(polygons::area).sum::<f64>() < 0.1 {
+                    continue;
+                }
+                let Primitive::Way(way) = part.prim else { return Err(tr!("{part} is a multipolygon: it cannot be cut yet", part = name(part.prim)).to_string()) };
+                // a pitched roof is computed from its part's footprint: cutting the part would give two wrong roofs,
+                // so the roof goes to a part of its own and only the walls are cut
+                let walls_top = if part.flat {
+                    part.top
+                } else {
+                    if *top > part.wall_top + 0.01 {
+                        return Err(tr!("This reaches into the roof of {part}: carve below its walls ({height} m)", part = name(part.prim), height = b3d::quick::fmt(part.wall_top)).to_string());
+                    }
+                    plan.pieces.push(Piece { ring: None, tags: PieceTags::RoofOf(part.prim), heights: Some((part.wall_top, part.top)), way: None });
+                    part.wall_top
+                };
+                let roof_split = !part.flat;
+                let rest = pieces_of(polygons::difference(&[shape], &cutter), axis);
+                let inside = pieces_of(inside, axis);
+                // the rest keeps the part's heights; what is under and over the box gets its own
+                let rest_heights = roof_split.then_some((part.min, walls_top));
+                let mut new_pieces: Vec<(Vec<Point2>, Option<(f64, f64)>)> = rest.into_iter().map(|ring| (ring, rest_heights)).collect();
+                if *bottom > part.min + MIN_THICKNESS {
+                    new_pieces.extend(inside.iter().map(|ring| (ring.clone(), Some((part.min, *bottom)))));
+                }
+                if *top < walls_top - MIN_THICKNESS {
+                    new_pieces.extend(inside.iter().map(|ring| (ring.clone(), Some((*top, walls_top)))));
+                }
+                if new_pieces.is_empty() {
+                    plan.delete.push(part.prim);
+                }
+                for (i, (ring, heights)) in new_pieces.into_iter().enumerate() {
+                    plan.pieces.push(Piece { ring: Some(ring), tags: PieceTags::Of(part.prim, roof_split), heights, way: (i == 0).then_some(way) });
+                }
+            }
+            if plan.pieces.is_empty() && plan.delete.is_empty() {
+                return Err(tr!("Nothing to carve there").to_string());
+            }
+        }
+        VolumeOp::Fill => {
+            let covered = polygons::union(&model.parts.iter().map(|part| part_shape(model, part)).collect::<Vec<_>>());
+            for piece in pieces_of(polygons::difference(&model.footprints, &covered), axis) {
+                plan.pieces.push(Piece { ring: Some(piece), tags: PieceTags::New(None), heights: Some((0.0, model.ceiling)), way: None });
+            }
+            if plan.pieces.is_empty() {
+                return Err(tr!("The footprint is already covered").to_string());
+            }
+        }
+        VolumeOp::Merge(prims) => {
+            let parts: Vec<&PartShape> = prims.iter().filter_map(|&prim| model.part(prim)).collect();
+            if parts.len() < 2 {
+                return Err(tr!("Select two parts or more to merge (Shift+click)").to_string());
+            }
+            let sorted_tags = |prim: Primitive| {
+                let mut tags = dataset.tag_pairs(prim);
+                tags.sort();
+                tags
+            };
+            let first_tags = sorted_tags(parts[0].prim);
+            for part in &parts[1..] {
+                let tags = sorted_tags(part.prim);
+                if tags != first_tags {
+                    let differing = first_tags.iter().chain(&tags).find(|tag| !first_tags.contains(tag) || !tags.contains(tag)).map(|(key, _)| key.clone()).unwrap_or_default();
+                    return Err(tr!("{first} and {second} differ: {key}", first = name(parts[0].prim), second = name(part.prim), key = differing).to_string());
+                }
+            }
+            if let Some(part) = parts.iter().find(|part| !matches!(part.prim, Primitive::Way(_))) {
+                return Err(tr!("{part} is a multipolygon: it cannot be cut yet", part = name(part.prim)).to_string());
+            }
+            let merged = polygons::union(&parts.iter().map(|part| part_shape(model, part)).collect::<Vec<_>>());
+            match &merged[..] {
+                [shape] if shape.len() == 1 => {}
+                [_] => return Err(tr!("Merged, these parts would surround a hole").to_string()),
+                _ => return Err(tr!("These parts do not touch").to_string()),
+            }
+            let area = |part: &&PartShape| polygons::area(&part_shape(model, part));
+            let kept = parts.iter().max_by(|a, b| area(a).total_cmp(&area(b))).unwrap().prim;
+            let Primitive::Way(kept_way) = kept else { unreachable!("checked above") };
+            plan.pieces.push(Piece { ring: Some(merged[0][0].clone()), tags: PieceTags::Of(kept, false), heights: None, way: Some(kept_way) });
+            plan.delete.extend(parts.iter().map(|part| part.prim).filter(|&prim| prim != kept));
+        }
+    }
+    Ok(plan)
+}
+
+/// Nodes for the corners of written pieces: a node of the building within 1 cm, else a new node, inserted into
+/// every way of the side it lies on (the outline, a neighbour across a party wall).
+struct NodeBank<'a> {
+    model: &'a Model,
+    local: Local,
+    created: Vec<(u32, Point2)>,
+    /// Nodes added on each side so far, to put the next one between the right two.
+    added_on_side: AHashMap<(u32, u32), Vec<(u32, Point2)>>,
+}
+
+impl NodeBank<'_> {
+    fn node(&mut self, edit: &mut osm::Edit, at: Point2) -> u32 {
+        let near = |point: &Point2| roofs::dist2(*point, at) < SAME_POINT * SAME_POINT;
+        if let Some((&node, _)) = self.model.positions.iter().find(|(_, point)| near(point)) {
+            return node;
+        }
+        if let Some(&(node, _)) = self.created.iter().find(|(_, point)| near(point)) {
+            return node;
+        }
+        let node = edit.add_node(self.local.merc(at), Tags::default());
+        let model = self.model;
+        if let Some(&(a, b)) = model.edges.iter().find(|&&(a, b)| distance_to_segment(at, model.at(a), model.at(b)) < SAME_POINT) {
+            let side = (a.min(b), a.max(b));
+            let (start, end) = (model.at(side.0), model.at(side.1));
+            let t = |point: Point2| osm::distance_to_segment(point, start, end).1;
+            // the side as it is now: its ends and what was added on it, in order
+            let mut chain: Vec<(u32, Point2)> = vec![(side.0, start)];
+            chain.extend(self.added_on_side.get(&side).cloned().unwrap_or_default());
+            chain.push((side.1, end));
+            chain.sort_by(|x, y| t(x.1).total_cmp(&t(y.1)));
+            let i = chain.iter().position(|(_, point)| t(*point) > t(at)).unwrap_or(chain.len() - 1).max(1);
+            osm::ops::insert_into_segment(edit, chain[i - 1].0, chain[i].0, node);
+            self.added_on_side.entry(side).or_default().push((node, at));
+        }
+        self.created.push((node, at));
+        node
+    }
+
+    /// A closed node list for a ring.
+    fn ring(&mut self, edit: &mut osm::Edit, ring: &[Point2]) -> Vec<u32> {
+        let mut nodes: Vec<u32> = Vec::with_capacity(ring.len() + 1);
+        for &at in ring {
+            let node = self.node(edit, at);
+            if nodes.last() != Some(&node) {
+                nodes.push(node);
+            }
+        }
+        if nodes.len() > 1 && nodes.first() == nodes.last() {
+            nodes.pop();
+        }
+        nodes.push(nodes[0]);
+        nodes
+    }
+}
+
+fn piece_tags(dataset: &DataSet, piece: &Piece) -> Vec<(String, String)> {
+    let mut tags: Vec<(String, String)> = match piece.tags {
+        PieceTags::New(drawn_on) => {
+            let mut tags = vec![("building:part".to_string(), "yes".to_string())];
+            for key in ["building:colour", "building:material"] {
+                if let Some(value) = drawn_on.and_then(|part| dataset.tag(part, key)) {
+                    tags.push((key.to_string(), value.to_string()));
+                }
+            }
+            tags
+        }
+        PieceTags::Of(part, without_roof) => dataset.tag_pairs(part).into_iter().filter(|(key, _)| !(without_roof && key.starts_with("roof:"))).collect(),
+        PieceTags::RoofOf(part) => dataset.tag_pairs(part).into_iter().filter(|(key, _)| key != "building:levels" && key != "building:min_level").collect(),
+    };
+    if let Some((min, top)) = piece.heights {
+        tags.retain(|(key, _)| key != "height" && key != "min_height");
+        tags.push(("height".to_string(), metres_value(top)));
+        if min > 0.005 {
+            tags.push(("min_height".to_string(), metres_value(min)));
+        }
+    }
+    tags
+}
+
+/// Writes a volume plan; returns the parts written.
+fn write_plan(edit: &mut osm::Edit, model: &Model, local: Local, outline: Primitive, plan: &VolumePlan) -> Vec<Primitive> {
+    let mut bank = NodeBank { model, local, created: Vec::new(), added_on_side: AHashMap::new() };
+    // every node first: adding them on sides changes the ways
+    let rings: Vec<Option<Vec<u32>>> = plan.pieces.iter().map(|piece| piece.ring.as_ref().map(|ring| bank.ring(edit, ring))).collect();
+    // a split-off roof takes its part's nodes as they are now, before the part is rewritten
+    let rings: Vec<Vec<u32>> = plan
+        .pieces
+        .iter()
+        .zip(rings)
+        .map(|(piece, ring)| match (ring, piece.tags) {
+            (Some(ring), _) => ring,
+            (None, PieceTags::Of(Primitive::Way(way), _) | PieceTags::RoofOf(Primitive::Way(way))) => edit.dataset().ways[way as usize].nodes.clone(),
+            (None, _) => Vec::new(),
+        })
+        .collect();
+    let relations = building_relations(edit.dataset(), outline);
+    let mut written: Vec<Primitive> = Vec::new();
+    let mut freed: Vec<u32> = Vec::new();
+    for (piece, nodes) in plan.pieces.iter().zip(rings) {
+        if nodes.len() < 4 {
+            continue;
+        }
+        let tags = piece_tags(edit.dataset(), piece);
+        let tags = edit.intern_tags(&tags);
+        let way = match piece.way {
+            Some(way) => {
+                freed.extend(edit.dataset().ways[way as usize].nodes.iter().copied());
+                edit.set_way_nodes(way, nodes);
+                edit.set_tags(Primitive::Way(way), tags);
+                way
+            }
+            None => {
+                let way = edit.add_way(nodes, tags);
+                let way_id = edit.dataset().meta(Primitive::Way(way)).id;
+                for &relation in &relations {
+                    let mut members = edit.dataset().relations[relation as usize].members.clone();
+                    members.push(Member { kind: Kind::Way, id: way_id, role: edit.intern("part") });
+                    edit.set_members(relation, members);
+                }
+                way
+            }
         };
-        if nodes.last() != Some(&node) {
-            nodes.push(node);
+        written.push(Primitive::Way(way));
+    }
+    for &prim in &plan.delete {
+        if let Primitive::Way(way) = prim {
+            freed.extend(edit.dataset().ways[way as usize].nodes.iter().copied());
+        }
+        let _ = osm::ops::delete(edit, &[prim]);
+    }
+    // nodes the rewritten ways no longer use
+    for node in freed {
+        let dataset = edit.dataset();
+        let prim = Primitive::Node(node);
+        if dataset.is_live(prim) && dataset.parent_ways(node).is_empty() && dataset.tags(prim).is_empty() && dataset.parent_relations(prim).is_empty() {
+            edit.delete(prim);
         }
     }
-    nodes.push(nodes[0]);
-    let mut tags: Vec<(String, String)> = vec![("building:part".into(), "yes".into()), ("height".into(), metres_value(top))];
-    if base > 0.005 {
-        tags.push(("min_height".into(), metres_value(base)));
-    }
-    if let Some(on_part) = on_part {
-        for key in ["building:colour", "building:material"] {
-            if let Some(value) = edit.dataset().tag(on_part, key) {
-                tags.push((key.to_string(), value.to_string()));
-            }
-        }
-    }
-    let tags = edit.intern_tags(&tags);
-    let way = edit.add_way(nodes, tags);
-    let way_id = edit.dataset().meta(Primitive::Way(way)).id;
-    for relation in building_relations(edit.dataset(), outline) {
-        let mut members = edit.dataset().relations[relation as usize].members.clone();
-        members.push(Member { kind: Kind::Way, id: way_id, role: edit.intern("part") });
-        edit.set_members(relation, members);
-    }
-    edit.commit(tr!("Add building part")).then_some(Primitive::Way(way))
+    written
 }
 
 // ---------- the viewport ----------
@@ -1176,9 +1406,26 @@ struct Effects {
     moves: Option<(Vec<(u32, Point2)>, &'static str, bool)>,
     /// Esc during a drag that already wrote: take its step back.
     undo_drag: bool,
-    create: Option<(Vec<Corner>, f64, Option<Primitive>, f64)>,
+    volume: Option<VolumeOp>,
+    /// Shift+click: the part joins or leaves the selection.
+    toggle_selected: Option<Primitive>,
     delete_selected: bool,
     exit: bool,
+}
+
+/// Plans a volume edit: its pieces are drawn, a click writes it, a refusal says why next to the pointer.
+#[allow(clippy::too_many_arguments)]
+fn volume_preview(dataset: &DataSet, model: &Model, op: VolumeOp, click: bool, effects: &mut Effects, preview: &mut Option<(VolumeOp, VolumePlan)>, refused_now: &mut Option<String>, next_gesture: &mut Option<Option<Gesture>>) {
+    match plan_volume(dataset, model, &op) {
+        Ok(plan) => {
+            if click {
+                effects.volume = Some(op.clone());
+                *next_gesture = Some(None);
+            }
+            *preview = Some((op, plan));
+        }
+        Err(reason) => *refused_now = Some(reason),
+    }
 }
 
 pub fn viewport(app: &mut App, ui: &mut Ui) {
@@ -1324,6 +1571,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
     let hover = pointer.and_then(|at| hover_at(scene, model, &projection, at, &session.hidden_parts, session.tool == Tool::Push));
     let mut hint: Option<String> = None;
     let mut refused_now: Option<String> = None;
+    let mut preview: Option<(VolumeOp, VolumePlan)> = None;
     let primary_drag_start = response.drag_started_by(egui::PointerButton::Primary) && !alt;
     let primary_click = response.clicked_by(egui::PointerButton::Primary) && !alt;
     let drag_pointer = response.interact_pointer_pos().or(pointer);
@@ -1376,7 +1624,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 }
                 Some(Gesture::Vertex { node, z, slide, wrote }) => {
                     if let Some(at) = drag_pointer.and_then(|at| snapped_point(&projection, model, at, *z, None, snapping, &[*node])) {
-                        let mut target = at.0;
+                        let mut target = at;
                         // a node on a side of the outline stays on that side
                         if let Some((start, end)) = slide {
                             let t = osm::distance_to_segment(target, *start, *end).1.clamp(0.02, 0.98);
@@ -1398,7 +1646,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 }
                 Some(Gesture::Wall { wall, anchor, z, moves, wrote }) => {
                     let exclude = [wall.a.0, wall.b.0];
-                    if let Some((at, _)) = drag_pointer.and_then(|at| snapped_point(&projection, model, at, *z, None, snapping, &exclude)) {
+                    if let Some(at) = drag_pointer.and_then(|at| snapped_point(&projection, model, at, *z, None, snapping, &exclude)) {
                         let offset = (at[0] - anchor[0]) * wall.normal[0] + (at[1] - anchor[1]) * wall.normal[1];
                         let new_positions = pushed(moves, wall.normal, offset);
                         hint = Some(tr!("Wall moved by {distance} m", distance = b3d::quick::fmt((offset * 100.0).round() / 100.0)).to_string());
@@ -1414,6 +1662,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                         next_gesture = Some(None);
                     }
                 }
+                _ if primary_click && shift => effects.toggle_selected = hover.map(|hover| hover.part),
                 _ if primary_click => effects.select = Some(hover.map(|hover| hover.part)),
                 _ => {
                     if let Some(hover) = hover {
@@ -1434,25 +1683,32 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
             let polygon = session.tool == Tool::Polygon;
             match &mut session.gesture {
                 Some(Gesture::FootprintTop { corners, base, on_part, top }) => {
-                    let ring: Vec<Point2> = corners.iter().map(|corner| corner.at).collect();
-                    let centre = roofs::centroid(&ring);
+                    let centre = roofs::centroid(corners);
+                    // on a part's top the pointer may go down: that carves
+                    let lowest = if on_part.is_some() { 0.0 } else { *base + MIN_THICKNESS };
                     if let Some(at) = pointer {
-                        if let Some(height) = snapped_height(&projection, [centre[0], centre[1], *base], at, &session.scene_heights, model.ceiling, session.height_steps, snapping, (*base + MIN_THICKNESS, model.ceiling)) {
+                        if let Some(height) = snapped_height(&projection, [centre[0], centre[1], *base], at, &session.scene_heights, model.ceiling, session.height_steps, snapping, (lowest, model.ceiling)) {
                             *top = height;
                         }
                     }
-                    refused_now = refusal(model, &ring, *base, *top);
-                    hint = Some(tr!("Click: height {height} m", height = b3d::quick::fmt(*top)).to_string());
-                    // a refused click does nothing: the reason is already next to the pointer
-                    if primary_click && refused_now.is_none() {
-                        effects.create = Some((corners.clone(), *base, *on_part, *top));
-                        next_gesture = Some(None);
+                    let op = if *top > *base + MIN_THICKNESS / 2.0 {
+                        hint = Some(tr!("Click: height {height} m", height = b3d::quick::fmt(*top)).to_string());
+                        Some(VolumeOp::Add { ring: corners.clone(), base: *base, top: *top, on_part: *on_part })
+                    } else if *top < *base - MIN_THICKNESS / 2.0 {
+                        hint = Some(tr!("Click: carve {depth} m deep", depth = b3d::quick::fmt(*base - *top)).to_string());
+                        Some(VolumeOp::Carve { ring: corners.clone(), bottom: *top, top: *base })
+                    } else {
+                        refused_now = Some(tr!("Pull up to build, push down to carve").to_string());
+                        None
+                    };
+                    if let Some(op) = op {
+                        volume_preview(dataset, model, op, primary_click, &mut effects, &mut preview, &mut refused_now, &mut next_gesture);
                     }
                 }
                 Some(Gesture::Footprint { corners, base, on_part }) => {
-                    let from = corners.last().map(|corner| corner.at);
+                    let from = corners.last().copied();
                     let placed = pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[]));
-                    let closing = polygon && corners.len() >= 3 && pointer.zip(projection.project([corners[0].at[0], corners[0].at[1], *base])).is_some_and(|(at, first)| (at - first).length() < SNAP_PIXELS);
+                    let closing = polygon && corners.len() >= 3 && pointer.zip(projection.project([corners[0][0], corners[0][1], *base])).is_some_and(|(at, first)| (at - first).length() < SNAP_PIXELS);
                     hint = Some(match (polygon, corners.len()) {
                         (true, count) if count >= 3 => tr!("Click: next corner · the first corner closes"),
                         (true, _) => tr!("Click: next corner"),
@@ -1463,11 +1719,10 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                     let top = (*base + b3d::s3db::LEVEL).min(model.ceiling);
                     if primary_click && closing {
                         next_gesture = Some(Some(Gesture::FootprintTop { corners: corners.clone(), base: *base, on_part: *on_part, top }));
-                    } else if let (true, Some((at, snap))) = (primary_click, placed) {
-                        corners.push(Corner { at, snap });
+                    } else if let (true, Some(at)) = (primary_click, placed) {
+                        corners.push(at);
                         if !polygon && corners.len() == 3 {
-                            let ring = rectangle_from(corners[0].at, corners[1].at, corners[2].at);
-                            let rectangle = vec![corners[0], corners[1], Corner { at: ring[2], snap: Snap::Free }, Corner { at: ring[3], snap: Snap::Free }];
+                            let rectangle = rectangle_from(corners[0], corners[1], corners[2]).to_vec();
                             next_gesture = Some(Some(Gesture::FootprintTop { corners: rectangle, base: *base, on_part: *on_part, top }));
                         }
                     }
@@ -1490,18 +1745,24 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                     let anchor = [middle[0], middle[1], (heights[0] + heights[1]) / 2.0];
                     let direction = [wall.normal[0], wall.normal[1], 0.0];
                     if let Some(t) = pointer.and_then(|at| projection.along_line(anchor, direction, at)) {
-                        // depths that bring the far side onto a node of the building
-                        let node_depths: Vec<f64> = model.positions.values().map(|at| (at[0] - middle[0]) * wall.normal[0] + (at[1] - middle[1]) * wall.normal[1]).filter(|&d| d > 0.05).collect();
+                        // depths that bring the far side onto a node of the building, out of the wall or into it
+                        let node_depths: Vec<f64> = model.positions.values().map(|at| (at[0] - middle[0]) * wall.normal[0] + (at[1] - middle[1]) * wall.normal[1]).filter(|d| d.abs() > 0.05).collect();
                         let snapped = if snapping { snap_value(t, projection.scale_along(anchor, direction) as f64, &node_depths, None, Some(0.1)) } else { t };
                         *depth = (snapped * 100.0).round() / 100.0;
                     }
-                    let corners = wall_rectangle_corners(model, wall, *along, *depth);
-                    let ring: Vec<Point2> = corners.iter().map(|corner| corner.at).collect();
-                    refused_now = if *depth < MIN_THICKNESS { Some(tr!("Pull out of the wall: carving into a part comes later").to_string()) } else { refusal(model, &ring, heights[0], heights[1]) };
-                    hint = Some(tr!("Click: depth {depth} m", depth = b3d::quick::fmt(*depth)).to_string());
-                    if primary_click && refused_now.is_none() {
-                        effects.create = Some((corners, heights[0], Some(wall.part), heights[1]));
-                        next_gesture = Some(None);
+                    let ring = wall_rectangle_corners(wall, *along, *depth);
+                    let op = if *depth > MIN_THICKNESS / 2.0 {
+                        hint = Some(tr!("Click: depth {depth} m", depth = b3d::quick::fmt(*depth)).to_string());
+                        Some(VolumeOp::Add { ring, base: heights[0], top: heights[1], on_part: Some(wall.part) })
+                    } else if *depth < -MIN_THICKNESS / 2.0 {
+                        hint = Some(tr!("Click: carve {depth} m deep", depth = b3d::quick::fmt(-*depth)).to_string());
+                        Some(VolumeOp::Carve { ring, bottom: heights[0], top: heights[1] })
+                    } else {
+                        refused_now = Some(tr!("Pull out of the wall to build, push into it to carve").to_string());
+                        None
+                    };
+                    if let Some(op) = op {
+                        volume_preview(dataset, model, op, primary_click, &mut effects, &mut preview, &mut refused_now, &mut next_gesture);
                     }
                 }
                 _ => {
@@ -1518,8 +1779,8 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                         }
                         .to_string());
                         if primary_click {
-                            if let Some((at, snap)) = snapped_point(&projection, model, at, base, None, snapping, &[]) {
-                                next_gesture = Some(Some(Gesture::Footprint { corners: vec![Corner { at, snap }], base, on_part }));
+                            if let Some(at) = snapped_point(&projection, model, at, base, None, snapping, &[]) {
+                                next_gesture = Some(Some(Gesture::Footprint { corners: vec![at], base, on_part }));
                             }
                         }
                     } else if let (Some(wall), Some(at)) = (wall, pointer) {
@@ -1715,10 +1976,10 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
             _ => {}
         },
         Some(Gesture::Footprint { corners, base, .. }) => {
-            let from = corners.last().map(|corner| corner.at);
+            let from = corners.last().copied();
             let next = pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[]));
-            let mut points: Vec<Point2> = corners.iter().map(|corner| corner.at).collect();
-            if let Some((at, _)) = next {
+            let mut points: Vec<Point2> = corners.clone();
+            if let Some(at) = next {
                 if session.tool == Tool::Rectangle && corners.len() == 2 {
                     points = rectangle_from(points[0], points[1], at).to_vec();
                     points.push(points[0]);
@@ -1731,10 +1992,10 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 line([pair[0][0], pair[0][1], *base], [pair[1][0], pair[1][1], *base], highlight);
             }
         }
-        Some(Gesture::FootprintTop { corners, base, top, .. }) => {
-            let ring: Vec<Point2> = corners.iter().map(|corner| corner.at).collect();
-            draw_box(&projection, &painter, &ring, *base, *top, highlight.color, &line);
-        }
+        Some(Gesture::FootprintTop { corners, base, top, .. }) => match &preview {
+            Some((op, plan)) => draw_plan(&projection, &painter, op, plan, &line),
+            None => draw_box(&projection, &painter, corners, base.min(*top), base.max(*top), REFUSED_COLOUR, &line),
+        },
         Some(Gesture::WallRectangle { wall, first }) => {
             let next = pointer.and_then(|at| projection.on_wall(at, wall)).map(|[along, z]| snap_on_wall(&projection, model, wall, along, z, &session.scene_heights, session.height_steps, snapping));
             if let (Some(start), Some(end)) = (first, next) {
@@ -1747,10 +2008,10 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 corner_marker(wall.point(end[0]), end[1]);
             }
         }
-        Some(Gesture::WallDepth { wall, along, heights, depth }) => {
-            let ring: Vec<Point2> = wall_rectangle_corners(model, wall, *along, depth.max(0.0)).iter().map(|corner| corner.at).collect();
-            draw_box(&projection, &painter, &ring, heights[0], heights[1], highlight.color, &line);
-        }
+        Some(Gesture::WallDepth { wall, along, heights, depth }) => match &preview {
+            Some((op, plan)) => draw_plan(&projection, &painter, op, plan, &line),
+            None => draw_box(&projection, &painter, &wall_rectangle_corners(wall, *along, *depth), heights[0], heights[1], REFUSED_COLOUR, &line),
+        },
         _ => {}
     }
     // the hint next to the pointer
@@ -1762,7 +2023,10 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
         painter.galley(position, galley, colour);
     }
     let (ceiling, ceiling_tagged, coverage) = (model.ceiling, model.ceiling_tagged, model.coverage);
-    toolbar(ui, rect, session);
+    let selected_parts: Vec<Primitive> = layer.selection.iter().copied().filter(|&prim| model.part(prim).is_some()).collect();
+    if let Some(op) = toolbar(ui, rect, session, coverage, &selected_parts) {
+        effects.volume = Some(op);
+    }
     status_box(ui, rect, coverage, ceiling, ceiling_tagged);
     if done_button(ui, rect) {
         effects.exit = true;
@@ -1772,17 +2036,9 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
 }
 
 /// The rectangle pulled out of a wall: two corners on the wall (on its side), two `depth` out.
-fn wall_rectangle_corners(model: &Model, wall: &WallRef, along: [f64; 2], depth: f64) -> Vec<Corner> {
-    let on_wall = |u: f64| {
-        let at = wall.point(u);
-        let snap = match snap_of(model, at) {
-            Snap::Free => Snap::Edge(wall.a.0, wall.b.0),
-            snap => snap,
-        };
-        Corner { at, snap }
-    };
-    let out = |corner: Corner| Corner { at: [corner.at[0] + wall.normal[0] * depth, corner.at[1] + wall.normal[1] * depth], snap: Snap::Free };
-    let (first, second) = (on_wall(along[0]), on_wall(along[1]));
+fn wall_rectangle_corners(wall: &WallRef, along: [f64; 2], depth: f64) -> Vec<Point2> {
+    let out = |at: Point2| [at[0] + wall.normal[0] * depth, at[1] + wall.normal[1] * depth];
+    let (first, second) = (wall.point(along[0]), wall.point(along[1]));
     vec![first, second, out(second), out(first)]
 }
 
@@ -1821,6 +2077,19 @@ fn draw_box(projection: &Projection, painter: &egui::Painter, ring: &[Point2], b
     }
 }
 
+/// What a volume edit will do: the new pieces of an addition, the box a carving takes out.
+fn draw_plan(projection: &Projection, painter: &egui::Painter, op: &VolumeOp, plan: &VolumePlan, line: &impl Fn([f64; 3], [f64; 3], Stroke)) {
+    match op {
+        VolumeOp::Add { base, top, .. } => {
+            for ring in plan.pieces.iter().filter_map(|piece| piece.ring.as_ref()) {
+                draw_box(projection, painter, ring, *base, *top, HOVER_COLOUR, line);
+            }
+        }
+        VolumeOp::Carve { ring, bottom, top } => draw_box(projection, painter, ring, *bottom, *top, CARVE_COLOUR, line),
+        VolumeOp::Fill | VolumeOp::Merge(_) => {}
+    }
+}
+
 /// Outlines, at the ground, of the buildings outside the edited one that move with these nodes (party walls).
 fn draw_neighbours(dataset: &DataSet, local: &Local, nodes: &[u32], line: &impl Fn([f64; 3], [f64; 3], Stroke)) {
     for way in map_neighbours(dataset, nodes) {
@@ -1851,12 +2120,29 @@ fn apply(app: &mut App, layer_index: usize, local: Local, effects: Effects) {
         }
         edit.commit_with(name, merge);
     }
-    if let Some((corners, base, on_part, top)) = effects.create {
+    if let Some(part) = effects.toggle_selected {
+        let selection = &mut app.layers[layer_index].selection;
+        match selection.iter().position(|&selected| selected == part) {
+            Some(i) => {
+                selection.remove(i);
+            }
+            None => selection.push(part),
+        }
+    }
+    if let Some(op) = effects.volume {
         let session = app.edit3d.as_mut().unwrap();
         let (outline, model) = (session.outline, session.model.take());
         if let Some(model) = model {
-            if let Some(part) = add_part(app, &model, &local, outline, &corners, base, top, on_part) {
-                app.layers[layer_index].selection = vec![part];
+            let layer = &mut app.layers[layer_index];
+            match plan_volume(&layer.dataset, &model, &op) {
+                Ok(plan) => {
+                    let mut edit = layer.dataset.edit();
+                    let written = write_plan(&mut edit, &model, local, outline, &plan);
+                    if edit.commit(op.undo_name()) {
+                        layer.selection = written;
+                    }
+                }
+                Err(reason) => app.error(reason),
             }
             // stale or not, the next frame compares its data version
             app.edit3d.as_mut().unwrap().model = Some(model);
@@ -1893,7 +2179,9 @@ fn scene_heights(scene: &Scene, model: &Model) -> Vec<f64> {
     heights
 }
 
-fn toolbar(ui: &mut Ui, rect: Rect, session: &mut Session) {
+/// The mode's buttons; returns a volume edit asked for (fill the rest, merge the selected parts).
+fn toolbar(ui: &mut Ui, rect: Rect, session: &mut Session, coverage: f64, selected_parts: &[Primitive]) -> Option<VolumeOp> {
+    let mut asked: Option<VolumeOp> = None;
     let bar = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(rect.width() - 132.0, 28.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         egui::Frame::NONE.fill(Color32::from_rgba_unmultiplied(30, 32, 36, 220)).corner_radius(4).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
@@ -1917,9 +2205,17 @@ fn toolbar(ui: &mut Ui, rect: Rect, session: &mut Session) {
                 if !session.hidden_parts.is_empty() && ui.button(tr!("Show {count} hidden parts", count = session.hidden_parts.len())).on_hover_text(tr!("H hides the selected parts, Alt+H shows them again")).clicked() {
                     session.hidden_parts.clear();
                 }
+                ui.separator();
+                if ui.add_enabled(coverage < 0.995, egui::Button::new(tr!("Fill the rest"))).on_hover_text(tr!("A part from the ground to the building's height wherever no part covers the footprint")).clicked() {
+                    asked = Some(VolumeOp::Fill);
+                }
+                if ui.add_enabled(selected_parts.len() >= 2, egui::Button::new(tr!("Merge"))).on_hover_text(tr!("Merge the selected parts (Shift+click to select several): same tags, touching")).clicked() {
+                    asked = Some(VolumeOp::Merge(selected_parts.to_vec()));
+                }
             });
         });
     });
+    asked
 }
 
 fn status_box(ui: &Ui, rect: Rect, coverage: f64, ceiling: f64, ceiling_tagged: bool) {
@@ -2010,23 +2306,136 @@ mod tests {
         assert!(hatch.iter().all(|vertex| vertex[0] >= 5.0 - 1e-3), "{:?}", hatch.iter().map(|v| v[0]).collect::<Vec<_>>());
     }
 
+    /// A 10 m square building 12 m high, its parts given by their corners (local metres) and tags; nodes at the same
+    /// place are shared. The scope is set as entering the mode would.
+    fn building(parts: &[(&[Point2], &[(&str, &str)])]) -> (DataSet, Primitive, Local, Model) {
+        let local = Local::new(0.0, 0.0);
+        let mut dataset = DataSet::new();
+        let mut edit = dataset.edit();
+        let mut placed: Vec<(Point2, u32)> = Vec::new();
+        let mut way_of = |edit: &mut osm::Edit, corners: &[Point2], tags: &[(&str, &str)]| {
+            let mut nodes: Vec<u32> = corners
+                .iter()
+                .map(|&at| match placed.iter().find(|(point, _)| roofs::dist2(*point, at) < 1e-12) {
+                    Some(&(_, node)) => node,
+                    None => {
+                        let node = edit.add_node(local.merc(at), Tags::default());
+                        placed.push((at, node));
+                        node
+                    }
+                })
+                .collect();
+            nodes.push(nodes[0]);
+            let tags = edit.intern_tags(&tags.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect::<Vec<_>>());
+            edit.add_way(nodes, tags)
+        };
+        let outline = Primitive::Way(way_of(&mut edit, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], &[("building", "yes"), ("height", "12")]));
+        for (corners, tags) in parts {
+            way_of(&mut edit, corners, tags);
+        }
+        edit.commit("fixture");
+        let (allowed, linked) = editable_set(&dataset, outline);
+        dataset.edit_scope = Some(EditScope::new(&dataset, allowed, linked));
+        let model = build_model(&dataset, outline, &local);
+        (dataset, outline, local, model)
+    }
+
+    const LEFT: &[Point2] = &[[0.0, 0.0], [5.0, 0.0], [5.0, 10.0], [0.0, 10.0]];
+    const FLAT_PART: &[(&str, &str)] = &[("building:part", "yes"), ("height", "6"), ("building:colour", "red")];
+
+    fn write(dataset: &mut DataSet, model: &Model, local: Local, outline: Primitive, op: VolumeOp) -> Vec<Primitive> {
+        let plan = plan_volume(dataset, model, &op).unwrap();
+        let mut edit = dataset.edit();
+        let written = write_plan(&mut edit, model, local, outline, &plan);
+        assert!(edit.commit("t"));
+        written
+    }
+
+    fn ring_area_of(dataset: &DataSet, local: &Local, prim: Primitive) -> f64 {
+        let Primitive::Way(way) = prim else { return 0.0 };
+        let ring: Vec<Point2> = dataset.ways[way as usize].nodes.iter().map(|&node| local.of(dataset.nodes[node as usize].pos)).collect();
+        ring_area(&ring[..ring.len() - 1])
+    }
+
     #[test]
-    fn footprint_refusals() {
-        let model = model(&[(&[(5, [0.0, 0.0]), (6, [4.0, 0.0]), (7, [4.0, 4.0]), (8, [0.0, 4.0])], 0.0, 6.0)]);
-        let inside = [[5.0, 5.0], [9.0, 5.0], [9.0, 9.0], [5.0, 9.0]];
-        assert!(refusal(&model, &inside, 0.0, 6.0).is_none());
-        // on the footprint's edge is inside
-        assert!(refusal(&model, &[[5.0, 0.0], [10.0, 0.0], [10.0, 4.0], [5.0, 4.0]], 0.0, 6.0).is_none());
-        assert!(refusal(&model, &[[8.0, 8.0], [12.0, 8.0], [12.0, 9.0], [8.0, 9.0]], 0.0, 6.0).is_some());
-        assert!(refusal(&model, &inside, 0.0, 13.0).is_some());
-        // overlapping the part, unless above it
-        let over_part = [[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]];
-        assert!(refusal(&model, &over_part, 0.0, 3.0).is_some());
-        assert!(refusal(&model, &over_part, 6.0, 9.0).is_none());
-        // sharing a side is not overlapping
-        assert!(refusal(&model, &[[4.0, 0.0], [8.0, 0.0], [8.0, 4.0], [4.0, 4.0]], 0.0, 6.0).is_none());
-        // a bow tie crosses itself
-        assert!(refusal(&model, &[[5.0, 5.0], [9.0, 9.0], [9.0, 5.0], [5.0, 9.0]], 0.0, 6.0).is_some());
+    fn adding_keeps_the_empty_space_inside_the_footprint() {
+        let (mut dataset, outline, local, model) = building(&[(LEFT, FLAT_PART)]);
+        assert_eq!(model.parts.len(), 1);
+        // a box across the left part and out of the building keeps what is free inside
+        let ring = vec![[3.0, 2.0], [8.0, 2.0], [8.0, 12.0], [3.0, 12.0]];
+        let written = write(&mut dataset, &model, local, outline, VolumeOp::Add { ring: ring.clone(), base: 0.0, top: 6.0, on_part: None });
+        assert_eq!(written.len(), 1);
+        assert!((ring_area_of(&dataset, &local, written[0]) - 24.0).abs() < 0.01);
+        // its corner on the left part's wall is a node of that wall now
+        let Primitive::Way(left) = model.parts[0].prim else { panic!() };
+        let Primitive::Way(new) = written[0] else { panic!() };
+        assert!(dataset.ways[new as usize].nodes.iter().filter(|node| dataset.ways[left as usize].nodes.contains(node)).count() >= 2);
+        // over the left part, from its top up: free
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: vec![[1.0, 1.0], [4.0, 1.0], [4.0, 4.0], [1.0, 4.0]], base: 6.0, top: 9.0, on_part: Some(model.parts[0].prim) }).is_ok());
+        // entirely inside the left part, or above the ceiling: refused
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: vec![[1.0, 1.0], [4.0, 1.0], [4.0, 4.0], [1.0, 4.0]], base: 0.0, top: 3.0, on_part: None }).is_err());
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: ring.clone(), base: 0.0, top: 13.0, on_part: None }).is_err());
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Add { ring: vec![[5.0, 5.0], [9.0, 9.0], [9.0, 5.0], [5.0, 9.0]], base: 0.0, top: 3.0, on_part: None }).is_err());
+    }
+
+    #[test]
+    fn carving_an_arcade() {
+        let (mut dataset, outline, local, model) = building(&[(LEFT, FLAT_PART)]);
+        // 3 m high, through the left part from its outer wall
+        let written = write(&mut dataset, &model, local, outline, VolumeOp::Carve { ring: vec![[-1.0, 3.0], [3.0, 3.0], [3.0, 6.0], [-1.0, 6.0]], bottom: 0.0, top: 3.0 });
+        assert_eq!(written.len(), 2);
+        // the part keeps its id and tags around the arcade; above it, a piece from 3 m to 6 m
+        assert_eq!(written[0], model.parts[0].prim);
+        assert!((ring_area_of(&dataset, &local, written[0]) - 41.0).abs() < 0.01);
+        assert_eq!((dataset.tag(written[1], "min_height"), dataset.tag(written[1], "height"), dataset.tag(written[1], "building:colour")), (Some("3"), Some("6"), Some("red")));
+        // a box around nothing carves nothing
+        let model = build_model(&dataset, outline, &local);
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Carve { ring: vec![[6.0, 1.0], [9.0, 1.0], [9.0, 4.0], [6.0, 4.0]], bottom: 0.0, top: 3.0 }).is_err());
+    }
+
+    #[test]
+    fn carving_under_a_pitched_roof_splits_the_roof_off() {
+        let gabled: &[(&str, &str)] = &[("building:part", "yes"), ("height", "8"), ("roof:shape", "gabled"), ("roof:height", "2"), ("building:levels", "2")];
+        let (mut dataset, outline, local, model) = building(&[(LEFT, gabled)]);
+        assert!(!model.parts[0].flat && (model.parts[0].wall_top - 6.0).abs() < 1e-6);
+        // into the roof: refused
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Carve { ring: vec![[-1.0, 3.0], [3.0, 3.0], [3.0, 6.0], [-1.0, 6.0]], bottom: 0.0, top: 7.0 }).is_err());
+        let written = write(&mut dataset, &model, local, outline, VolumeOp::Carve { ring: vec![[-1.0, 3.0], [3.0, 3.0], [3.0, 6.0], [-1.0, 6.0]], bottom: 0.0, top: 3.0 });
+        let roof = written.iter().copied().find(|&prim| dataset.tag(prim, "roof:shape") == Some("gabled")).unwrap();
+        assert_eq!((dataset.tag(roof, "min_height"), dataset.tag(roof, "height"), dataset.tag(roof, "building:levels")), (Some("6"), Some("8"), None));
+        // the walls lost their roof and stop at 6 m
+        let walls = model.parts[0].prim;
+        assert_eq!((dataset.tag(walls, "roof:shape"), dataset.tag(walls, "height"), dataset.tag(walls, "building:levels")), (None, Some("6"), Some("2")));
+        // the roof stands on the walls' whole footprint
+        assert!((ring_area_of(&dataset, &local, roof) - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn fill_and_merge() {
+        let (mut dataset, outline, local, model) = building(&[(LEFT, FLAT_PART)]);
+        let written = write(&mut dataset, &model, local, outline, VolumeOp::Fill);
+        assert_eq!(written.len(), 1);
+        assert_eq!(dataset.tag(written[0], "height"), Some("12"));
+        // it shares the left part's corners at x = 5
+        let Primitive::Way(left) = model.parts[0].prim else { panic!() };
+        let Primitive::Way(fill) = written[0] else { panic!() };
+        let fill_nodes = &dataset.ways[fill as usize].nodes;
+        assert_eq!(fill_nodes[1..].iter().filter(|node| dataset.ways[left as usize].nodes.contains(node)).count(), 2);
+        let model = build_model(&dataset, outline, &local);
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Fill).is_err());
+        // different heights: no merge; the same tags: one part over the whole footprint
+        assert!(plan_volume(&dataset, &model, &VolumeOp::Merge(vec![model.parts[0].prim, model.parts[1].prim])).is_err());
+        let mut edit = dataset.edit();
+        edit.set_tag(written[0], "height", Some("6"));
+        edit.set_tag(written[0], "building:colour", Some("red"));
+        edit.commit("same tags");
+        let model = build_model(&dataset, outline, &local);
+        let merged = write(&mut dataset, &model, local, outline, VolumeOp::Merge(model.parts.iter().map(|part| part.prim).collect()));
+        assert_eq!(merged.len(), 1);
+        assert!((ring_area_of(&dataset, &local, merged[0]) - 100.0).abs() < 0.01);
+        assert_eq!(build_model(&dataset, outline, &local).parts.len(), 1);
+        // the ends of the middle wall stay, on the straight sides: 6 corners and the closing node
+        assert_eq!(dataset.ways[match merged[0] { Primitive::Way(way) => way, _ => unreachable!() } as usize].nodes.len(), 7);
     }
 
     #[test]
@@ -2068,9 +2477,6 @@ mod tests {
         let model = model_left_half();
         assert_eq!(outline_role(&model, 1).map(|role| role.0), Some(true));
         assert!(outline_role(&model, 5).is_none());
-        assert_eq!(snap_of(&model, [5.0, 0.004]), Snap::Node(5));
-        assert_eq!(snap_of(&model, [7.0, 0.004]), Snap::Edge(1, 2));
-        assert_eq!(snap_of(&model, [7.0, 3.0]), Snap::Free);
     }
 
     #[test]

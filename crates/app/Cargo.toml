@@ -27,6 +27,7 @@ egui = "0.34"
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 ahash = "0.8"
 earcut = "0.4"
+i_overlay = "9.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # already built for eframe: reads its settings file (language) before it starts
 ron = "0.12"

@@ -243,6 +243,7 @@ rosm/
 The style and the 2D rendering stay modules of `app` as long as they have a single user.
 
 ### Licences
+- `i_overlay` (polygon booleans of the 3D building edit mode): MIT or Apache-2.0.
 - Personal use: JOSM presets and icons (GPL) can be embedded as is. To be revisited only if rosm
   is ever distributed (switch to GPL or download those files at launch).
 
@@ -372,7 +373,9 @@ would leave a hole cuts the part into two closed ways. "Fill the rest" and mergi
 2. (done) Walls and vertices, polygon, rectangle on a part's wall (adding), delete, hidden lines and hiding, party
    walls. Walls with a node on the outline and corners of the outline are moved on the map; corners drawn on a side
    are inserted into every way of that side (`EditScope::linked` lets the neighbours take them).
-3. Booleans: clipping to the envelope, carving (floor, top, wall), "Fill the rest", merge.
+3. (done) Booleans: clipping to the envelope, carving (floor, top, wall), "Fill the rest", merge. An addition keeps
+   what is inside the footprint and free (`polygons`, on `i_overlay`); carving a pitched part first gives its roof a
+   part of its own; Shift+click selects several parts to merge. Parts mapped as multipolygons are not cut yet.
 
 ### Development order
 

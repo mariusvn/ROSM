@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "crates/app/Cargo.toml": {
-    "mtime": 1797863995.6467674,
-    "seen": 1797871282.1261437,
-    "ast_hash": "8d0490ef6c1fa21a790e3f068875a29e",
+    "mtime": 1797873209.4585905,
+    "seen": 1797873721.646991,
+    "ast_hash": "b3120d2c82fd379c133c48a5840d97c9",
     "semantic_hash": ""
   },
   "crates/app/src/app.rs": {
@@ -96,9 +96,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/main.rs": {
-    "mtime": 1797871075.8471925,
-    "seen": 1797871282.1261597,
-    "ast_hash": "3b8af15dd2056fdb0b3630c39a53e000",
+    "mtime": 1797873327.287633,
+    "seen": 1797873721.6470077,
+    "ast_hash": "45360a5a7aaefdf6e7011141c89827ff",
     "semantic_hash": ""
   },
   "crates/app/src/map.rs": {
@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "PLAN.md": {
-    "mtime": 1797872301.5881839,
-    "seen": 1797872305.6732821,
-    "ast_hash": "70e3df4cde57989b3d9925ab08c0f30f",
+    "mtime": 1797873718.1614914,
+    "seen": 1797873721.6470683,
+    "ast_hash": "da2e02d66f3ac7fb9920f65cd322361e",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -330,9 +330,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_3d.rs": {
-    "mtime": 1797872234.864865,
-    "seen": 1797872305.6732206,
-    "ast_hash": "13fdd5741afc9c69465108e80f9c2135",
+    "mtime": 1797873698.2655206,
+    "seen": 1797873721.6470354,
+    "ast_hash": "597be335494d6cf04e743cd9192e5210",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_dialogs.rs": {
@@ -540,9 +540,15 @@
     "semantic_hash": ""
   },
   "crates/app/src/edit3d.rs": {
-    "mtime": 1797872265.0619595,
-    "seen": 1797872305.6731591,
-    "ast_hash": "b2fa5d8581485060eb94e50f4a16965d",
+    "mtime": 1797873668.4590394,
+    "seen": 1797873721.6469998,
+    "ast_hash": "3e0420525e6738d7d1acd91bfe112300",
+    "semantic_hash": ""
+  },
+  "crates/app/src/polygons.rs": {
+    "mtime": 1797873327.0340252,
+    "seen": 1797873721.6470127,
+    "ast_hash": "9553dbac84ff4331d770513de4d64156",
     "semantic_hash": ""
   }
 }
