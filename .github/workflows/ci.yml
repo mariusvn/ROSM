@@ -4,7 +4,7 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       # actions/checkout cannot fetch a SHA-256 repository: plain git clone detects the object format
@@ -13,6 +13,10 @@ jobs:
         run: |
           git clone --no-checkout https://github.com/${{ github.repository }} .
           git checkout --detach ${{ github.sha }}
+      # Linux: the system keychain (Secret Service) is reached through libdbus
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       # compiled dependencies, per OS and Cargo.lock; kept even when a test fails
       - uses: Swatinem/rust-cache@v2
@@ -20,12 +24,12 @@ jobs:
           cache-on-failure: true
       - run: cargo test --workspace
       - run: cargo build --release -p rosm
-      # installers: .msi on Windows, .app in a .dmg on macOS (not signed or notarised)
+      # installers: .msi on Windows, .app in a .dmg on macOS (not signed or notarised), .deb and AppImage on Linux
       - run: cargo install cargo-packager --locked
       - name: Package
         shell: bash
         working-directory: crates/app
-        run: cargo packager --release --formats ${{ matrix.os == 'windows-latest' && 'wix' || 'app,dmg' }}
+        run: cargo packager --release --formats ${{ matrix.os == 'windows-latest' && 'wix' || matrix.os == 'macos-latest' && 'app,dmg' || 'deb,appimage' }}
       - uses: actions/upload-artifact@v7
         with:
           name: rosm-${{ matrix.os }}
@@ -34,4 +38,6 @@ jobs:
             target/release/rosm.exe
             target/packages/*.msi
             target/packages/*.dmg
+            target/packages/*.deb
+            target/packages/*.AppImage
           if-no-files-found: ignore
