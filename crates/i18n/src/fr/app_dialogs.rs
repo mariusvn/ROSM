@@ -250,6 +250,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Update Data", "Mettre à jour les données"),
     ("Update Selection", "Mettre à jour la sélection"),
     ("History", "Historique"),
+    ("Download GPS Traces", "Télécharger les traces GPS"),
     ("Download Notes", "Télécharger les notes"),
     ("New Note…", "Nouvelle note…"),
     ("Download Members", "Télécharger les membres"),

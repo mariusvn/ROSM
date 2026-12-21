@@ -53,6 +53,7 @@ pub enum Action {
     UpdateData,
     UpdateSelection,
     History,
+    DownloadGps,
     DownloadNotes,
     NewNote,
     Upload,
@@ -100,7 +101,7 @@ use Action::*;
 pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
     ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
-    Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, DownloadObject, DownloadMembers, UpdateData, UpdateSelection, History, DownloadNotes, NewNote, Upload,
+    Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, DownloadObject, DownloadMembers, UpdateData, UpdateSelection, History, DownloadGps, DownloadNotes, NewNote, Upload,
     Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe, ModeImproveWay, Filters,
 ];
 
@@ -157,6 +158,7 @@ impl Action {
             UpdateData => "Update Data",
             UpdateSelection => "Update Selection",
             History => "History",
+            DownloadGps => "Download GPS Traces",
             DownloadNotes => "Download Notes",
             NewNote => "New Note…",
             Upload => "Upload Data…",

@@ -34,6 +34,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("upload", "envoi"),
     ("unreadable answer: {error}", "réponse illisible : {error}"),
     ("reading the notes", "lecture des notes"),
+    ("reading the GPS traces", "lecture des traces GPS"),
     ("changing the note", "modification de la note"),
     ("the server refused: log out and log in again so that rosm may change notes", "le serveur a refusé : déconnectez-vous puis reconnectez-vous pour que rosm puisse modifier les notes"),
     // presets

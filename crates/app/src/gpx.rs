@@ -1,12 +1,17 @@
 //! GPX files as layers that are only shown: tracks, routes and waypoints drawn under the data, never edited
 //! nor uploaded.
 
+use crate::app::App;
+use crate::net::NetMessage;
 use crate::view::View;
 use anyhow::{Context, Result};
 use egui::{Color32, Pos2, Shape, Stroke};
+use i18n::tr;
 use quick_xml::events::Event;
 
 const TRACK_COLOUR: Color32 = Color32::from_rgb(255, 90, 220);
+/// Pages of public traces read for one area (100,000 points): a city centre holds millions.
+const MAX_TRACE_PAGES: usize = 20;
 
 pub struct GpxLayer {
     pub name: String,
@@ -35,6 +40,55 @@ pub fn read(path: &std::path::Path) -> Result<GpxLayer> {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let (lines, waypoints) = parse(&text)?;
     Ok(GpxLayer { name, visible: true, lines, waypoints })
+}
+
+impl App {
+    /// Downloads the public GPS traces of the visible area as a new GPX layer (JOSM's "Raw GPS data").
+    pub fn download_gps_traces(&mut self, ctx: &egui::Context) {
+        let visible = self.view.visible();
+        let ((south, west), (north, east)) = (osm::mercator_to_latlon([visible[0], visible[1]]), osm::mercator_to_latlon([visible[2], visible[3]]));
+        let area_square_degrees = (east - west) * (north - south);
+        if area_square_degrees > api::MAX_AREA {
+            return self.error(tr!(
+                "Area too large for the API ({area} square degrees, max {max}): zoom in before downloading",
+                area = i18n::format_decimal(area_square_degrees, 2),
+                max = i18n::format_decimal(api::MAX_AREA, 2)
+            ));
+        }
+        let name = tr!("GPS traces {number}", number = self.gpx_layers.len() + 1);
+        let (server, token) = (self.net.server.clone(), self.net.token.clone());
+        self.net.spawn(ctx, tr!("Downloading GPS traces…"), move || {
+            let mut layer = GpxLayer { name, visible: true, lines: Vec::new(), waypoints: Vec::new() };
+            let mut complete = false;
+            for page in 0..MAX_TRACE_PAGES {
+                let page_read = api::trackpoints(&server, token.as_deref(), [west, south, east, north], page).and_then(|text| Ok((parse(&text)?, text.matches("<trkpt").count())));
+                let ((lines, waypoints), point_count) = match page_read {
+                    Ok(page_read) => page_read,
+                    Err(e) => return NetMessage::Failed(tr!("GPS traces: {error}", error = format!("{e:#}"))),
+                };
+                layer.lines.extend(lines);
+                layer.waypoints.extend(waypoints);
+                if point_count < api::TRACKPOINTS_PER_PAGE {
+                    complete = true;
+                    break;
+                }
+            }
+            NetMessage::GpsTraces { layer, complete }
+        });
+    }
+
+    pub fn gps_traces_received(&mut self, layer: GpxLayer, complete: bool) {
+        let count = i18n::group_digits(layer.point_count() as i64);
+        if layer.point_count() == 0 {
+            return self.info(tr!("No public GPS trace in this area"));
+        }
+        if complete {
+            self.info(tr!("{file}: {count} GPS points", file = layer.name, count = count));
+        } else {
+            self.info(tr!("{file}: the first {count} GPS points of this area, zoom in to get them all", file = layer.name, count = count));
+        }
+        self.gpx_layers.push(layer);
+    }
 }
 
 type Parsed = (Vec<Vec<[f64; 2]>>, Vec<([f64; 2], String)>);

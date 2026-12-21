@@ -377,6 +377,19 @@ pub fn fetch_url(url: &str) -> Result<DataSet> {
     osm::read_osm(&success_body(i18n::tr!("import"), status_and_body(agent().get(url).call()?)?)?)
 }
 
+/// Points in a full page of public GPS traces: a shorter page is the last one.
+pub const TRACKPOINTS_PER_PAGE: usize = 5000;
+
+/// One page (from 0) of the public GPS traces of a box [min_lon, min_lat, max_lon, max_lat], as GPX text.
+pub fn trackpoints(server: &Server, token: Option<&str>, bbox: [f64; 4], page: usize) -> Result<String> {
+    let url = server.url(&format!("trackpoints?bbox={:.7},{:.7},{:.7},{:.7}&page={page}", bbox[0], bbox[1], bbox[2], bbox[3]));
+    let mut request = agent().get(url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    success_body(i18n::tr!("reading the GPS traces"), status_and_body(request.call()?)?)
+}
+
 // ---------------- notes ----------------
 
 /// One entry of a note's thread; the first one is the note itself.

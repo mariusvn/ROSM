@@ -946,6 +946,7 @@ impl App {
             UpdateData => self.update_data(ctx),
             UpdateSelection => self.update_selection(ctx),
             History => self.open_history(ctx),
+            DownloadGps => self.download_gps_traces(ctx),
             DownloadNotes => self.download_notes(ctx),
             NewNote => self.start_new_note(),
             DownloadNew => self.download(ctx, false),
@@ -1136,7 +1137,7 @@ impl App {
                 ui.separator();
                 self.menu_item(ui, History);
                 ui.separator();
-                for action in [DownloadNotes, NewNote] {
+                for action in [DownloadGps, DownloadNotes, NewNote] {
                     self.menu_item(ui, action);
                 }
             }).response);

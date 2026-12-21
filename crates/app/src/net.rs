@@ -19,6 +19,8 @@ pub enum NetMessage {
     Uploaded { layer_uid: String, uploaded: api::Uploaded },
     Conflict { layer_uid: String, conflict: api::Conflict, server_data: Option<DataSet> },
     History { kind: osm::Kind, id: i64, versions: Vec<api::HistoryVersion> },
+    /// The public GPS traces of a downloaded area; `complete`: every point of the area is there.
+    GpsTraces { layer: crate::gpx::GpxLayer, complete: bool },
     /// The notes of a downloaded area.
     Notes(Vec<api::Note>),
     /// A note created or changed here, as the server has it now.
@@ -283,6 +285,7 @@ impl App {
                     ));
                 }
                 NetMessage::History { kind, id, versions } => self.history = Some(HistoryWindow { kind, id, versions }),
+                NetMessage::GpsTraces { layer, complete } => self.gps_traces_received(layer, complete),
                 NetMessage::Notes(notes) => self.notes_received(notes),
                 NetMessage::Note(note) => self.note_sent(note),
                 NetMessage::Conflict { layer_uid, conflict, server_data } => {

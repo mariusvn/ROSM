@@ -398,7 +398,9 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 ### GPX and notes (after 0.4.0): done
 - GPX: File → Open reads `.gpx` files as layers that are only shown (`gpx.rs`): track segments, routes and
   waypoints drawn under the data, never edited nor uploaded. Layers panel: visibility, click to zoom, remove.
-  Not done: public GPS traces of an area from the API, compressed `.gpx`, converting a track to data.
+  Data → Download GPS Traces reads the public traces of the visible area (JOSM's "Raw GPS data"), up to
+  100,000 points. Not done: compressed `.gpx`, converting a track to data, cutting the long jumps between
+  the unordered points of private traces.
 - Notes (`notes.rs`, `api`): Data → Download Notes reads the notes of the visible area (open, or closed in the
   last 7 days) and shows them as markers; in Select mode a click opens the thread to comment, close or reopen;
   Data → New Note places one with a click. Writing needs a login with the `write_notes` permission, which the
