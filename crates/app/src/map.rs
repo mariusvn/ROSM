@@ -884,6 +884,16 @@ fn uncovered_spans(range: (f32, f32), mut covered: Vec<(f32, f32)>) -> Vec<(f32,
     spans
 }
 
+/// 3D building editing: buildings outside the edited one that move with the nodes being dragged (party walls).
+fn party_walls(app: &App, painter: &egui::Painter) {
+    let (Some(_), Drag::Move { nodes, .. }, Some(layer)) = (&app.edit3d, &app.map.drag, app.layer()) else { return };
+    let dragged: Vec<u32> = nodes.iter().map(|(node, _)| *node).collect();
+    for way in crate::edit3d::map_neighbours(&layer.dataset, &dragged) {
+        let points: Vec<Pos2> = layer.dataset.ways[way as usize].nodes.iter().map(|&node| app.view.to_screen(layer.dataset.nodes[node as usize].pos)).collect();
+        painter.add(egui::Shape::line(points, egui::Stroke::new(3.0, egui::Color32::from_rgb(0xFF, 0x8C, 0x00))));
+    }
+}
+
 fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     let Some(layer) = app.layer() else { return };
     let (dataset, view) = (&layer.dataset, &app.view);
@@ -1042,6 +1052,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         crate::labels::draw(&painter, &app.view, &layer.dataset);
     }
     overlays(app, &painter, hover_pos);
+    party_walls(app, &painter);
     level_filter(app, ui, rect);
     crate::measurement::draw_path(app, &painter);
     if app.mode == Mode::Building {

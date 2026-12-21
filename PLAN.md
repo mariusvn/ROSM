@@ -366,10 +366,12 @@ pitched roof first splits it into a walls part and a roof part; carving into the
 would leave a hole cuts the part into two closed ways. "Fill the rest" and merging parts with the same tags.
 
 **Milestones** (each tried by the user before the next)
-1. Shell: entry, exit and check, view swap, envelope, existing parts, coverage, imagery, camera, hover and
+1. (done) Shell: entry, exit and check, view swap, envelope, existing parts, coverage, imagery, camera, hover and
    selection, 2D restricted, tool 1 on tops and bottoms, tool 2 on the floor and on tops (refused when it leaves
    the envelope or overlaps a part).
-2. Walls and vertices, polygon, rectangle on a part's wall (adding), delete, hidden lines and hiding, party walls.
+2. (done) Walls and vertices, polygon, rectangle on a part's wall (adding), delete, hidden lines and hiding, party
+   walls. Walls with a node on the outline and corners of the outline are moved on the map; corners drawn on a side
+   are inserted into every way of that side (`EditScope::linked` lets the neighbours take them).
 3. Booleans: clipping to the envelope, carving (floor, top, wall), "Fill the rest", merge.
 
 ### Development order

@@ -240,13 +240,20 @@ pub struct DataSet {
 #[derive(Clone, Default)]
 pub struct EditScope {
     pub allowed: AHashSet<Primitive>,
+    /// Outside the scope but changed along with it: ways sharing a wall with it take the nodes added on that wall.
+    pub linked: AHashSet<Primitive>,
     /// Node, way and relation counts when the scope was set: objects at or past them are new.
     pub first_new: [u32; 3],
 }
 
 impl EditScope {
-    pub fn new(dataset: &DataSet, allowed: AHashSet<Primitive>) -> Self {
-        EditScope { allowed, first_new: [dataset.nodes.len() as u32, dataset.ways.len() as u32, dataset.relations.len() as u32] }
+    pub fn new(dataset: &DataSet, allowed: AHashSet<Primitive>, linked: AHashSet<Primitive>) -> Self {
+        EditScope { allowed, linked, first_new: [dataset.nodes.len() as u32, dataset.ways.len() as u32, dataset.relations.len() as u32] }
+    }
+
+    /// What a commit may change: the scope and what is linked to it.
+    pub fn may_change(&self, prim: Primitive) -> bool {
+        self.allows(prim) || self.linked.contains(&prim)
     }
 
     pub fn allows(&self, prim: Primitive) -> bool {
@@ -689,7 +696,7 @@ impl Edit<'_> {
     pub fn commit_with(self, name: &str, merge: bool) -> bool {
         let dataset = self.dataset;
         if let Some(scope) = &dataset.edit_scope
-            && self.states_before.iter().any(|(prim, before)| !scope.allows(*prim) && *before != dataset.state(*prim))
+            && self.states_before.iter().any(|(prim, before)| !scope.may_change(*prim) && *before != dataset.state(*prim))
         {
             for (prim, state) in self.states_before.into_iter().rev() {
                 dataset.write_state(prim, state);
@@ -823,7 +830,7 @@ mod tests {
     #[test]
     fn edit_scope_rolls_back_changes_outside_it() {
         let mut dataset = two_node_way();
-        dataset.edit_scope = Some(EditScope::new(&dataset, [Primitive::Node(0)].into_iter().collect()));
+        dataset.edit_scope = Some(EditScope::new(&dataset, [Primitive::Node(0)].into_iter().collect(), [Primitive::Way(0)].into_iter().collect()));
         let mut edit = dataset.edit();
         edit.move_node(0, [1.0, 1.0]);
         let new_node = edit.add_node([5.0, 5.0], Tags::default());
@@ -840,6 +847,13 @@ mod tests {
         assert!(!edit.commit("outside"));
         assert_eq!((dataset.nodes[0].pos, dataset.nodes[1].pos, dataset.refused_edits), ([1.0, 1.0], [10.0, 0.0], 1));
         assert_eq!(dataset.undo_stack.len(), undo_depth);
+        // a linked way may change, without being in the scope
+        let mut edit = dataset.edit();
+        let inserted = edit.add_node([5.0, 0.0], Tags::default());
+        ops::insert_into_segment(&mut edit, 0, 1, inserted);
+        assert!(edit.commit("linked"));
+        assert_eq!(dataset.ways[0].nodes, vec![0, inserted, 1]);
+        assert!(!dataset.edit_scope.as_ref().unwrap().allows(Primitive::Way(0)));
     }
 
     #[test]

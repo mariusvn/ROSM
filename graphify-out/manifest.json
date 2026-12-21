@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/map.rs": {
-    "mtime": 1797871251.6169887,
-    "seen": 1797871282.1261604,
-    "ast_hash": "9dde5015ebca091ba8f44383020e258c",
+    "mtime": 1797872165.8589284,
+    "seen": 1797872305.6731749,
+    "ast_hash": "b75b97b5ce6c71b3f1ef324f0ba3b535",
     "semantic_hash": ""
   },
   "crates/app/src/net.rs": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "crates/b3d/src/lib.rs": {
-    "mtime": 1797870701.962263,
-    "seen": 1797871282.1261787,
-    "ast_hash": "1907f2e7ad63c2a5f58d75bc7eaf185d",
+    "mtime": 1797871769.7256434,
+    "seen": 1797872305.6732092,
+    "ast_hash": "0021e2db7ecd0a911512dc475bc8db17",
     "semantic_hash": ""
   },
   "crates/b3d/src/mesher.rs": {
@@ -228,9 +228,9 @@
     "semantic_hash": ""
   },
   "crates/osm/src/lib.rs": {
-    "mtime": 1797870663.2010581,
-    "seen": 1797871282.1261983,
-    "ast_hash": "b1c4fc65f85700b29ea221ac3e84988d",
+    "mtime": 1797871758.8613203,
+    "seen": 1797872305.673245,
+    "ast_hash": "5c6631cae1b812ad4f7f5c16518ee626",
     "semantic_hash": ""
   },
   "crates/osm/src/ops.rs": {
@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "PLAN.md": {
-    "mtime": 1797870482.2159774,
-    "seen": 1797871282.126218,
-    "ast_hash": "e3184d27f75a8c645a8e8516079ebf49",
+    "mtime": 1797872301.5881839,
+    "seen": 1797872305.6732821,
+    "ast_hash": "70e3df4cde57989b3d9925ab08c0f30f",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -330,9 +330,9 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_3d.rs": {
-    "mtime": 1797871152.4230118,
-    "seen": 1797871282.1261854,
-    "ast_hash": "35c20203fdb7c3436ca89395591d4f9e",
+    "mtime": 1797872234.864865,
+    "seen": 1797872305.6732206,
+    "ast_hash": "13fdd5741afc9c69465108e80f9c2135",
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_dialogs.rs": {
@@ -540,9 +540,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/edit3d.rs": {
-    "mtime": 1797871251.6179988,
-    "seen": 1797871282.1261523,
-    "ast_hash": "bcc74b47d84faf033f9b52b81d9f2b0a",
+    "mtime": 1797872265.0619595,
+    "seen": 1797872305.6731591,
+    "ast_hash": "b2fa5d8581485060eb94e50f4a16965d",
     "semantic_hash": ""
   }
 }

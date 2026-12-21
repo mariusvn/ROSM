@@ -134,8 +134,8 @@ pub struct SceneBuilder {
     layer: Option<String>,
     /// An outline with any building:part is hidden, however little of it the parts cover.
     pub any_part_hides_outline: bool,
-    /// Outline never drawn, parts or not (the building of the 3D edit mode, shown as its envelope).
-    pub hidden_outline: Option<Primitive>,
+    /// Never drawn: the building of the 3D edit mode (shown as its envelope) and the parts it hides.
+    pub hidden: Vec<Primitive>,
 }
 
 impl SceneBuilder {
@@ -169,7 +169,7 @@ impl SceneBuilder {
         let mut drawn = Vec::with_capacity(candidates.len());
         for &prim in &candidates {
             let selected = is_selected(dataset, prim, &selected_set);
-            let hidden = self.hidden_outline == Some(prim) || mesher::hidden(dataset, prim, self.any_part_hides_outline);
+            let hidden = self.hidden.contains(&prim) || mesher::hidden(dataset, prim, self.any_part_hides_outline);
             let tag_overrides = preview.filter(|(previewed, _)| previewed.contains(&prim)).map(|(_, overrides)| overrides);
             let mut building_signature = signature(dataset, prim, selected, hidden);
             if let Some(overrides) = tag_overrides {
