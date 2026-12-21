@@ -710,9 +710,53 @@ fn way_screen_points(dataset: &DataSet, view: &View, way: u32) -> Vec<Pos2> {
     dataset.ways[way as usize].nodes.iter().map(|&node| view.to_screen(dataset.nodes[node as usize].pos)).collect()
 }
 
+/// Like JOSM: diagonal hatching over what lies outside the downloaded areas, where the data may be missing.
+/// Nothing for data without downloaded areas (a file saved without bounds).
+fn hatch_outside_downloaded(painter: &egui::Painter, view: &View, downloaded: &[[f64; 4]]) {
+    const SPACING: f32 = 18.0;
+    if downloaded.is_empty() {
+        return;
+    }
+    let clip = painter.clip_rect();
+    let areas: Vec<Rect> = downloaded.iter().map(|area| Rect::from_two_pos(view.to_screen([area[0], area[1]]), view.to_screen([area[2], area[3]]))).collect();
+    let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(190, 190, 40, 110));
+    // lines x + y = c going up to the right; along each, the x ranges inside a downloaded area are left bare
+    let mut line_sum = ((clip.min.x + clip.min.y) / SPACING).floor() * SPACING;
+    while line_sum <= clip.max.x + clip.max.y {
+        let on_screen = ((clip.min.x).max(line_sum - clip.max.y), clip.max.x.min(line_sum - clip.min.y));
+        if on_screen.0 < on_screen.1 {
+            let inside: Vec<(f32, f32)> = areas.iter().map(|area| (area.min.x.max(line_sum - area.max.y), area.max.x.min(line_sum - area.min.y))).collect();
+            for (from_x, to_x) in uncovered_spans(on_screen, inside) {
+                painter.line_segment([Pos2::new(from_x, line_sum - from_x), Pos2::new(to_x, line_sum - to_x)], stroke);
+            }
+        }
+        line_sum += SPACING;
+    }
+}
+
+/// The parts of `range` that none of `covered` overlaps (empty or reversed spans are ignored).
+fn uncovered_spans(range: (f32, f32), mut covered: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    covered.retain(|span| span.0 < span.1);
+    covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut spans = Vec::new();
+    let mut start = range.0;
+    for (from, to) in covered {
+        if from > start {
+            spans.push((start, from.min(range.1)));
+        }
+        start = start.max(to);
+        if start >= range.1 {
+            return spans;
+        }
+    }
+    spans.push((start, range.1));
+    spans
+}
+
 fn overlays(app: &App, painter: &egui::Painter, hover_pos: Option<Pos2>) {
     let Some(layer) = app.layer() else { return };
     let (dataset, view) = (&layer.dataset, &app.view);
+    hatch_outside_downloaded(painter, view, &dataset.bounds);
     let visible_bbox = view.visible();
     let on_screen = |prim: Primitive| dataset.prim_bbox(prim).is_some_and(|b| !(b[2] < visible_bbox[0] || b[0] > visible_bbox[2] || b[3] < visible_bbox[1] || b[1] > visible_bbox[3]));
     if let Some(hovered) = app.map.hover.filter(|hovered| !layer.selection.contains(hovered)) {
@@ -878,6 +922,15 @@ pub fn map_ui(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hatching_skips_downloaded_spans() {
+        assert_eq!(uncovered_spans((0.0, 100.0), vec![]), [(0.0, 100.0)]);
+        assert_eq!(uncovered_spans((0.0, 100.0), vec![(60.0, 80.0), (10.0, 30.0), (20.0, 40.0)]), [(0.0, 10.0), (40.0, 60.0), (80.0, 100.0)]);
+        assert_eq!(uncovered_spans((0.0, 100.0), vec![(-5.0, 120.0)]), []);
+        // a line that misses an area gives a reversed span: no gap
+        assert_eq!(uncovered_spans((0.0, 100.0), vec![(70.0, 50.0)]), [(0.0, 100.0)]);
+    }
 
     #[test]
     fn unselected_way_midpoint_is_a_virtual_node() {

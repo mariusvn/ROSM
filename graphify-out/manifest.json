@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/map.rs": {
-    "mtime": 1797851522.8029742,
-    "seen": 1797851933.2200408,
-    "ast_hash": "8349180a16a15c4af72d9a373b8e722b",
+    "mtime": 1797852161.8221905,
+    "seen": 1797852211.5548368,
+    "ast_hash": "e0a9cf07f898f99cf05661d4c0568524",
     "semantic_hash": ""
   },
   "crates/app/src/net.rs": {
