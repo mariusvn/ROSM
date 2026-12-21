@@ -52,6 +52,13 @@ The project is young and nothing has been released as a stable version yet.
 
 The design choices and stages are in [PLAN.md](PLAN.md).
 
+### Making 3D buildings has never been easier
+
+Select a building, click "Edit in 3D", draw a shape and pull it up. Draw on a wall or a roof and push to carve.
+rosm writes the `building:part`s and their heights for you.
+
+![Drawing, pulling up and carving building parts in the 3D editing mode](docs/edit-3d.gif)
+
 ## Building and running
 
 It needs a recent stable Rust toolchain (edition 2024).
