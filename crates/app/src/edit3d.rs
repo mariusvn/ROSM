@@ -1783,33 +1783,54 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 Some(Gesture::Footprint { corners, base, on_part }) => {
-                    let from = corners.last().copied();
-                    // the first corner pulls a little harder than the rest, and even with snapping off: it ends the shape
-                    let closing = polygon && corners.len() >= 3 && pointer.zip(projection.project([corners[0][0], corners[0][1], *base])).is_some_and(|(at, first)| (at - first).length() < SNAP_PIXELS * 1.5);
-                    let placed = if closing { Some((corners[0], SnapKind::FirstCorner)) } else { pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[])) };
-                    snap_shown = placed.map(|(at, kind)| (at, *base, kind, from));
-                    hint = Some(match (polygon, corners.len()) {
-                        (true, count) if count >= 3 => tr!("Click: next corner · the first corner closes"),
-                        (true, _) => tr!("Click: next corner"),
-                        (false, 1) => tr!("Click: end of the first side"),
-                        (false, _) => tr!("Click: width"),
-                    }
-                    .to_string());
-                    let top = (*base + b3d::s3db::LEVEL).min(model.ceiling);
-                    if primary_click && closing {
-                        next_gesture = Some(Some(Gesture::FootprintTop { corners: corners.clone(), base: *base, on_part: *on_part, top }));
-                    } else if let (true, Some((at, _))) = (primary_click, placed) {
-                        corners.push(at);
-                        if !polygon && corners.len() == 3 {
-                            let rectangle = rectangle_from(corners[0], corners[1], corners[2]).to_vec();
-                            next_gesture = Some(Some(Gesture::FootprintTop { corners: rectangle, base: *base, on_part: *on_part, top }));
+                    // a first corner on the edge of a wall: moving onto the wall draws the rectangle on it instead
+                    let onto_wall = (!polygon && corners.len() == 1)
+                        .then(|| hover.filter(|hover| !hover.flat_top).and_then(|hover| hover.wall))
+                        .flatten()
+                        .and_then(|wall| wall_through(&wall, corners[0], *base).map(|first| (wall, first)));
+                    if let Some((wall, first)) = onto_wall {
+                        next_gesture = Some(Some(Gesture::WallRectangle { wall, first: Some(first) }));
+                    } else {
+                        let from = corners.last().copied();
+                        // the first corner pulls a little harder than the rest, and even with snapping off: it ends the shape
+                        let closing = polygon && corners.len() >= 3 && pointer.zip(projection.project([corners[0][0], corners[0][1], *base])).is_some_and(|(at, first)| (at - first).length() < SNAP_PIXELS * 1.5);
+                        let placed = if closing { Some((corners[0], SnapKind::FirstCorner)) } else { pointer.and_then(|at| snapped_point(&projection, model, at, *base, from, snapping, &[])) };
+                        snap_shown = placed.map(|(at, kind)| (at, *base, kind, from));
+                        hint = Some(match (polygon, corners.len()) {
+                            (true, count) if count >= 3 => tr!("Click: next corner · the first corner closes"),
+                            (true, _) => tr!("Click: next corner"),
+                            (false, 1) => tr!("Click: end of the first side"),
+                            (false, _) => tr!("Click: width"),
+                        }
+                        .to_string());
+                        let top = (*base + b3d::s3db::LEVEL).min(model.ceiling);
+                        if primary_click && closing {
+                            next_gesture = Some(Some(Gesture::FootprintTop { corners: corners.clone(), base: *base, on_part: *on_part, top }));
+                        } else if let (true, Some((at, _))) = (primary_click, placed) {
+                            corners.push(at);
+                            if !polygon && corners.len() == 3 {
+                                let rectangle = rectangle_from(corners[0], corners[1], corners[2]).to_vec();
+                                next_gesture = Some(Some(Gesture::FootprintTop { corners: rectangle, base: *base, on_part: *on_part, top }));
+                            }
                         }
                     }
                 }
                 Some(Gesture::WallRectangle { wall, first }) => {
+                    // a first corner on the bottom or top edge of the wall: moving onto the surface there draws flat
+                    let surface = pointer.and_then(|at| match hover {
+                        Some(hover) if hover.flat_top => Some((hover.point[2], Some(hover.part))),
+                        Some(_) => None,
+                        None => floor_at(scene, model, &projection, at).map(|_| (0.0, None)),
+                    });
+                    if let (Some(start), Some((height, on_part))) = (*first, surface) {
+                        if (start[1] - height).abs() < 0.05 && [wall.bottom, wall.top].iter().any(|edge| (start[1] - edge).abs() < 0.01) {
+                            next_gesture = Some(Some(Gesture::Footprint { corners: vec![wall.point(start[0])], base: start[1], on_part }));
+                        }
+                    }
                     let placed = pointer.and_then(|at| projection.on_wall(at, wall)).map(|[along, z]| snap_on_wall(&projection, model, wall, along, z, &session.scene_heights, session.height_steps, snapping));
+                    snap_shown = placed.map(|at| (wall.point(at[0]), at[1], wall_snap_kind(wall, at), None));
                     hint = Some(if first.is_none() { tr!("Click: first corner on this wall") } else { tr!("Click: opposite corner") }.to_string());
-                    if let (true, Some(at)) = (primary_click, placed) {
+                    if let (true, Some(at), None) = (primary_click, placed, &next_gesture) {
                         match first {
                             None => *first = Some(at),
                             Some(start) if (at[0] - start[0]).abs() > 0.05 && (at[1] - start[1]).abs() > 0.05 => {
@@ -1864,8 +1885,9 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                         }
                     } else if let (Some(wall), Some(at)) = (wall, pointer) {
                         hint = Some(tr!("Click: first corner on this wall").to_string());
+                        let first = projection.on_wall(at, &wall).map(|[along, z]| snap_on_wall(&projection, model, &wall, along, z, &session.scene_heights, session.height_steps, snapping));
+                        snap_shown = first.map(|at| (wall.point(at[0]), at[1], wall_snap_kind(&wall, at), None));
                         if primary_click {
-                            let first = projection.on_wall(at, &wall).map(|[along, z]| snap_on_wall(&projection, model, &wall, along, z, &session.scene_heights, session.height_steps, snapping));
                             next_gesture = Some(Some(Gesture::WallRectangle { wall, first }));
                         }
                     } else if pointer.is_some() {
@@ -2088,9 +2110,6 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                     line(p, q, highlight);
                 }
             }
-            if let Some(end) = next {
-                corner_marker(wall.point(end[0]), end[1]);
-            }
         }
         Some(Gesture::WallDepth { wall, along, heights, depth }) => match &preview {
             Some((op, plan)) => draw_plan(&projection, &painter, op, plan, &line),
@@ -2132,6 +2151,26 @@ fn wall_rectangle_corners(wall: &WallRef, along: [f64; 2], depth: f64) -> Vec<Po
 /// A point on a wall (distance along it, height) snapped to its ends and middle, the nodes lying on it, and the
 /// heights around.
 #[allow(clippy::too_many_arguments)]
+/// Where `point` at height `z` lies on the wall (along it, height), if it does: a corner drawn on a surface that
+/// is on the wall's bottom or top edge.
+fn wall_through(wall: &WallRef, point: Point2, z: f64) -> Option<[f64; 2]> {
+    let direction = wall.along();
+    let along = (point[0] - wall.a.1[0]) * direction[0] + (point[1] - wall.a.1[1]) * direction[1];
+    let on_side = distance_to_segment(point, wall.a.1, wall.b.1) < 0.02;
+    (on_side && z > wall.bottom - 0.01 && z < wall.top + 0.01).then_some([along.clamp(0.0, wall.length()), z])
+}
+
+/// What a point on a wall sits on, for its marker: a corner, an edge, or the face.
+fn wall_snap_kind(wall: &WallRef, at: [f64; 2]) -> SnapKind {
+    let on_end = at[0] < 0.01 || at[0] > wall.length() - 0.01;
+    let on_edge = (at[1] - wall.bottom).abs() < 0.01 || (at[1] - wall.top).abs() < 0.01;
+    match (on_end, on_edge) {
+        (true, true) => SnapKind::Node,
+        (true, false) | (false, true) => SnapKind::Edge,
+        (false, false) => SnapKind::Free,
+    }
+}
+
 fn snap_on_wall(projection: &Projection, model: &Model, wall: &WallRef, along: f64, z: f64, heights: &[f64], steps: bool, snapping: bool) -> [f64; 2] {
     let length = wall.length();
     let (along, z) = (along.clamp(0.0, length), z.clamp(wall.bottom, wall.top));
@@ -2653,6 +2692,21 @@ mod tests {
         assert!(corner_deletion_refusal(&dataset, &[corner(1), corner(2)]).is_some());
         // the corner shared with the outline: both keep 3
         assert!(corner_deletion_refusal(&dataset, &[corner(0)]).is_none());
+    }
+
+    #[test]
+    fn a_corner_on_a_wall_edge_belongs_to_the_wall() {
+        let model = model_left_half();
+        // the left part's wall at x = 5, from 0 to 6 m
+        let wall = wall_at(&model, &model.parts[0], [5.0, 3.0]).unwrap();
+        let along_of = |y: f64| if wall.a.1[1] < wall.b.1[1] { y } else { 10.0 - y };
+        assert_eq!(wall_through(&wall, [5.0, 3.0], 0.0), Some([along_of(3.0), 0.0]));
+        assert_eq!(wall_through(&wall, [5.0, 10.0], 6.0), Some([along_of(10.0), 6.0]));
+        assert!(wall_through(&wall, [5.5, 3.0], 0.0).is_none());
+        assert!(wall_through(&wall, [5.0, 3.0], 7.0).is_none());
+        assert_eq!(wall_snap_kind(&wall, [0.0, 0.0]), SnapKind::Node);
+        assert_eq!(wall_snap_kind(&wall, [4.0, 6.0]), SnapKind::Edge);
+        assert_eq!(wall_snap_kind(&wall, [4.0, 3.0]), SnapKind::Free);
     }
 
     #[test]
