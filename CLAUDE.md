@@ -47,6 +47,20 @@ graphify update .
 
 `crates/app/assets/` (SVG icons) is excluded from the graph through `.graphifyignore`.
 
+## Branches: work on a branch, fast-forward main
+
+`main` only receives work that the user has validated. Never commit or push to `main` directly.
+
+1. **Branch** from an up-to-date `main` before the first change: `git switch -c <kind>/<short-name>`
+   (`fix/shared-segment-node`, `feature/hatch-downloaded-areas`). Commit there, one change per commit as usual.
+2. **Push the branch** (`git push -u origin <branch>`): CI runs on every push.
+3. **Merge only when both hold**: the user has tried the change and said it is good, and CI is green on the
+   branch's last commit (`gh run list --branch <branch>`, `gh run watch <id> --exit-status`).
+4. **Merge as a fast-forward, never a merge commit**: rebase the branch on `main` (`git fetch`,
+   `git rebase origin/main`); if that moved it, push it again (`git push --force-with-lease`) and wait for
+   CI once more. Then `git switch main`, `git merge --ff-only <branch>`, `git push`.
+5. **Delete the branch** once merged: `git branch -d <branch>`, `git push origin --delete <branch>`.
+
 ## Bumping the version and publishing a release
 
 Versions follow semver below 1.0: a patch (`0.2.0` → `0.2.1`) for fixes and small additions, a minor
@@ -57,7 +71,8 @@ Versions follow semver below 1.0: a patch (`0.2.0` → `0.2.1`) for fixes and sm
      `api::VERSION` (`crates/api/src/lib.rs`). Easy to forget: the crates' versions are not shown anywhere.
    - `version = "…"` on line 3 of every `crates/*/Cargo.toml` (api, app, b3d, i18n, osm, presets).
    - `Cargo.lock`: run `cargo build` so it follows.
-2. **Commit** these files alone as `Version X.Y.Z`.
+2. **Commit** these files alone as `Version X.Y.Z`, on a branch merged into `main` like any change (see
+   above); the tag goes on that commit once it is on `main`.
 3. **Tag** that commit with an annotated tag: `git tag -a vX.Y.Z -m "rosm X.Y.Z"`, then push the branch and the
    tag (`git push`, `git push origin vX.Y.Z`). If the tag has to move to a later commit, `git tag -f -a` and
    `git push -f origin vX.Y.Z`.
