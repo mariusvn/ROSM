@@ -296,6 +296,82 @@ no longer listed: Wireframe View, Lasso and Measurement modes, the six tools tha
 - 3D tag checks in the validator (parts outside their outline, part without `roof:shape`, height < min_height…).
 - Ground textured with imagery.
 
+### 3D building edit mode (stage 18, branch `feature/building-3d-edit`)
+
+A SketchUp-like mode to model the `building:part`s of one building in 3D. Decided on 2026-12-21. The branch is not
+merged into `main` until the whole feature is done and validated.
+
+**Frame**
+- The current 2D map and 3D view keep their behaviour. The mode has its own 3D viewport (camera, scene, render
+  target, input) built on the same renderer; renderer additions are options off by default.
+- Undo is unchanged: one gesture, one undo step.
+
+**Entry and exit**
+- "Edit in 3D" button in the 3D Building panel when the selection is a building outline (a selected part leads to
+  its building).
+- The main viewport shows the mode's 3D; the 2D map takes the place of the 3D View panel wherever it is docked
+  (separate window included). A closed 3D View panel opens at its last place for the mode and closes at exit.
+  The 2D view is framed on the building at entry and the previous view comes back at exit.
+- Esc cancels the gesture, then the drawing, then leaves; a "Done" button; leaving is automatic when the building
+  disappears or the layer changes.
+- Exit check, shown only when something is wrong ("Back to the building" by default, "Leave anyway"): footprint not
+  fully covered, no part reaching the outline height, outline without height, part outside the footprint,
+  overlapping volumes, zero volume (< 0.1 m high or < 0.1 m²), aberrant levels (< 1.5 m or > 10 m per level),
+  part above the ceiling.
+
+**What can be edited**
+- Building parts only. The mode never writes the outline: its tags are edited by hand (Tags panel), its footprint
+  in the 2D map.
+- The editable set is fixed at entry (outline, its parts, their nodes) plus what is created in the mode. Everything
+  else is shown, inert and snappable; in 2D it is dimmed and cannot be selected, and a command that would change it
+  is rolled back with a message.
+- Party walls: shared nodes may move, the neighbour is highlighted during the gesture; a node added on a shared
+  segment goes into both ways.
+- In 2D the usual tools work on the building; a closed area drawn inside the footprint becomes a part from the
+  ground to the ceiling; joining a node of another building is refused (party walls excepted).
+- The Tags panel and the 3D Building panel stay on the right; roofs are set there, previewed in the mode viewport.
+
+**Display**
+- Envelope: footprint × outline `height` (else `building:levels` × 3 m, else 10 m), flat top, cyan edges only. It
+  is the ceiling: parts cannot go above it (existing ones that do are red and can only be lowered).
+- The outline is never drawn solid; existing parts are. The 98 % coverage rule does not apply in the mode: a
+  coverage indicator in a corner (strict renderers vs OSM2World in its tooltip) and a hatched uncovered floor.
+- Imagery on the ground by default, centred on the building, same source and offset as the map.
+- Hidden lines (X), hide a part (H), show all (Alt+H).
+
+**Camera**: middle drag (or Alt+left drag) orbits around the point under the pointer, with Shift it pans; wheel or
+pinch zooms in steps; F frames the building.
+
+**Tools** (digit keys over the 3D viewport; keys there take precedence over the global shortcuts)
+- 1, contextual: top → `height` (apex of a pitched roof, `roof:height` kept), bottom → `min_height` (never above
+  the top), wall → pushed (its nodes slide along the neighbouring walls), vertex → moved horizontally (a node on an
+  outline edge slides along it, outline corners stay).
+- 2, rectangle: three clicks (first side snapped to the walls, then the width), then the height with a click.
+- 3, polygon.
+- Drawing surfaces: the envelope floor, part tops and part walls (not the envelope walls). Pulling into empty
+  space adds a part, pushing into matter carves; the ceiling stops. On a wall the rectangle's bottom and top give
+  `min_height` and `height`.
+- New part: `building:part=yes`, `height`, `min_height` (left out at 0); drawn on a part it takes that part's
+  `building:colour` and `building:material`; added to the `type=building` relation when there is one.
+- Delete removes the selected part. `building:levels` is never written, only shown ("≈ 4 levels").
+- No typed values: precision comes from snapping or from the Tags panel.
+
+**Snapping**: always on for vertices, midpoints, edges and faces of the parts, the envelope and the buildings
+around, with inference lines in the building's axes; the ceiling is a strong snap. A button toggles 0.5 m height
+steps; holding Ctrl turns all snapping off during a gesture. Snapping onto an existing node reuses it.
+
+**Booleans** (milestone 3): `i_overlay` with collinear points kept; result points within 1 cm of a node reuse it.
+Pieces of a cut part keep all its tags and relation membership, the largest keeps its id. Carving a part with a
+pitched roof first splits it into a walls part and a roof part; carving into the roof is refused. A carve that
+would leave a hole cuts the part into two closed ways. "Fill the rest" and merging parts with the same tags.
+
+**Milestones** (each tried by the user before the next)
+1. Shell: entry, exit and check, view swap, envelope, existing parts, coverage, imagery, camera, hover and
+   selection, 2D restricted, tool 1 on tops and bottoms, tool 2 on the floor and on tops (refused when it leaves
+   the envelope or overlaps a part).
+2. Walls and vertices, polygon, rectangle on a part's wall (adding), delete, hidden lines and hiding, party walls.
+3. Booleans: clipping to the envelope, carving (floor, top, wall), "Fill the rest", merge.
+
 ### Development order
 
 Each stage still ends with something that can be launched and tried.
@@ -309,6 +385,7 @@ Each stage still ends with something that can be launched and tried.
 | 15 | **Imagery** (done) | WMS, WMTS (GetCapabilities), free worldwide sources allowed for OSM, editor-layer-index list, area bookmarks, imagery and server preferences | 1 wk |
 | 16 | **3D tools 2** (done) | Structure tools, colour picker on the imagery, recent styles, alignment on neighbours, ground textured with imagery | 2 wk |
 | 17 | **Later** | Relation sorting and connectivity, extrude modes, HTTPS 8112, light theme, GPX, Notes, sessions, iD presets | as needed |
+| 18 | **3D building edit mode** (branch `feature/building-3d-edit`) | Model building parts in 3D, see above; three milestones | 3–4 wk |
 
 Why this order: quick wins first; 12 and 13 next because they protect the data that gets uploaded; comfort and
 3D come after, as they only save time.
