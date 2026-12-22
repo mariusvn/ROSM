@@ -158,7 +158,7 @@ fn action_icon(action: Action) -> Option<egui::ImageSource<'static>> {
         Combine => icon!("combine-ways"),
         Split => icon!("split-way"),
         Orthogonalize => icon!("orthogonalize"),
-        Circle => icon!("circularize"),
+        Circle | FitCircle => icon!("circularize"),
         ModeSelect => icon!("select"),
         ModeDraw => icon!("draw-way"),
         DrawBuildings => icon!("draw-building"),
@@ -967,6 +967,7 @@ impl App {
             ZoomSelection => self.zoom_selection(),
             Orthogonalize => self.op(tr!("Orthogonalize Shape"), ops::orthogonalize),
             Circle => self.op(tr!("Align Nodes in Circle"), ops::circle),
+            FitCircle => self.op(tr!("Fit Nodes to Circle"), ops::fit_circle),
             AlignLine => self.op(tr!("Align Nodes in Line"), ops::align_line),
             Reverse => self.op(tr!("Reverse Ways"), ops::reverse),
             Split => self.op(tr!("Split Way"), ops::split),
@@ -1110,7 +1111,7 @@ impl App {
                 ui.separator();
                 self.menu_items(ui, &[MergeNodes, JoinNode, Unglue, Disconnect]);
                 ui.separator();
-                self.menu_items(ui, &[Orthogonalize, Circle, AlignLine, Distribute, Mirror]);
+                self.menu_items(ui, &[Orthogonalize, Circle, FitCircle, AlignLine, Distribute, Mirror]);
                 ui.separator();
                 self.menu_items(ui, &[JoinAreas, CreateMultipolygon, UpdateMultipolygon]);
                 ui.separator();

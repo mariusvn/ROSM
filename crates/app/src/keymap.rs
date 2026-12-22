@@ -32,6 +32,7 @@ pub enum Action {
     ZoomSelection,
     Orthogonalize,
     Circle,
+    FitCircle,
     AlignLine,
     Reverse,
     Split,
@@ -103,7 +104,7 @@ use Action::*;
 
 pub const ALL: &[Action] = &[
     NewLayer, Open, Save, SaveAs, CloseLayer, Quit, Undo, Redo, Copy, Paste, PasteTags, Delete, SelectAll, SelectNone, ModeSelect, ModeDraw,
-    ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
+    ModeZoom, ZoomIn, ZoomOut, ZoomData, ZoomSelection, Orthogonalize, Circle, FitCircle, AlignLine, Reverse, Split, Combine, MergeNodes, JoinNode,
     Unglue, Simplify, PresetSearch, Palette, Shortcuts, Perf, Login, Logout, Download, DownloadNew, DownloadObject, DownloadMembers, UpdateData, UpdateSelection, History, DownloadGps, DownloadNotes, NewNote, Upload,
     Distribute, Mirror, FollowLine, AddNode, MoveNode, CreateCircle, MoveOntoWay, Disconnect, CreateMultipolygon, UpdateMultipolygon, AddIntersections, SplitObject, Symmetry, SplitAdjacent, ReplaceGeometry, ExtractNode, PastePrevTags, AddSource, LatLonTool, CircleArc, DrawBuildings, DrawBuildingPart, Terrace, ReverseTerrace, LeanCalibrate, LeanMeasure, LeanToBase, JoinAreas, AlignWayNodes, UnglueRelation, ReplaceMembership, PasteRelations, BuildingShapeCircle, BuildingShapeRectangle, ModeLasso, ModeMeasure, MeasuredValues, Validate, Quick3d, ModeExtrude, Search, Preferences, Wireframe, ModeImproveWay, Filters,
 ];
@@ -140,6 +141,7 @@ impl Action {
             ZoomSelection => "Zoom to Selection",
             Orthogonalize => "Orthogonalize Shape",
             Circle => "Align Nodes in Circle",
+            FitCircle => "Fit Nodes to Circle",
             AlignLine => "Align Nodes in Line",
             Reverse => "Reverse Way",
             Split => "Split Way",
@@ -249,6 +251,7 @@ fn defaults() -> Vec<(KeyboardShortcut, Action)> {
         (shortcut(none, Key::Num3), ZoomSelection),
         (shortcut(none, Key::Q), Orthogonalize),
         (shortcut(none, Key::O), Circle),
+        (shortcut(alt, Key::O), FitCircle),
         (shortcut(none, Key::L), AlignLine),
         (shortcut(none, Key::R), Reverse),
         (shortcut(none, Key::P), Split),

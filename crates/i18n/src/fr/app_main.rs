@@ -41,6 +41,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Delete", "Supprimer"),
     ("Orthogonalize Shape", "Orthogonaliser"),
     ("Align Nodes in Circle", "Aligner en cercle"),
+    ("Fit Nodes to Circle", "Ajuster sur un cercle"),
     ("Align Nodes in Line", "Aligner en ligne"),
     ("Reverse Ways", "Inverser la way"),
     ("Split Way", "Scinder la way"),

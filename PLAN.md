@@ -182,7 +182,7 @@ Legend: **[MVP]** needed to edit and upload · **[V1]** comfort a JOSM user expe
 | Key | Action | Key | Action |
 |---|---|---|---|
 | S | Select mode | Q | Orthogonalize |
-| A | Draw mode | O | Align in circle |
+| A | Draw mode | O / Alt+O | Align in circle (even spacing) / fit to circle (keeps the spacing; also part of a way) |
 | Z | Zoom mode | L | Align in line |
 | X | Extrude mode | R | Reverse way |
 | W | Improve way accuracy | P | Split way |

@@ -289,6 +289,96 @@ pub fn circle(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     Ok(())
 }
 
+/// Weighted least squares: the [a, b, c] for which a·x + b·y + c is closest to `target` at the given (x, y).
+/// None when the points do not determine it (aligned).
+fn fit_plane(samples: impl Iterator<Item = ([f64; 2], f64, f64)>) -> Option<[f64; 3]> {
+    let (mut matrix, mut right_side) = ([[0.0; 3]; 3], [0.0; 3]);
+    for ([x, y], target, weight) in samples {
+        let row = [x, y, 1.0];
+        for i in 0..3 {
+            for j in 0..3 {
+                matrix[i][j] += weight * row[i] * row[j];
+            }
+            right_side[i] += weight * row[i] * target;
+        }
+    }
+    let determinant = |m: &[[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let divisor = determinant(&matrix);
+    if divisor.abs() <= 1e-12 * matrix[0][0].max(matrix[1][1]).max(matrix[2][2]).powi(3) {
+        return None;
+    }
+    Some(std::array::from_fn(|column| {
+        let mut replaced = matrix;
+        for i in 0..3 {
+            replaced[i][column] = right_side[i];
+        }
+        determinant(&replaced) / divisor
+    }))
+}
+
+/// The circle (centre, radius) that most of the points are close to: the sum of the distances to it is
+/// minimised, not of their squares, so a few stray points barely pull it. None when the points are aligned.
+fn best_circle(points: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
+    // around the origin and about 1 in size, for precision: Mercator coordinates are in the millions
+    let origin = centroid(points);
+    let scale = points.iter().map(|point| (point[0] - origin[0]).hypot(point[1] - origin[1])).fold(0.0, f64::max);
+    if scale == 0.0 {
+        return None;
+    }
+    let local: Vec<[f64; 2]> = points.iter().map(|point| [(point[0] - origin[0]) / scale, (point[1] - origin[1]) / scale]).collect();
+    // start: x² + y² = 2·cx·x + 2·cy·y + (r² - cx² - cy²) is linear in its unknowns
+    let [double_x, double_y, constant] = fit_plane(local.iter().map(|&[x, y]| ([x, y], x * x + y * y, 1.0)))?;
+    let mut center = [double_x / 2.0, double_y / 2.0];
+    let mut radius = (constant + center[0] * center[0] + center[1] * center[1]).sqrt();
+    let total_distance = |center: [f64; 2], radius: f64| {
+        local.iter().map(|point| ((point[0] - center[0]).hypot(point[1] - center[1]) - radius).abs()).sum::<f64>()
+    };
+    let mut best = (total_distance(center, radius), center, radius);
+    // Gauss-Newton steps, each point weighted by the inverse of its distance to the current circle
+    for _ in 0..50 {
+        let samples = local.iter().map(|point| {
+            let (dx, dy) = (point[0] - center[0], point[1] - center[1]);
+            let from_center = dx.hypot(dy).max(1e-9);
+            ([dx / from_center, dy / from_center], from_center, 1.0 / (from_center - radius).abs().max(1e-6))
+        });
+        let Some([step_x, step_y, new_radius]) = fit_plane(samples) else { break };
+        center = [center[0] + step_x, center[1] + step_y];
+        radius = new_radius;
+        let total = total_distance(center, radius);
+        if radius > 0.0 && total < best.0 {
+            best = (total, center, radius);
+        }
+    }
+    let (_, center, radius) = best;
+    Some(([origin[0] + center[0] * scale, origin[1] + center[1] * scale], radius * scale))
+}
+
+/// Alt+O: moves the selected nodes (or, when none is, the nodes of the selected way) onto the circle that fits
+/// them best. Each moves straight towards or away from the centre, so their spacing is kept.
+pub fn fit_circle(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
+    let dataset = edit.dataset();
+    let mut node_ids = selected_nodes(dataset, selection);
+    if node_ids.is_empty() {
+        if let [way_index] = selected_ways(dataset, selection)[..] {
+            node_ids = ring_nodes(&dataset.ways[way_index as usize]).to_vec();
+        }
+    }
+    // there is always a circle through 3 nodes: nothing would move
+    if node_ids.len() < 4 {
+        return Err(i18n::tr!("Select at least 4 nodes, or a way that has them").into());
+    }
+    let points: Vec<[f64; 2]> = node_ids.iter().map(|&node| dataset.nodes[node as usize].pos).collect();
+    let (center, radius) = best_circle(&points).ok_or(i18n::tr!("The nodes are aligned"))?;
+    for (point, &node) in points.iter().zip(&node_ids) {
+        let angle = (point[1] - center[1]).atan2(point[0] - center[0]);
+        edit.move_node(node, [center[0] + radius * angle.cos(), center[1] + radius * angle.sin()]);
+    }
+    Ok(())
+}
+
 /// L: puts the selected nodes (or the nodes of the selected way) on the line through the two farthest ones.
 pub fn align_line(edit: &mut Edit, selection: &[Primitive]) -> EditResult {
     let dataset = edit.dataset();
@@ -756,6 +846,53 @@ mod tests {
         let right = edit.add_way(vec![bottom, far_bottom, far_top, top, bottom], Tags::default());
         edit.commit("add");
         (left, right, bottom, top)
+    }
+
+    #[test]
+    fn fit_circle_moves_part_of_a_way_along_the_radii() {
+        // a rounded end (radius 10 around a Mercator-sized centre, uneven spacing, one stray node) on a rectangle
+        let (center, angles) = ([600_000.0, 5_900_000.0], [-90.0_f64, -70.0, -20.0, 5.0, 40.0, 75.0, 90.0]);
+        let distances = [10.0, 10.0, 10.0, 11.5, 10.0, 10.0, 10.0];
+        let mut points: Vec<[f64; 2]> = angles
+            .iter()
+            .zip(distances)
+            .map(|(angle, distance)| [center[0] + distance * angle.to_radians().cos(), center[1] + distance * angle.to_radians().sin()])
+            .collect();
+        points.extend([[center[0] - 30.0, center[1] + 10.0], [center[0] - 30.0, center[1] - 10.0]]);
+        let mut dataset = DataSet::new();
+        let way = add_closed_way(&mut dataset, &points);
+        let nodes = ring_nodes(&dataset.ways[way as usize]).to_vec();
+        let mut selection: Vec<Primitive> = nodes[..7].iter().map(|&node| Primitive::Node(node)).collect();
+        selection.push(Primitive::Way(way));
+        run(&mut dataset, |edit| fit_circle(edit, &selection)).unwrap();
+        for (i, angle) in angles.iter().enumerate() {
+            let position = dataset.nodes[nodes[i] as usize].pos;
+            let (dx, dy) = (position[0] - center[0], position[1] - center[1]);
+            assert!((dx.hypot(dy) - 10.0).abs() < 0.01, "node {i} is {} from the centre", dx.hypot(dy));
+            assert!((dy.atan2(dx).to_degrees() - angle).abs() < 0.1, "node {i} turned around the centre");
+        }
+        // the rest of the polygon stays in place
+        assert_eq!([7, 8].map(|i| dataset.nodes[nodes[i] as usize].pos), [points[7], points[8]]);
+
+        // a few nodes of a way never move the whole way; aligned nodes have no circle
+        assert!(run(&mut dataset, |edit| fit_circle(edit, &selection[5..])).is_err());
+        let line = add_open_way(&mut dataset, &[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [5.0, 5.0]]);
+        assert!(run(&mut dataset, |edit| fit_circle(edit, &[Primitive::Way(line)])).is_err());
+    }
+
+    #[test]
+    fn best_circle_of_noisy_points() {
+        // whole ring and a 60° arc, 1 % noise
+        for sweep in [360.0_f64, 60.0] {
+            let points: Vec<[f64; 2]> = (0..24)
+                .map(|i| {
+                    let (angle, distance) = ((sweep * i as f64 / 24.0).to_radians(), 20.0 + 0.2 * (i as f64 * 2.4).sin());
+                    [distance * angle.cos(), distance * angle.sin()]
+                })
+                .collect();
+            let (center, radius) = best_circle(&points).unwrap();
+            assert!(center[0].hypot(center[1]) < 2.0 && (radius - 20.0).abs() < 2.0, "{sweep}°: {center:?} {radius}");
+        }
     }
 
     #[test]

@@ -5,6 +5,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("A way to orthogonalize needs at least 3 nodes", "Une way à orthogonaliser a besoin d'au moins 3 nœuds"),
     ("The way is already straight", "La way est déjà droite"),
     ("Select a closed way", "Sélectionnez une way fermée"),
+    ("Select at least 4 nodes, or a way that has them", "Sélectionnez au moins 4 nœuds, ou une way qui les a"),
+    ("The nodes are aligned", "Les nœuds sont alignés"),
     ("Select at least 3 nodes or a way", "Sélectionnez au moins 3 nœuds ou une way"),
     ("The nodes are all at the same position", "Les nœuds sont confondus"),
     ("Select the node(s) to split at", "Sélectionnez le ou les nœuds où couper"),
