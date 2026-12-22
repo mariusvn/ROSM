@@ -578,15 +578,11 @@ impl App {
     pub fn add_layer(&mut self, name: String, dataset: DataSet, path: Option<PathBuf>, uid: Option<String>) {
         let uid = uid.unwrap_or_else(|| self.new_uid());
         let version = dataset.version;
-        let is_first_layer = self.layers.is_empty();
         if dataset.missing_refs > 0 {
             self.error(tr!("{layer}: {count} nodes missing from the file were skipped: this layer cannot be uploaded", layer = name, count = dataset.missing_refs));
         }
         self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true, imagery_used: Vec::new(), imagery_checked_version: version });
         self.active = Some(self.layers.len() - 1);
-        if is_first_layer {
-            self.zoom_data();
-        }
     }
 
     /// Opens the autosaves left by the previous session as layers.
@@ -639,6 +635,9 @@ impl App {
                         crate::splash::remember(&mut self.recent_files, &loaded.path, crate::splash::unix_now());
                     }
                     self.add_layer(layer_name, dataset, loaded.save_path, loaded.recovered_uid);
+                    if self.layers.len() == 1 {
+                        self.zoom_data();
+                    }
                     if recovered {
                         // recovered data is not saved anywhere yet
                         self.layers.last_mut().unwrap().saved = u64::MAX;
@@ -759,7 +758,7 @@ impl App {
         self.mode = mode;
     }
 
-    fn zoom_data(&mut self) {
+    pub fn zoom_data(&mut self) {
         let Some(layer) = self.layer() else { return };
         let data_bbox = osm::bbox(layer.dataset.nodes.iter().filter(|node| !node.meta.deleted).map(|node| node.pos)).or_else(|| layer.dataset.bounds.first().copied());
         if let Some(data_bbox) = data_bbox {

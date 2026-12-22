@@ -15,7 +15,9 @@ pub enum NetMessage {
     User(String),
     Failed(String),
     UploadFailed(String),
-    Downloaded { target_layer_uid: Option<String>, data: DataSet },
+    /// `is_area`: an area picked on a map, which the view shows already if the user wants it to. Its data can
+    /// reach far outside (a river, a long road), so the view must not go to all of it.
+    Downloaded { target_layer_uid: Option<String>, data: DataSet, is_area: bool },
     Uploaded { layer_uid: String, uploaded: api::Uploaded },
     Conflict { layer_uid: String, conflict: api::Conflict, server_data: Option<DataSet> },
     History { kind: osm::Kind, id: i64, versions: Vec<api::HistoryVersion> },
@@ -223,7 +225,7 @@ impl App {
                 }
                 NetMessage::User(user_name) => self.net.user = Some(user_name),
                 NetMessage::Failed(error_text) | NetMessage::UploadFailed(error_text) => self.error(error_text),
-                NetMessage::Downloaded { target_layer_uid, data } => {
+                NetMessage::Downloaded { target_layer_uid, data, is_area } => {
                     let object_count = data.nodes.len() + data.ways.len() + data.relations.len();
                     match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)) {
                         Some(layer) => {
@@ -246,6 +248,9 @@ impl App {
                         None => {
                             let layer_number = self.layers.len() + 1;
                             self.add_layer(tr!("OSM Data {number}", number = layer_number), data, None, None);
+                            if self.layers.len() == 1 && !is_area {
+                                self.zoom_data();
+                            }
                             self.info(tr!("Downloaded: {count} objects", count = object_count));
                         }
                     }
@@ -315,7 +320,7 @@ impl App {
         let target_layer_uid = if new_layer { None } else { self.layer().map(|layer| layer.uid.clone()) };
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
         self.net.spawn(ctx, tr!("Downloading…"), move || match api::download(&server, token.as_deref(), bbox_wgs84) {
-            Ok(data) => NetMessage::Downloaded { target_layer_uid, data },
+            Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: true },
             Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
         });
     }
@@ -330,7 +335,7 @@ impl App {
     pub fn load_objects_into(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, target_layer_uid: Option<String>, relation_members: bool) {
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
         self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_objects(&server, token.as_deref(), &objects, relation_members) {
-            Ok(data) => NetMessage::Downloaded { target_layer_uid, data },
+            Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: false },
             Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
         });
     }
@@ -368,7 +373,7 @@ impl App {
         let target_layer_uid = Some(layer.uid.clone());
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
         self.net.spawn(ctx, tr!("Updating…"), move || match api::download_areas(&server, token.as_deref(), &bounds_wgs84) {
-            Ok(data) => NetMessage::Downloaded { target_layer_uid, data },
+            Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: true },
             Err(e) => NetMessage::Failed(tr!("Update: {error}", error = format!("{e:#}"))),
         });
     }
@@ -436,7 +441,7 @@ impl App {
     /// Opens an .osm file from the web as a new layer (remote control `import`).
     pub fn import_url(&mut self, ctx: &egui::Context, url: String) {
         self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_url(&url) {
-            Ok(data) => NetMessage::Downloaded { target_layer_uid: None, data },
+            Ok(data) => NetMessage::Downloaded { target_layer_uid: None, data, is_area: false },
             Err(e) => NetMessage::Failed(tr!("Import: {error}", error = format!("{e:#}"))),
         });
     }
