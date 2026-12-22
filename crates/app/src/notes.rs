@@ -23,6 +23,8 @@ pub enum NewNote {
 
 pub struct Notes {
     pub notes: Vec<api::Note>,
+    /// Where they come from: their numbers are other notes elsewhere.
+    server: Option<osm::ServerMark>,
     pub visible: bool,
     /// Note whose thread is shown in a window.
     pub open: Option<i64>,
@@ -33,7 +35,7 @@ pub struct Notes {
 
 impl Default for Notes {
     fn default() -> Self {
-        Notes { notes: Vec::new(), visible: true, open: None, text: String::new(), new_note: None }
+        Notes { notes: Vec::new(), server: None, visible: true, open: None, text: String::new(), new_note: None }
     }
 }
 
@@ -133,12 +135,16 @@ impl App {
         let ((south, west), (north, east)) = (osm::mercator_to_latlon([visible[0], visible[1]]), osm::mercator_to_latlon([visible[2], visible[3]]));
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
         self.net.spawn(ctx, tr!("Downloading notes…"), move || match api::notes(&server, token.as_deref(), [west, south, east, north]) {
-            Ok(notes) => NetMessage::Notes(notes),
+            Ok(notes) => NetMessage::Notes(notes, server.mark()),
             Err(e) => NetMessage::Failed(tr!("Notes: {error}", error = format!("{e:#}"))),
         });
     }
 
-    pub fn notes_received(&mut self, received: Vec<api::Note>) {
+    pub fn notes_received(&mut self, received: Vec<api::Note>, server: osm::ServerMark) {
+        if self.notes.server.as_ref().is_some_and(|previous| *previous != server) {
+            self.notes.clear();
+        }
+        self.notes.server = Some(server);
         self.info(tr!("Notes: {count} in this area", count = received.len()));
         for note in received {
             self.notes.store(note);
@@ -173,7 +179,7 @@ impl App {
         if self.net.automated && !self.net.server.is_local() {
             return self.error(tr!("Upload blocked: an automated run (--script, --screenshot) only uploads to a local server"));
         }
-        let server = self.net.server.clone();
+        let server = self.net.server.expecting(self.notes.server.as_ref());
         self.net.spawn(ctx, tr!("Sending the note…"), move || match send(&server, &token) {
             Ok(note) => NetMessage::Note(note),
             Err(e) => NetMessage::Failed(tr!("Notes: {error}", error = format!("{e:#}"))),

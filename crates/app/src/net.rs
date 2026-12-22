@@ -14,8 +14,6 @@ use std::sync::Arc;
 pub enum NetMessage {
     LoggedIn { token: String, user: String },
     User(String),
-    /// The saved token is not valid any more: revoked, or for another world at the same address (landleft).
-    TokenRefused,
     /// What the server accepts, asked when rosm starts on a private one.
     Limits(api::Limits),
     Failed(String),
@@ -31,7 +29,7 @@ pub enum NetMessage {
     /// Data only to look at (remote control).
     Overlay(crate::gpx::GpxLayer),
     /// The notes of a downloaded area.
-    Notes(Vec<api::Note>),
+    Notes(Vec<api::Note>, osm::ServerMark),
     /// A note created or changed here, as the server has it now.
     Note(api::Note),
     Unknown { layer_uid: String, unknown: api::Unknown },
@@ -175,8 +173,8 @@ impl Net {
                 // the stored token may have been revoked on the website
                 let _ = sender.send(match api::user_name(&server, &stored_token) {
                     Ok(user_name) => NetMessage::User(user_name),
-                    // landleft refuses whatever comes with a wrong token, even what needs none
-                    Err(e) if format!("{e:#}").contains("401") => NetMessage::TokenRefused,
+                    // `net_receive` forgets it
+                    Err(e) if server.refused_token().as_ref() == Some(&stored_token) => NetMessage::Failed(format!("{e:#}")),
                     Err(e) => NetMessage::Failed(tr!("Account on {server}: {error}", server = server.name, error = format!("{e:#}"))),
                 });
                 ctx.request_repaint();
@@ -247,6 +245,12 @@ impl Net {
 impl App {
     /// Reads finished network jobs.
     pub fn net_receive(&mut self) {
+        // revoked, or given by another world served at this address before (landleft): without it, what needs no login
+        // works again, and the next upload asks for one
+        if self.net.token.is_some() && self.net.token == self.net.server.refused_token() {
+            self.net.token = None;
+            self.net.user = None;
+        }
         while let Ok(message) = self.net.message_receiver.try_recv() {
             if message.ends_upload() {
                 self.net.uploading = false;
@@ -267,12 +271,6 @@ impl App {
                     self.net.user = Some(user);
                 }
                 NetMessage::User(user_name) => self.net.user = Some(user_name),
-                // unless the user logged in meanwhile
-                NetMessage::TokenRefused if self.net.user.is_some() => {}
-                NetMessage::TokenRefused => {
-                    self.net.token = None;
-                    self.error(tr!("Your login on {server} is no longer valid: log in again", server = self.net.server.name));
-                }
                 NetMessage::Limits(limits) => self.net.server.limits = limits,
                 NetMessage::Failed(error_text) | NetMessage::UploadFailed(error_text) => self.error(error_text),
                 NetMessage::Downloaded { target_layer_uid, data, is_area } => {
@@ -281,7 +279,9 @@ impl App {
                     match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)).filter(|layer| may_join(layer)) {
                         Some(layer) => {
                             let was_saved = !layer.unsaved();
+                            let mark = crate::connection::mark_once_mixed(layer.dataset.origin(), data.origin());
                             let merge = layer.dataset.merge(&data, None);
+                            layer.dataset.server = mark.or(layer.dataset.server.take());
                             // like JOSM: server data is not an edit, a saved layer stays saved
                             if was_saved {
                                 layer.saved = layer.dataset.version;
@@ -317,7 +317,7 @@ impl App {
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
                         layer.dataset.pending_changeset = None;
                         // what was drawn here has this server's numbers now
-                        layer.dataset.server = Some(self.net.server.identity());
+                        layer.dataset.server = Some(uploaded.server);
                         match layer.dataset.apply_diff(&uploaded.diff) {
                             Ok(()) => {
                                 // the next changeset names only the imagery used from now on
@@ -340,7 +340,7 @@ impl App {
                 NetMessage::Unknown { layer_uid, unknown } => {
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
                         layer.dataset.pending_changeset = Some(unknown.changeset);
-                        layer.dataset.server = Some(self.net.server.identity());
+                        layer.dataset.server = Some(unknown.server.clone());
                         // makes the layer unsaved: the block reaches the file (save, autosave) and survives a restart
                         layer.dataset.version += 1;
                     }
@@ -357,7 +357,7 @@ impl App {
                     self.gpx_layers.retain(|layer| layer.name != overlay.name);
                     self.gpx_layers.push(overlay);
                 }
-                NetMessage::Notes(notes) => self.notes_received(notes),
+                NetMessage::Notes(notes, server) => self.notes_received(notes, server),
                 NetMessage::Note(note) => self.note_sent(note),
                 NetMessage::Conflict { layer_uid, conflict, server_data } => {
                     self.net.conflict = Some(ConflictState::new(layer_uid, conflict, server_data.map(std::rc::Rc::new), true));
@@ -394,12 +394,17 @@ impl App {
     /// Downloads objects by id (remote control `load_object`, Download Object), into the active layer or a new one.
     pub fn load_objects(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, new_layer: bool, relation_members: bool) {
         let target_layer_uid = self.download_target(new_layer).map(|layer| layer.uid.clone());
-        self.load_objects_into(ctx, objects, target_layer_uid, relation_members);
+        self.fetch_objects(ctx, self.net.server.clone(), objects, target_layer_uid, relation_members);
     }
 
-    /// Downloads objects by id into the layer `target_layer_uid` (None: a new layer).
-    pub fn load_objects_into(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, target_layer_uid: Option<String>, relation_members: bool) {
-        let (server, token) = (self.net.server.clone(), self.net.token.clone());
+    /// Downloads objects by id for the layer `layer_uid`: only from the world its data comes from.
+    pub fn load_objects_into(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, layer_uid: String, relation_members: bool) {
+        let mark = self.layers.iter().find(|layer| layer.uid == layer_uid).and_then(|layer| layer.dataset.server.as_ref());
+        self.fetch_objects(ctx, self.net.server.expecting(mark), objects, Some(layer_uid), relation_members);
+    }
+
+    fn fetch_objects(&mut self, ctx: &egui::Context, server: Server, objects: Vec<(osm::Kind, i64)>, target_layer_uid: Option<String>, relation_members: bool) {
+        let token = self.net.token.clone();
         self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_objects(&server, token.as_deref(), &objects, relation_members) {
             Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: false },
             Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
@@ -417,7 +422,8 @@ impl App {
         if relations.is_empty() {
             return self.info(tr!("Select a relation already on the server first"));
         }
-        self.load_objects(ctx, relations, false, true);
+        let layer_uid = layer.uid.clone();
+        self.load_objects_into(ctx, relations, layer_uid, true);
     }
 
     /// Downloads again the areas the active layer holds (JOSM's Update Data): changes made on the server
@@ -443,7 +449,7 @@ impl App {
             return self.error(tr!("An area of this layer is too large for the API: use Update Selection"));
         }
         let target_layer_uid = Some(layer.uid.clone());
-        let (server, token) = (self.net.server.clone(), self.net.token.clone());
+        let (server, token) = (self.net.server.expecting(layer.dataset.server.as_ref()), self.net.token.clone());
         self.net.spawn(ctx, tr!("Updating…"), move || match api::download_areas(&server, token.as_deref(), &bounds_wgs84) {
             Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: true },
             Err(e) => NetMessage::Failed(tr!("Update: {error}", error = format!("{e:#}"))),
@@ -460,8 +466,8 @@ impl App {
         if objects.is_empty() {
             return self.info(tr!("Select objects already on the server first"));
         }
-        let target_layer_uid = Some(layer.uid.clone());
-        self.load_objects_into(ctx, objects, target_layer_uid, false);
+        let layer_uid = layer.uid.clone();
+        self.load_objects_into(ctx, objects, layer_uid, false);
     }
 
     /// Fetches the history of the selected object and shows it.
@@ -475,7 +481,7 @@ impl App {
         if id < 0 {
             return self.info(tr!("This object is new: it has no history on the server yet"));
         }
-        let (server, token) = (self.net.server.clone(), self.net.token.clone());
+        let (server, token) = (self.net.server.expecting(layer.dataset.server.as_ref()), self.net.token.clone());
         self.net.spawn(ctx, tr!("Reading the history…"), move || match api::history(&server, token.as_deref(), kind, id) {
             Ok(versions) => NetMessage::History { kind, id, versions },
             Err(e) => NetMessage::Failed(tr!("History: {error}", error = format!("{e:#}"))),
@@ -542,8 +548,9 @@ impl App {
         }
         let origin_unknown = match layer.dataset.origin() {
             osm::Origin::New => false,
-            osm::Origin::Unknown => true,
-            osm::Origin::Server(origin) if origin == self.net.server.identity() => false,
+            // openstreetmap.org's, as such files always were
+            osm::Origin::Unknown => !self.net.server.is_openstreetmap(),
+            osm::Origin::Server(origin) if self.net.server.may_hold(origin) => false,
             osm::Origin::Server(_) => {
                 self.layer_is_of_this_server();
                 return;
@@ -555,12 +562,16 @@ impl App {
         }
         let issues = osm::validate::validate(&layer.dataset, Some(&osm::validate::changed_scope(&layer.dataset)));
         let objects_to_check = osm::review::objects_to_check(&layer.dataset);
-        let review = if objects_to_check.is_empty() {
+        let review = if objects_to_check.is_empty() && !origin_unknown {
             Review::Done(Ok(Vec::new()))
         } else {
             let (sender, receiver) = channel();
-            let (server, token, ctx) = (self.net.server.clone(), self.net.token.clone(), ctx.clone());
+            let (server, token, ctx) = (self.net.server.expecting(layer.dataset.server.as_ref()), self.net.token.clone(), ctx.clone());
             std::thread::spawn(move || {
+                if origin_unknown {
+                    // the box ties the layer to the world that is served now
+                    let _ = api::capabilities(&server);
+                }
                 let _ = sender.send(api::fetch_for_review(&server, token.as_deref(), &objects_to_check).map_err(|e| format!("{e:#}")));
                 ctx.request_repaint();
             });
@@ -591,15 +602,20 @@ impl App {
             return self.error(tr!("Upload blocked: an automated run (--script, --screenshot) only uploads to a local server"));
         }
         let server = self.net.server.clone();
-        let (Some(token), Some(layer)) = (self.net.token.clone(), self.layer_mut()) else { return };
+        let Some(token) = self.net.token.clone() else {
+            // refused since the form opened
+            return self.error(tr!("Log in to {server} first", server = server.name));
+        };
+        let Some(layer) = self.layer_mut() else { return };
         if form.origin_unknown && form.origin_confirmed {
-            layer.dataset.server = Some(server.identity());
+            layer.dataset.server = Some(server.mark());
         }
         let prepared = match api::Prepared::new(&layer.dataset, &server) {
             Ok(prepared) => prepared,
             Err(e) => return self.error(tr!("Upload: {error}", error = format!("{e:#}"))),
         };
         let layer_uid = layer.uid.clone();
+        let layer_server = server.expecting(layer.dataset.server.as_ref());
         let mut changeset_tags = vec![("comment".to_string(), form.comment.trim().to_string()), ("created_by".to_string(), format!("rosm {}", crate::VERSION))];
         let source = if self.net.auto_source { &form.automatic_source } else { &form.source };
         if !source.trim().is_empty() {
@@ -615,7 +631,7 @@ impl App {
         self.net.spawn(ctx, &busy_text, move || match api::upload(&server, &token, &prepared, &changeset_tags) {
             Ok(uploaded) => NetMessage::Uploaded { layer_uid, uploaded },
             Err(e) => match (e.downcast_ref::<api::Conflict>(), e.downcast_ref::<api::Unknown>()) {
-                (Some(conflict), _) => NetMessage::Conflict { layer_uid, conflict: conflict.clone(), server_data: api::fetch(&server, Some(&token), conflict.kind, conflict.id, false).ok() },
+                (Some(conflict), _) => NetMessage::Conflict { layer_uid, conflict: conflict.clone(), server_data: api::fetch(&layer_server, Some(&token), conflict.kind, conflict.id, false).ok() },
                 (_, Some(unknown)) => NetMessage::Unknown { layer_uid, unknown: unknown.clone() },
                 _ => NetMessage::UploadFailed(tr!("Upload: {error}", error = format!("{e:#}"))),
             },

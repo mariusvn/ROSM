@@ -3,16 +3,18 @@
 //! connect to it.
 //!
 //! What keeps data and servers together: each data set knows the server its objects come from (`osm::DataSet::server`,
-//! saved in .osm files and autosaves). `may_mix` decides what may join a layer, `api::Prepared` refuses to upload
-//! anywhere else, and changing server starts a new `Net`: answers still on their way from the old one are lost.
+//! saved in .osm files and autosaves): the world that answered for landleft, the address for the others. `may_mix`
+//! decides what may join a layer; requests made for a layer name its world (`Server::expecting`), so that landleft
+//! refuses them if it serves another one now; `api::upload` sends nothing anywhere else. Changing server starts a new
+//! `Net`: answers still on their way from the old one are lost.
 
 use crate::app::App;
 use crate::dialog::{self, ButtonKind, DialogHeader};
 use crate::icons::icon;
 use crate::net::Net;
-use api::{Capabilities, Server};
+use api::Server;
 use i18n::tr;
-use osm::Origin;
+use osm::{Origin, ServerMark};
 use std::sync::mpsc::{channel, Receiver};
 
 /// rosm as registered on openstreetmap.org: a public client (not a secret, PKCE protects the login).
@@ -90,19 +92,35 @@ pub fn server_of_environment() -> Option<Server> {
     })
 }
 
+/// openstreetmap.org or its test server.
+fn is_openstreetmap(mark: &ServerMark) -> bool {
+    [ServerChoice::openstreetmap(), Server::dev("")].iter().any(|server| *mark == server.mark())
+}
+
 /// Whether objects of these two origins may be in one layer. A file that does not say where it comes from may only
-/// meet openstreetmap.org's data, as nearly all such files do; its upload asks about it anyway.
+/// meet openstreetmap.org's data, as nearly all such files come from there.
 pub fn may_mix(mine: Origin, theirs: Origin) -> bool {
     match (mine, theirs) {
         (Origin::New, _) | (_, Origin::New) | (Origin::Unknown, Origin::Unknown) => true,
         (Origin::Server(mine), Origin::Server(theirs)) => mine == theirs,
-        (Origin::Unknown, Origin::Server(server)) | (Origin::Server(server), Origin::Unknown) => server == ServerChoice::openstreetmap().identity(),
+        (Origin::Unknown, Origin::Server(server)) | (Origin::Server(server), Origin::Unknown) => is_openstreetmap(server),
+    }
+}
+
+/// openstreetmap.org's data and a file that does not say where it comes from (`may_mix` allows no other): together they
+/// are openstreetmap.org's, and may not go to a private server any more. None: `osm` finds the mark by itself.
+pub fn mark_once_mixed(mine: Origin, theirs: Origin) -> Option<ServerMark> {
+    match (mine, theirs) {
+        (Origin::Unknown, Origin::Server(server)) | (Origin::Server(server), Origin::Unknown) => Some(server.clone()),
+        _ => None,
     }
 }
 
 pub fn origin_name(origin: Origin) -> String {
     match origin {
-        Origin::Server(server) => server.to_string(),
+        // two worlds can have been served at the same address
+        Origin::Server(ServerMark { address, world: Some(world) }) => tr!("{address} (world {id})", address = address, id = world.get(..8).unwrap_or(world)),
+        Origin::Server(server) => server.address.clone(),
         _ => tr!("an unknown server").to_string(),
     }
 }
@@ -112,7 +130,8 @@ pub fn origin_name(origin: Origin) -> String {
 enum Step {
     #[default]
     Asked,
-    Checking(Receiver<Result<Capabilities, String>>),
+    /// The server that answered, which knows its world and its limits, and the program there.
+    Checking(Receiver<Result<(Server, String), String>>),
     Failed(String),
     /// Done; the program that answers.
     Connected(String),
@@ -190,7 +209,7 @@ impl App {
 
     /// Goes to the server of `choice`, after asking it what it is unless it is openstreetmap.org.
     fn start_connecting(&mut self, ctx: &egui::Context, choice: &ServerChoice) -> Step {
-        let server = match choice.server() {
+        let mut server = match choice.server() {
             Ok(server) => server,
             Err(e) => return Step::Failed(format!("{e:#}")),
         };
@@ -200,7 +219,11 @@ impl App {
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(api::capabilities(&server).map_err(|e| format!("{e:#}")));
+            let answer = api::capabilities(&server).map_err(|e| format!("{e:#}"));
+            let _ = sender.send(answer.map(|capabilities| {
+                server.limits = capabilities.limits;
+                (server, capabilities.generator)
+            }));
             ctx.request_repaint();
         });
         Step::Checking(receiver)
@@ -209,10 +232,8 @@ impl App {
     /// Reads the answer of the server being checked, and goes to it if it is one.
     fn follow_connecting(&mut self, ctx: &egui::Context, choice: Option<&ServerChoice>, step: Step) -> Step {
         let Step::Checking(receiver) = step else { return step };
-        match (receiver.try_recv(), choice.map(ServerChoice::server)) {
-            (Ok(Ok(capabilities)), Some(Ok(server))) => {
-                self.use_server(ctx, choice.cloned().unwrap_or_default(), Server { limits: capabilities.limits, ..server }, capabilities.generator)
-            }
+        match (receiver.try_recv(), choice) {
+            (Ok(Ok((server, generator))), Some(choice)) => self.use_server(ctx, choice.clone(), server, generator),
             (Ok(Err(error)), _) => Step::Failed(error),
             (Err(std::sync::mpsc::TryRecvError::Empty), _) => Step::Checking(receiver),
             _ => Step::Asked,
@@ -245,11 +266,17 @@ impl App {
         Step::Connected(generator)
     }
 
-    /// Whether the active layer can be updated from the server in use; says why not.
+    /// Whether the active layer can be updated from the server in use, as far as is known before asking it with
+    /// `Server::expecting`; says why not.
     pub(crate) fn layer_is_of_this_server(&mut self) -> bool {
         let Some(layer) = self.layer() else { return false };
         let origin = layer.dataset.origin();
-        if may_mix(origin, Origin::Server(&self.net.server.identity())) {
+        let is_possible = match origin {
+            Origin::New => true,
+            Origin::Unknown => self.net.server.is_openstreetmap(),
+            Origin::Server(mark) => self.net.server.may_hold(mark),
+        };
+        if is_possible {
             return true;
         }
         self.error(tr!("This layer comes from {origin}, not from {server}: change server in the preferences", origin = origin_name(origin), server = self.net.server.name));
@@ -257,9 +284,13 @@ impl App {
     }
 
     /// The layer that takes what is downloaded now: the active one, None for a new one, also when the active layer
-    /// comes from another server.
+    /// comes from another server. The answer has the last word (`NetMessage::Downloaded`).
     pub(crate) fn download_target(&self, new_layer: bool) -> Option<&crate::app::Layer> {
-        self.layer().filter(|layer| !new_layer && may_mix(layer.dataset.origin(), Origin::Server(&self.net.server.identity())))
+        self.layer().filter(|_| !new_layer).filter(|layer| match layer.dataset.origin() {
+            Origin::New => true,
+            Origin::Unknown => self.net.server.is_openstreetmap(),
+            Origin::Server(mark) => self.net.server.seems_to_hold(mark),
+        })
     }
 
     /// The question of a `ConnectionRequest`, then how it went and the login.
@@ -272,7 +303,11 @@ impl App {
         request.step = self.follow_connecting(ctx, Some(&request.choice), request.step);
         let (mut connect, mut log_in, mut close) = (false, false, false);
         let current = self.net.server.name.clone();
-        let has_other_layers = self.layers.iter().any(|layer| !may_mix(layer.dataset.origin(), Origin::Server(&request.server.identity())));
+        let has_other_layers = self.layers.iter().any(|layer| match layer.dataset.origin() {
+            Origin::New => false,
+            Origin::Unknown => true,
+            Origin::Server(mark) => mark.address != request.server.identity(),
+        });
         let header = DialogHeader::new(tr!("Connect to a Private Server")).icon(icon!("cloud-sync"), dialog::ICON_BLUE);
         let (_, close_clicked) = dialog::modal(ctx, "connection_request", 460.0, header, |ui| {
             dialog::body(ui, |ui| {
@@ -296,7 +331,7 @@ impl App {
                 }
                 dialog::hint(ui, tr!("Your downloads and uploads will go there instead of {server}. Accept only if you know this server.", server = current));
                 if has_other_layers {
-                    dialog::hint(ui, tr!("The layers already open stay tied to their own server: they cannot be uploaded to this one."));
+                    dialog::hint(ui, tr!("The layers already open stay tied to the server they come from."));
                 }
                 match &request.step {
                     Step::Checking(_) => {
@@ -417,8 +452,11 @@ mod tests {
 
     #[test]
     fn layers_only_take_data_of_their_server() {
-        let production = ServerChoice::openstreetmap().identity();
-        let (osm_org, landleft, other) = (Origin::Server(&production), Origin::Server("http://127.0.0.1:8080"), Origin::Server("http://127.0.0.1:8081"));
+        let mark = |address: &str, world: Option<&str>| ServerMark { address: address.into(), world: world.map(str::to_string) };
+        let (production, test_server) = (ServerChoice::openstreetmap().mark(), Server::dev("x").mark());
+        let marks = [mark("http://a", None), mark("http://b", None), mark("http://a", Some("1")), mark("http://b", Some("1")), mark("http://a", Some("2"))];
+        let (osm_org, test_server) = (Origin::Server(&production), Origin::Server(&test_server));
+        let [landleft, other, world, moved_world, other_world] = marks.each_ref().map(Origin::Server);
         for (mine, theirs, allowed) in [
             (Origin::New, landleft, true),
             (landleft, landleft, true),
@@ -426,11 +464,22 @@ mod tests {
             (osm_org, landleft, false),
             // files that do not say, as those of JOSM
             (Origin::Unknown, osm_org, true),
+            (Origin::Unknown, test_server, true),
+            (Origin::Unknown, world, false),
+            (osm_org, test_server, false),
+            // the world counts, not where it is served
+            (world, moved_world, true),
+            (world, other_world, false),
+            (world, landleft, false),
             (Origin::Unknown, landleft, false),
             (Origin::Unknown, Origin::Unknown, true),
             (Origin::New, Origin::New, true),
         ] {
             assert_eq!((may_mix(mine, theirs), may_mix(theirs, mine)), (allowed, allowed), "{mine:?} {theirs:?}");
         }
+        // an unmarked file that took openstreetmap.org's data is not "unknown" any more
+        assert_eq!(mark_once_mixed(Origin::Unknown, osm_org), Some(production.clone()));
+        assert_eq!(mark_once_mixed(world, moved_world), None);
+        assert_eq!(origin_name(Origin::Server(&mark("http://a", Some("0123456789abcdef")))), "http://a (world 01234567)");
     }
 }

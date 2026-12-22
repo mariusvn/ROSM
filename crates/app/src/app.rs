@@ -106,7 +106,7 @@ pub struct Clip {
     /// The copied objects themselves, for Paste Relations.
     pub(crate) copied: Vec<(osm::Kind, i64)>,
     /// Whose numbers those of `copied` are.
-    pub(crate) server: Option<String>,
+    pub(crate) server: Option<osm::ServerMark>,
 }
 
 /// Full-width list row: label, and a weak note aligned right.
@@ -739,10 +739,12 @@ impl App {
             );
             return self.error(refusal);
         }
+        let mark = crate::connection::mark_once_mixed(source_origin, target_origin);
         let source_layer = self.layers.remove(source);
         let target = if target > source { target - 1 } else { target };
         let target_layer = &mut self.layers[target];
         let report = target_layer.dataset.merge_layer(&source_layer.dataset);
+        target_layer.dataset.server = mark.or(target_layer.dataset.server.take());
         for imagery in source_layer.imagery_used.iter() {
             if !target_layer.imagery_used.contains(imagery) {
                 target_layer.imagery_used.push(imagery.clone());
