@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/app.rs": {
-    "mtime": 1797904439.3732698,
-    "seen": 1797904492.879787,
-    "ast_hash": "15f8616df59fbceff9a75e140d32ebc8",
+    "mtime": 1797905047.9464145,
+    "seen": 1797905142.0814302,
+    "ast_hash": "f13f6bbc5bb30edf89be541db8db2af9",
     "semantic_hash": ""
   },
   "crates/app/src/building3d.rs": {
@@ -84,8 +84,8 @@
     "semantic_hash": "c0af0e30925243525be3d68a57688b32"
   },
   "crates/app/src/keymap.rs": {
-    "mtime": 1797904439.3722694,
-    "seen": 1797904492.8798046,
+    "mtime": 1797905013.697726,
+    "seen": 1797905142.0814443,
     "ast_hash": "96cbd5e055515ca003c6687b146aee5d",
     "semantic_hash": ""
   },
@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/net.rs": {
-    "mtime": 1797897860.145707,
-    "seen": 1797900308.3427532,
-    "ast_hash": "7c0e0c06d39107e894e03aaf7f3db7da",
+    "mtime": 1797905047.94742,
+    "seen": 1797905142.0814497,
+    "ast_hash": "229fb40d7b6cc71fa9507bb426fc9e4b",
     "semantic_hash": ""
   },
   "crates/app/src/panels.rs": {
@@ -234,8 +234,8 @@
     "semantic_hash": ""
   },
   "crates/osm/src/ops.rs": {
-    "mtime": 1797904439.3712769,
-    "seen": 1797904492.8798678,
+    "mtime": 1797905013.6992602,
+    "seen": 1797905142.0814917,
     "ast_hash": "9d1f85cf366ea31ea1f35c1810b3b262",
     "semantic_hash": ""
   },
@@ -306,8 +306,8 @@
     "semantic_hash": ""
   },
   "PLAN.md": {
-    "mtime": 1797904439.3742702,
-    "seen": 1797904492.8798945,
+    "mtime": 1797905013.6951902,
+    "seen": 1797905142.0815105,
     "ast_hash": "c0f673bc5d3afe53cd86a3973b18c7b1",
     "semantic_hash": ""
   },
@@ -342,8 +342,8 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/app_main.rs": {
-    "mtime": 1797904439.3742702,
-    "seen": 1797904492.879851,
+    "mtime": 1797905013.698253,
+    "seen": 1797905142.0814788,
     "ast_hash": "6af97ef781042d385b4551cbd59ef4f2",
     "semantic_hash": ""
   },
@@ -378,8 +378,8 @@
     "semantic_hash": ""
   },
   "crates/i18n/src/fr/osm_edit.rs": {
-    "mtime": 1797904439.3712769,
-    "seen": 1797904492.8798587,
+    "mtime": 1797905013.6992602,
+    "seen": 1797905142.0814848,
     "ast_hash": "c3448d488a16741ac8a54f666716c4f5",
     "semantic_hash": ""
   },
