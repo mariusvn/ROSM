@@ -1,5 +1,5 @@
 //! `--script`: synthetic input for checks without touching the real mouse or keyboard.
-//! Commands separated by ';': `click x y [mods]`, `drag x1 y1 x2 y2 [mods]`, `move x y`, `key K [mods]`,
+//! Commands separated by ';': `click x y [mods]`, `drag x1 y1 x2 y2 [mods]`, `pan x1 y1 x2 y2` (right button), `move x y`, `key K [mods]`,
 //! `text …`, `wheel n`, `wait n` (frames), `sleep s` (seconds), `dump`. Coordinates are window points; mods like `ctrl+shift`.
 
 use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput};
@@ -38,24 +38,25 @@ impl Script {
             let words: Vec<&str> = command.split_whitespace().collect();
             let number_at = |i: usize| -> Result<f32, String> { words.get(i).and_then(|word| word.parse().ok()).ok_or(format!("number expected: {command}")) };
             let position_at = |i: usize| -> Result<Pos2, String> { Ok(Pos2::new(number_at(i)?, number_at(i + 1)?)) };
-            let primary_button = |pos: Pos2, pressed: bool, modifiers: Modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            let button = if words[0] == "pan" { PointerButton::Secondary } else { PointerButton::Primary };
+            let button_event = |pos: Pos2, pressed: bool, modifiers: Modifiers| Event::PointerButton { pos, button, pressed, modifiers };
             match words[0] {
                 "move" => steps.push_back(Step::Events(vec![Event::PointerMoved(position_at(1)?)], Modifiers::NONE)),
                 "click" => {
                     let (pos, modifiers) = (position_at(1)?, parse_modifiers(words.get(3).copied()));
                     steps.push_back(Step::Events(vec![Event::PointerMoved(pos)], modifiers));
-                    steps.push_back(Step::Events(vec![primary_button(pos, true, modifiers)], modifiers));
-                    steps.push_back(Step::Events(vec![primary_button(pos, false, modifiers)], modifiers));
+                    steps.push_back(Step::Events(vec![button_event(pos, true, modifiers)], modifiers));
+                    steps.push_back(Step::Events(vec![button_event(pos, false, modifiers)], modifiers));
                     steps.push_back(Step::Events(vec![], Modifiers::NONE));
                 }
-                "drag" => {
+                "drag" | "pan" => {
                     let (start, end, modifiers) = (position_at(1)?, position_at(3)?, parse_modifiers(words.get(5).copied()));
                     steps.push_back(Step::Events(vec![Event::PointerMoved(start)], modifiers));
-                    steps.push_back(Step::Events(vec![primary_button(start, true, modifiers)], modifiers));
+                    steps.push_back(Step::Events(vec![button_event(start, true, modifiers)], modifiers));
                     for k in 1..=8 {
                         steps.push_back(Step::Events(vec![Event::PointerMoved(start.lerp(end, k as f32 / 8.0))], modifiers));
                     }
-                    steps.push_back(Step::Events(vec![primary_button(end, false, modifiers)], modifiers));
+                    steps.push_back(Step::Events(vec![button_event(end, false, modifiers)], modifiers));
                     steps.push_back(Step::Events(vec![], Modifiers::NONE));
                 }
                 "key" => {
