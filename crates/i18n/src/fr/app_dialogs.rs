@@ -54,6 +54,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Source", "Source"),
     ("survey, Bing, cadastre…", "survey, Bing, cadastre…"),
     ("Hashtags", "Hashtags"),
+    ("The hashtags of the comment are added by themselves", "Les hashtags du commentaire sont ajoutés d'eux-mêmes"),
     ("#project", "#projet"),
     ("Uploading as", "Envoyé en tant que"),
     ("Cancel", "Annuler"),

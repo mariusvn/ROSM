@@ -522,8 +522,9 @@ impl App {
         if !source.trim().is_empty() {
             changeset_tags.push(("source".into(), source.trim().into()));
         }
-        if !form.hashtags.trim().is_empty() {
-            changeset_tags.push(("hashtags".into(), form.hashtags.trim().into()));
+        let hashtags = changeset_hashtags(&form.hashtags, &form.comment);
+        if !hashtags.is_empty() {
+            changeset_tags.push(("hashtags".into(), hashtags));
         }
         self.net.last_comment = form.comment.clone();
         self.net.uploading = true;
@@ -662,7 +663,11 @@ impl App {
                         columns[0].checkbox(&mut self.net.auto_source, tr!("Obtain source automatically"))
                             .on_hover_text(tr!("The imagery shown while you edited this layer"));
                         dialog::label(&mut columns[1], tr!("Hashtags"));
-                        columns[1].add(egui::TextEdit::singleline(&mut form.hashtags).hint_text(tr!("#project")).desired_width(f32::INFINITY));
+                        // those of the comment are sent too: shown as long as nothing else is typed
+                        let from_comment = changeset_hashtags("", &form.comment);
+                        let hint = if from_comment.is_empty() { tr!("#project").to_string() } else { from_comment };
+                        columns[1].add(egui::TextEdit::singleline(&mut form.hashtags).hint_text(hint).desired_width(f32::INFINITY))
+                            .on_hover_text(tr!("The hashtags of the comment are added by themselves"));
                     });
                     if let Some(user) = &self.net.user {
                         ui.add_space(4.0);
@@ -915,6 +920,28 @@ fn geometry_summary(data: &DataSet, prim: osm::Primitive) -> String {
     }
 }
 
+/// The changeset's `hashtags`, separated by ";": those typed in their field, then those found in the comment, which
+/// keeps them (as JOSM: the Tasking Manager writes its own there).
+fn changeset_hashtags(typed: &str, comment: &str) -> String {
+    let separator = |c: char| c.is_whitespace() || c == ';' || c == ',';
+    let typed = typed.split(separator).map(|word| word.trim_start_matches('#')).filter(|word| !word.is_empty());
+    // "#1" is more likely a number than a hashtag
+    let in_comment = comment.split(separator).filter_map(|word| word.strip_prefix('#')).map(|word| word.trim_end_matches(['.', ':', '!', '?', ')'])).filter(|word| {
+        word.chars().count() > 1 && word.starts_with(char::is_alphanumeric) && word.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    });
+    let mut hashtags: Vec<String> = Vec::new();
+    let mut length = 0;
+    for hashtag in typed.chain(in_comment).map(|word| format!("#{word}")) {
+        // the API refuses a value over 255 characters
+        let new_length = length + hashtag.chars().count() + 1;
+        if !hashtags.contains(&hashtag) && new_length <= 256 {
+            hashtags.push(hashtag);
+            length = new_length;
+        }
+    }
+    hashtags.join(";")
+}
+
 pub struct HistoryWindow {
     kind: osm::Kind,
     id: i64,
@@ -997,6 +1024,15 @@ enum Resolve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashtags_come_from_the_field_and_the_comment() {
+        let comment = "#hotosm-project-62112 Mapped roads in Ampanihy Ouest, Madagascar #missingmaps #msf #mdgBaA";
+        assert_eq!(changeset_hashtags("", comment), "#hotosm-project-62112;#missingmaps;#msf;#mdgBaA");
+        assert_eq!(changeset_hashtags("#msf mine", "Roads #msf, house #1 a#b"), "#msf;#mine");
+        assert_eq!(changeset_hashtags(" ", "Roads"), "");
+        assert_eq!(changeset_hashtags(&"x".repeat(250), "#abc #abcdef"), format!("#{}", "x".repeat(250)));
+    }
 
     #[test]
     fn resolves_tag_by_tag_with_the_server_version() {
