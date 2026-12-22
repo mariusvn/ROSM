@@ -45,11 +45,13 @@ pub fn splash_ui(app: &mut App, ctx: &egui::Context) {
         let status = tr!("Loading {file}…", file = app.loading_files.first().cloned().unwrap_or_default());
         ui::splash::show(ctx, &LOGO, Card::Loading { status: &status, progress: (total - app.loading_files.len(), total) })
     } else {
+        // the name of a private server can be longer than the column
+        let download_label = if app.net.server.is_openstreetmap() { tr!("Download from OSM…") } else { Action::Download.label() };
         let run = |icon, label, action| StartItem { icon, label, shortcut: app.keymap.text(ctx, action), choice: Start::Run(action), unavailable: None };
         let starts = vec![
             run(icon!("add"), tr!("New layer"), Action::NewLayer),
             run(icon!("open"), tr!("Open file…"), Action::Open),
-            run(icon!("download"), tr!("Download from OSM…"), Action::Download),
+            run(icon!("download"), download_label, Action::Download),
             StartItem {
                 icon: icon!("history"),
                 label: tr!("Recover last session"),
@@ -60,9 +62,12 @@ pub fn splash_ui(app: &mut App, ctx: &egui::Context) {
         ];
         let welcome = Welcome {
             starts,
+            backdrop: None,
             recent_heading: tr!("Recent files"),
             no_recent: tr!("No recent files"),
             recent_files: &app.recent_files,
+            recent_icon: icon!("layers"),
+            hide_extension: false,
             links: &[
                 (tr!("Release notes"), "https://github.com/mariusvn/ROSM/releases"),
                 (tr!("OSM wiki"), "https://wiki.openstreetmap.org/"),

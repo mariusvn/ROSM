@@ -229,7 +229,9 @@ impl App {
         }
         if download_members {
             let (layer_uid, relation_id) = (layer.uid.clone(), layer.dataset.meta(Primitive::Relation(relation)).id);
-            self.load_objects_into(ctx, vec![(osm::Kind::Relation, relation_id)], Some(layer_uid), true);
+            if self.layer_is_of_this_server() {
+                self.load_objects_into(ctx, vec![(osm::Kind::Relation, relation_id)], Some(layer_uid), true);
+            }
         }
         if !open {
             self.relation_editor = None;

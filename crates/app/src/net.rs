@@ -2,6 +2,7 @@
 //! Network work runs on threads; results come back as messages read each frame.
 
 use crate::app::App;
+use crate::connection::ServerChoice;
 use api::Server;
 use egui::{Color32, Key, RichText};
 use i18n::tr;
@@ -10,12 +11,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-/// rosm as registered on openstreetmap.org: a public client (not a secret, PKCE protects the login).
-const OSM_CLIENT_ID: &str = "1TqEz4qXtk4mhrNCQrokfxIc6IGNgzjIFsMjUYSMyhg";
-
 pub enum NetMessage {
     LoggedIn { token: String, user: String },
     User(String),
+    /// The saved token is not valid any more: revoked, or for another world at the same address (landleft).
+    TokenRefused,
+    /// What the server accepts, asked when rosm starts on a private one.
+    Limits(api::Limits),
     Failed(String),
     UploadFailed(String),
     /// `is_area`: an area picked on a map, which the view shows already if the user wants it to. Its data can
@@ -53,6 +55,9 @@ pub struct UploadForm {
     unknown_changeset_checked: bool,
     /// Validation of what is sent, run when the form opens.
     issues: Vec<osm::validate::Issue>,
+    /// The layer does not say which server its objects come from: the user has to.
+    origin_unknown: bool,
+    origin_confirmed: bool,
     /// Computed when the form opens: the form is modal, so the layer cannot change while it is shown.
     counts: osm::Counts,
     problems: Vec<String>,
@@ -92,7 +97,10 @@ impl ConflictState {
 }
 
 pub struct Net {
+    /// The same for the life of this `Net`: another server takes another one (`App::use_server`).
     pub server: Server,
+    /// Set by ROSM_SERVER: the preferences and the remote control cannot change it.
+    pub(crate) server_is_fixed: bool,
     pub token: Option<String>,
     pub user: Option<String>,
     /// What the network is doing now (status bar), if anything.
@@ -116,19 +124,35 @@ pub struct Net {
 }
 
 impl Net {
-    /// Server from ROSM_SERVER, else from the preferences (`saved_server`): a local test server URL, or
-    /// "dev:<client id>"; production otherwise.
-    pub fn new(automated: bool, saved_server: Option<String>) -> Net {
-        let server = match std::env::var("ROSM_SERVER").ok().or(saved_server.filter(|setting| setting.starts_with("dev:"))) {
-            Some(setting) if setting.starts_with("dev:") => Server::dev(&setting[4..]),
-            Some(setting) if !setting.is_empty() => Server::local(&setting),
-            _ => Server::production(OSM_CLIENT_ID),
-        };
-        // ROSM_TOKEN only for local test servers: a real token stays in the system keychain
-        let token = std::env::var("ROSM_TOKEN").ok().filter(|_| server.is_local()).or_else(|| api::token::load(&server));
+    /// Server from ROSM_SERVER, else from the preferences (`saved_choice`).
+    pub fn new(ctx: &egui::Context, automated: bool, saved_choice: &ServerChoice) -> Net {
+        let fixed_server = crate::connection::server_of_environment();
+        let server_is_fixed = fixed_server.is_some();
+        let server = fixed_server.or_else(|| saved_choice.server().ok()).unwrap_or_else(ServerChoice::openstreetmap);
+        let mut net = Net::with_server(ctx, server, automated);
+        net.server_is_fixed = server_is_fixed;
+        if !net.server.is_openstreetmap() {
+            let (sender, server, ctx) = (net.message_sender.clone(), net.server.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                // no answer: openstreetmap.org's limits, and the first download says what is wrong
+                if let Ok(capabilities) = api::capabilities(&server) {
+                    let _ = sender.send(NetMessage::Limits(capabilities.limits));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        net
+    }
+
+    pub fn with_server(ctx: &egui::Context, server: Server, automated: bool) -> Net {
+        let key = server.key().map(str::to_string);
+        // ROSM_TOKEN only for local test servers: a real token stays in the system keychain, which automated runs leave alone
+        let saved_token = || if automated { None } else { api::token::load(&server) };
+        let token = std::env::var("ROSM_TOKEN").ok().filter(|_| server.is_local()).or(key).or_else(saved_token);
         let (message_sender, message_receiver) = channel();
         let net = Net {
             server,
+            server_is_fixed: false,
             token,
             user: None,
             busy: None,
@@ -146,13 +170,16 @@ impl Net {
             automated,
         };
         if let Some(stored_token) = net.token.clone() {
-            let (sender, server) = (net.message_sender.clone(), net.server.clone());
+            let (sender, server, ctx) = (net.message_sender.clone(), net.server.clone(), ctx.clone());
             std::thread::spawn(move || {
                 // the stored token may have been revoked on the website
                 let _ = sender.send(match api::user_name(&server, &stored_token) {
                     Ok(user_name) => NetMessage::User(user_name),
-                    Err(e) => NetMessage::Failed(tr!("OSM account: {error}", error = format!("{e:#}"))),
+                    // landleft refuses whatever comes with a wrong token, even what needs none
+                    Err(e) if format!("{e:#}").contains("401") => NetMessage::TokenRefused,
+                    Err(e) => NetMessage::Failed(tr!("Account on {server}: {error}", server = server.name, error = format!("{e:#}"))),
                 });
+                ctx.request_repaint();
             });
         }
         net
@@ -173,11 +200,16 @@ impl Net {
             let _ = self.message_sender.send(NetMessage::Failed(tr!("Login blocked: automated run (--script, --screenshot) on a real server").into()));
             return;
         }
+        if self.server.key().is_some() {
+            let _ = self.message_sender.send(NetMessage::Failed(tr!("A personal address logs in by itself: enter another one in the preferences to change user").into()));
+            return;
+        }
         self.cancel_login.store(false, std::sync::atomic::Ordering::Relaxed);
-        let (server, cancel_login) = (self.server.clone(), self.cancel_login.clone());
-        self.spawn(ctx, tr!("Connecting to OSM: authorize rosm in the browser…"), move || {
+        let (server, cancel_login, automated) = (self.server.clone(), self.cancel_login.clone(), self.automated);
+        let busy_text = tr!("Connecting to {server}: authorize rosm in the browser…", server = server.name);
+        self.spawn(ctx, &busy_text, move || {
             let open_browser = |url: &str| {
-                if server.is_local() {
+                if automated {
                     // test server: play the browser (follow the redirect to our callback)
                     let url = url.to_string();
                     std::thread::spawn(move || {
@@ -199,8 +231,14 @@ impl Net {
         self.uploading || self.upload_form.is_some() || self.conflict.is_some()
     }
 
+    pub(crate) fn cancel_login(&self) {
+        self.cancel_login.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn logout(&mut self) {
-        api::token::forget(&self.server);
+        if !self.automated {
+            api::token::forget(&self.server);
+        }
         self.token = None;
         self.user = None;
     }
@@ -219,7 +257,7 @@ impl App {
             }
             match message {
                 NetMessage::LoggedIn { token, user } => {
-                    if !self.net.server.is_local() {
+                    if !self.net.automated {
                         if let Err(e) = api::token::save(&self.net.server, &token) {
                             self.error(tr!("{error} (logged in for this session only)", error = format!("{e:#}")));
                         }
@@ -229,10 +267,18 @@ impl App {
                     self.net.user = Some(user);
                 }
                 NetMessage::User(user_name) => self.net.user = Some(user_name),
+                // unless the user logged in meanwhile
+                NetMessage::TokenRefused if self.net.user.is_some() => {}
+                NetMessage::TokenRefused => {
+                    self.net.token = None;
+                    self.error(tr!("Your login on {server} is no longer valid: log in again", server = self.net.server.name));
+                }
+                NetMessage::Limits(limits) => self.net.server.limits = limits,
                 NetMessage::Failed(error_text) | NetMessage::UploadFailed(error_text) => self.error(error_text),
                 NetMessage::Downloaded { target_layer_uid, data, is_area } => {
                     let object_count = data.nodes.len() + data.ways.len() + data.relations.len();
-                    match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)) {
+                    let may_join = |layer: &crate::app::Layer| crate::connection::may_mix(layer.dataset.origin(), data.origin());
+                    match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)).filter(|layer| may_join(layer)) {
                         Some(layer) => {
                             let was_saved = !layer.unsaved();
                             let merge = layer.dataset.merge(&data, None);
@@ -252,7 +298,11 @@ impl App {
                         }
                         None => {
                             let layer_number = self.layers.len() + 1;
-                            self.add_layer(tr!("OSM Data {number}", number = layer_number), data, None, None);
+                            let layer_name = match data.origin() {
+                                osm::Origin::Server(_) if !self.net.server.is_openstreetmap() => tr!("{server}, data {number}", server = self.net.server.name, number = layer_number),
+                                _ => tr!("OSM Data {number}", number = layer_number),
+                            };
+                            self.add_layer(layer_name, data, None, None);
                             if self.layers.len() == 1 && !is_area {
                                 self.zoom_data();
                             }
@@ -266,6 +316,8 @@ impl App {
                 NetMessage::Uploaded { layer_uid, uploaded } => {
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
                         layer.dataset.pending_changeset = None;
+                        // what was drawn here has this server's numbers now
+                        layer.dataset.server = Some(self.net.server.identity());
                         match layer.dataset.apply_diff(&uploaded.diff) {
                             Ok(()) => {
                                 // the next changeset names only the imagery used from now on
@@ -288,13 +340,14 @@ impl App {
                 NetMessage::Unknown { layer_uid, unknown } => {
                     if let Some(layer) = self.layers.iter_mut().find(|layer| layer.uid == layer_uid) {
                         layer.dataset.pending_changeset = Some(unknown.changeset);
+                        layer.dataset.server = Some(self.net.server.identity());
                         // makes the layer unsaved: the block reaches the file (save, autosave) and survives a restart
                         layer.dataset.version += 1;
                     }
                     self.error(tr!(
                         "Upload outcome unknown: {error}. Check {url} before uploading again (otherwise objects may be duplicated).",
                         error = unknown,
-                        url = format!("{}/changeset/{}", self.net.server.web, unknown.changeset)
+                        url = self.net.server.page(&format!("changeset/{}", unknown.changeset))
                     ));
                 }
                 NetMessage::History { kind, id, versions } => self.history = Some(HistoryWindow { kind, id, versions }),
@@ -323,14 +376,14 @@ impl App {
     /// Downloads `bbox_wgs84` ([minlon, minlat, maxlon, maxlat]) into the active layer or a new one.
     pub fn download_area(&mut self, ctx: &egui::Context, bbox_wgs84: [f64; 4], new_layer: bool) {
         let area_square_degrees = (bbox_wgs84[2] - bbox_wgs84[0]) * (bbox_wgs84[3] - bbox_wgs84[1]);
-        if area_square_degrees > api::MAX_AREA {
+        if area_square_degrees > self.net.server.limits.area {
             return self.error(tr!(
                 "Area too large for the API ({area} square degrees, max {max}): zoom in before downloading",
                 area = i18n::format_decimal(area_square_degrees, 2),
-                max = i18n::format_decimal(api::MAX_AREA, 2)
+                max = i18n::format_decimal(self.net.server.limits.area, 2)
             ));
         }
-        let target_layer_uid = if new_layer { None } else { self.layer().map(|layer| layer.uid.clone()) };
+        let target_layer_uid = self.download_target(new_layer).map(|layer| layer.uid.clone());
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
         self.net.spawn(ctx, tr!("Downloading…"), move || match api::download(&server, token.as_deref(), bbox_wgs84) {
             Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: true },
@@ -340,7 +393,7 @@ impl App {
 
     /// Downloads objects by id (remote control `load_object`, Download Object), into the active layer or a new one.
     pub fn load_objects(&mut self, ctx: &egui::Context, objects: Vec<(osm::Kind, i64)>, new_layer: bool, relation_members: bool) {
-        let target_layer_uid = if new_layer { None } else { self.layer().map(|layer| layer.uid.clone()) };
+        let target_layer_uid = self.download_target(new_layer).map(|layer| layer.uid.clone());
         self.load_objects_into(ctx, objects, target_layer_uid, relation_members);
     }
 
@@ -355,6 +408,9 @@ impl App {
 
     /// Downloads the members of the selected relations into the active layer (JOSM's "Download members").
     pub fn download_members(&mut self, ctx: &egui::Context) {
+        if self.active.is_some() && !self.layer_is_of_this_server() {
+            return;
+        }
         let Some(layer) = self.layer() else { return };
         let relations: Vec<(osm::Kind, i64)> =
             layer.selection.iter().filter(|prim| matches!(prim, osm::Primitive::Relation(_))).map(|&prim| (osm::Kind::Relation, layer.dataset.meta(prim).id)).filter(|&(_, id)| id > 0).collect();
@@ -367,6 +423,9 @@ impl App {
     /// Downloads again the areas the active layer holds (JOSM's Update Data): changes made on the server
     /// since show now, and objects edited on both sides open the conflict dialog.
     pub fn update_data(&mut self, ctx: &egui::Context) {
+        if self.active.is_some() && !self.layer_is_of_this_server() {
+            return;
+        }
         let Some(layer) = self.layer() else { return };
         if layer.dataset.bounds.is_empty() {
             return self.info(tr!("This layer has no downloaded area: use Update Selection"));
@@ -380,7 +439,7 @@ impl App {
                 [west, south, east, north]
             })
             .collect();
-        if bounds_wgs84.iter().any(|bbox| (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > api::MAX_AREA) {
+        if bounds_wgs84.iter().any(|bbox| (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > self.net.server.limits.area) {
             return self.error(tr!("An area of this layer is too large for the API: use Update Selection"));
         }
         let target_layer_uid = Some(layer.uid.clone());
@@ -393,6 +452,9 @@ impl App {
 
     /// Downloads again the selected objects already on the server (JOSM's Update Selection).
     pub fn update_selection(&mut self, ctx: &egui::Context) {
+        if self.active.is_some() && !self.layer_is_of_this_server() {
+            return;
+        }
         let Some(layer) = self.layer() else { return };
         let objects: Vec<(osm::Kind, i64)> = layer.selection.iter().map(|&prim| (prim.kind(), layer.dataset.meta(prim).id)).filter(|&(_, id)| id > 0).collect();
         if objects.is_empty() {
@@ -404,6 +466,9 @@ impl App {
 
     /// Fetches the history of the selected object and shows it.
     pub fn open_history(&mut self, ctx: &egui::Context) {
+        if self.active.is_some() && !self.layer_is_of_this_server() {
+            return;
+        }
         let Some(layer) = self.layer() else { return };
         let [prim] = layer.selection[..] else { return self.info(tr!("Select one object to see its history")) };
         let (kind, id) = (prim.kind(), layer.dataset.meta(prim).id);
@@ -423,7 +488,7 @@ impl App {
         let Some(history) = &self.history else { return };
         let mut open = true;
         let title = tr!("History of {kind} {id}", kind = history.kind.name(), id = history.id);
-        let web_url = format!("{}/{}/{}/history", self.net.server.web, history.kind.name(), history.id);
+        let web_url = self.net.server.page(&format!("{}/{}/history", history.kind.name(), history.id));
         dialog::window(ctx, "history", 620.0, DialogHeader::new(&title).icon(crate::icons::icon!("history"), dialog::ICON_BLUE), &mut open, |ui| {
             dialog::body(ui, |ui| {
                 let rows: Vec<[dialog::Cell; 4]> = history
@@ -475,8 +540,17 @@ impl App {
         if layer.dataset.changes().total() == 0 {
             return self.info(tr!("Nothing to upload in this layer"));
         }
+        let origin_unknown = match layer.dataset.origin() {
+            osm::Origin::New => false,
+            osm::Origin::Unknown => true,
+            osm::Origin::Server(origin) if origin == self.net.server.identity() => false,
+            osm::Origin::Server(_) => {
+                self.layer_is_of_this_server();
+                return;
+            }
+        };
         if self.net.token.is_none() {
-            self.info(tr!("Log in to OSM first"));
+            self.info(tr!("Log in to {server} first", server = self.net.server.name));
             return self.net.login(ctx);
         }
         let issues = osm::validate::validate(&layer.dataset, Some(&osm::validate::changed_scope(&layer.dataset)));
@@ -500,7 +574,9 @@ impl App {
             unknown_changeset_checked: false,
             issues,
             counts: layer.dataset.changes(),
-            problems: layer.dataset.upload_problems(),
+            origin_unknown,
+            origin_confirmed: false,
+            problems: layer.dataset.upload_problems(self.net.server.limits.way_nodes),
             change_lines: layer.dataset.change_list(),
             upload_despite_errors: false,
             comment_focused: false,
@@ -514,8 +590,12 @@ impl App {
         if self.net.automated && !self.net.server.is_local() {
             return self.error(tr!("Upload blocked: an automated run (--script, --screenshot) only uploads to a local server"));
         }
-        let (Some(layer), Some(token)) = (self.layer(), self.net.token.clone()) else { return };
-        let prepared = match api::Prepared::new(&layer.dataset) {
+        let server = self.net.server.clone();
+        let (Some(token), Some(layer)) = (self.net.token.clone(), self.layer_mut()) else { return };
+        if form.origin_unknown && form.origin_confirmed {
+            layer.dataset.server = Some(server.identity());
+        }
+        let prepared = match api::Prepared::new(&layer.dataset, &server) {
             Ok(prepared) => prepared,
             Err(e) => return self.error(tr!("Upload: {error}", error = format!("{e:#}"))),
         };
@@ -531,7 +611,6 @@ impl App {
         }
         self.net.last_comment = form.comment.clone();
         self.net.uploading = true;
-        let server = self.net.server.clone();
         let busy_text = tr!("Uploading {count} changes to {server}…", count = prepared.count, server = server.name);
         self.net.spawn(ctx, &busy_text, move || match api::upload(&server, &token, &prepared, &changeset_tags) {
             Ok(uploaded) => NetMessage::Uploaded { layer_uid, uploaded },
@@ -639,9 +718,14 @@ impl App {
                             }
                         });
                     }
+                    if form.origin_unknown {
+                        dialog::alert(ui, false, tr!("This layer does not say which server its data comes from"), |ui| {
+                            ui.checkbox(&mut form.origin_confirmed, tr!("I checked: it all comes from {server}", server = self.net.server.name));
+                        });
+                    }
                     if let Some(changeset) = unknown_changeset {
                         dialog::alert(ui, true, &tr!("The last upload (changeset {changeset}) has an unknown outcome", changeset = changeset), |ui| {
-                            ui.hyperlink_to(tr!("Check the changeset on the website"), format!("{}/changeset/{changeset}", self.net.server.web));
+                            ui.hyperlink_to(tr!("Check the changeset on the website"), self.net.server.page(&format!("changeset/{changeset}")));
                             ui.checkbox(&mut form.unknown_changeset_checked, tr!("I checked: this changeset is empty, I can upload again"));
                         });
                     }
@@ -686,6 +770,7 @@ impl App {
                     let errors = crate::validation::count(&form.issues).0;
                     let can_send = form.comment.trim().chars().count() >= 3
                         && form.problems.is_empty()
+                        && (!form.origin_unknown || form.origin_confirmed)
                         && (unknown_changeset.is_none() || form.unknown_changeset_checked)
                         && (errors == 0 || form.upload_despite_errors)
                         && match &form.review {

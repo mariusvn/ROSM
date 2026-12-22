@@ -54,7 +54,7 @@ impl App {
     pub fn open_download(&mut self) {
         let visible_bbox = self.view.visible();
         let visible_bbox_wgs84 = mercator_to_wgs84(visible_bbox);
-        let bbox_mercator = (area_square_degrees(visible_bbox_wgs84) <= api::MAX_AREA).then_some(visible_bbox);
+        let bbox_mercator = (area_square_degrees(visible_bbox_wgs84) <= self.net.server.limits.area).then_some(visible_bbox);
         let mut view = self.view.clone();
         // the small map starts a little further out, so the area shows with some context around it
         view.zoom_step = (view.zoom_step - 2).max(0);
@@ -67,7 +67,7 @@ impl App {
         let mut chosen_new_layer: Option<bool> = None;
         let mut close = false;
         let title = tr!("Download from {server}", server = self.net.server.name);
-        let target_layer_name = self.layer().map(|layer| layer.name.clone());
+        let target_layer_name = self.download_target(false).map(|layer| layer.name.clone());
         let (_, close_clicked) = dialog::modal(ctx, "download", 720.0, DialogHeader::new(&title).icon(crate::icons::icon!("download"), dialog::ICON_BLUE), |ui| {
             let area_ok = dialog::body(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
@@ -102,7 +102,7 @@ impl App {
                     }
                     Some(bbox_mercator) => {
                         let bbox_wgs84 = mercator_to_wgs84(bbox_mercator);
-                        let fits = area_square_degrees(bbox_wgs84) <= api::MAX_AREA;
+                        let fits = area_square_degrees(bbox_wgs84) <= self.net.server.limits.area;
                         // real surface, easier to judge than square degrees
                         let mercator_scale = osm::mercator_scale_factor([(bbox_mercator[0] + bbox_mercator[2]) / 2.0, (bbox_mercator[1] + bbox_mercator[3]) / 2.0]);
                         let area_km2 = (bbox_mercator[2] - bbox_mercator[0]) * (bbox_mercator[3] - bbox_mercator[1]) / (mercator_scale * mercator_scale) / 1e6;
@@ -120,7 +120,7 @@ impl App {
                                     (
                                         crate::icons::icon!("error"),
                                         dialog::ICON_RED,
-                                        tr!("{area} km², too large for the server ({max} square degrees at most)", area = area_text, max = i18n::format_decimal(api::MAX_AREA, 2)),
+                                        tr!("{area} km², too large for the server ({max} square degrees at most)", area = area_text, max = i18n::format_decimal(self.net.server.limits.area, 2)),
                                     )
                                 };
                                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
@@ -243,7 +243,7 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
         download.drag_start = None;
     }
     if let Some(bbox_mercator) = download.bbox_mercator {
-        let fits = area_square_degrees(mercator_to_wgs84(bbox_mercator)) <= api::MAX_AREA;
+        let fits = area_square_degrees(mercator_to_wgs84(bbox_mercator)) <= app.net.server.limits.area;
         let area_color = if fits { theme::ACCENT } else { theme::ERROR };
         painter.rect(to_screen_rect(&download.view, bbox_mercator), 0.0, area_color.gamma_multiply(0.18), Stroke::new(1.5_f32, area_color), StrokeKind::Middle);
     }
@@ -290,7 +290,7 @@ impl App {
             state.ids_text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|token| !token.is_empty()).map(crate::remote::parse_object).collect();
         let unreadable = parsed.contains(&None);
         let objects: Vec<(osm::Kind, i64)> = parsed.into_iter().flatten().collect();
-        let has_layer = self.layer().is_some();
+        let has_layer = self.download_target(false).is_some();
         let mut chosen_new_layer: Option<bool> = None;
         let mut close = false;
         let (_, close_clicked) = dialog::modal(ctx, "download_object", 460.0, DialogHeader::new(tr!("Download Object")).icon(crate::icons::icon!("download"), dialog::ICON_BLUE), |ui| {

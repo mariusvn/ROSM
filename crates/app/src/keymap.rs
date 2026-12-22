@@ -154,7 +154,7 @@ impl Action {
             Palette => "Command Palette…",
             Shortcuts => "Keyboard Shortcuts",
             Perf => "Performance Measurements",
-            Login => "Log in to OSM…",
+            Login => "Log in…",
             Logout => "Log out",
             Download => "Download…",
             DownloadNew => "Download Visible Area",

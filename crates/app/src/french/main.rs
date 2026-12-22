@@ -49,7 +49,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Join Node to Way", "Joindre le nœud à la way"),
     ("Unglue Ways", "Dégluer"),
     ("Simplify Way", "Simplifier la way"),
-    ("Logged out of OSM", "Déconnecté d'OSM"),
+    ("Logged out of {server}", "Déconnecté de {server}"),
     ("Preset {name}", "Preset {name}"),
     ("File", "Fichier"),
     ("Edit", "Édition"),

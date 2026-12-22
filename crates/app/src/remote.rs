@@ -3,7 +3,8 @@
 //! `/zoom` (left, right, top, bottom in degrees, `select=way123,node4`, `new_layer=true`); `/load_object`
 //! (`objects=w123,n4`); `/imagery` (`id` of the editor-layer-index, or a TMS or WMS `url`, last, as in JOSM; `title`,
 //! `max_zoom`); `/import` (`url` of an .osm file; `layer_name`; `upload_policy=never` or `layer_locked=true`: only
-//! shown). Any of them may carry `changeset_comment`, `changeset_hashtags`, `changeset_source` for the next upload.
+//! shown); `/landleft_connect` (`address` of a landleft server, http or https, and the `name` of its world): asks the
+//! user whether rosm should work on it. Any of them may carry `changeset_comment`, `changeset_hashtags`, `changeset_source` for the next upload.
 //! Off unless enabled in the preferences; listens on the loopback interface only.
 
 use crate::app::App;
@@ -26,6 +27,8 @@ pub enum Command {
     NamedImagery { id: String },
     /// `overlay_name`: data to look at only (a Tasking Manager task's boundary), shown under that name.
     Import { url: String, overlay_name: Option<String> },
+    /// Work on a private server, if the user accepts.
+    Connect { address: String, name: String },
 }
 
 /// Changeset tags to offer in the next upload form.
@@ -145,6 +148,11 @@ pub fn parse(target: &str) -> Result<Request, String> {
         "/import" => {
             let only_shown = parameter("upload_policy") == Some("never") || parameter("layer_locked") == Some("true");
             Command::Import { url: url()?, overlay_name: only_shown.then(|| text("layer_name").unwrap_or_else(|| "Remote data".to_string())) }
+        }
+        "/landleft_connect" => {
+            let (address, name) = (text("address").ok_or("missing parameter address")?, text("name").unwrap_or_default());
+            api::Server::private(&address, "", &name).map_err(|e| format!("address: {e}"))?;
+            Command::Connect { address, name }
         }
         _ => return Err(format!("unknown command {path}")),
     };
@@ -308,6 +316,7 @@ impl App {
                 }
                 Command::Import { url, overlay_name: Some(name) } => self.import_overlay(ctx, url, name),
                 Command::Import { url, overlay_name: None } => self.import_url(ctx, url),
+                Command::Connect { address, name } => self.ask_to_connect(address, name),
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
@@ -385,6 +394,18 @@ mod tests {
             parse("/import?new_layer=true&layer_name=Boundary%20for%20task%3A%201&layer_locked=true&download_policy=never&upload_policy=never&url=https%3A%2F%2Ft%2Fxml%2F%3Ftasks%3D1").unwrap().command,
             Command::Import { url: "https://t/xml/?tasks=1".into(), overlay_name: Some("Boundary for task: 1".into()) }
         );
+    }
+
+    #[test]
+    fn connection_requests() {
+        assert_eq!(
+            parse("/landleft_connect?address=http%3A%2F%2F127.0.0.1%3A8080&name=Languedoc%20%26%20co").unwrap().command,
+            Command::Connect { address: "http://127.0.0.1:8080".into(), name: "Languedoc & co".into() }
+        );
+        assert!(matches!(parse("/landleft_connect?address=https://maps.example.org/k/abc/api").unwrap().command, Command::Connect { name, .. } if name.is_empty()));
+        for refused in ["", "?name=x", "?address=", "?address=127.0.0.1:8080", "?address=file:///c:/x", "?address=javascript:alert(1)", "?address=http://openstreetmap.org%40evil.example", "?address=http://a%0Ab"] {
+            assert!(parse(&format!("/landleft_connect{refused}")).is_err(), "{refused}");
+        }
     }
 
     #[test]

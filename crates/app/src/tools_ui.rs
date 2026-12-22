@@ -195,7 +195,9 @@ impl App {
 
     /// Paste Relations: the objects of the last Copy that still exist in the active layer.
     fn paste_relations(&mut self) {
-        let copied_ids = self.clipboard.as_ref().map(|clip| clip.copied.clone()).unwrap_or_default();
+        // on another server the same numbers are other objects
+        let same_server = |clip: &&crate::app::Clip| self.layer().is_some_and(|layer| layer.dataset.server == clip.server);
+        let copied_ids = self.clipboard.as_ref().filter(same_server).map(|clip| clip.copied.clone()).unwrap_or_default();
         let copied: Vec<Primitive> = match self.layer() {
             Some(layer) => copied_ids.iter().filter_map(|&(kind, id)| layer.dataset.by_id(kind, id)).filter(|&prim| layer.dataset.is_live(prim)).collect(),
             None => Vec::new(),

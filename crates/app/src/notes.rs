@@ -158,7 +158,7 @@ impl App {
     /// The next click on the map places a new note.
     pub fn start_new_note(&mut self) {
         if self.net.token.is_none() {
-            return self.error(tr!("Log in to OSM first"));
+            return self.error(tr!("Log in to {server} first", server = self.net.server.name));
         }
         self.notes.open = None;
         self.notes.text.clear();
@@ -169,7 +169,7 @@ impl App {
     }
 
     fn send_note(&mut self, ctx: &egui::Context, send: impl FnOnce(&api::Server, &str) -> anyhow::Result<api::Note> + Send + 'static) {
-        let Some(token) = self.net.token.clone() else { return self.error(tr!("Log in to OSM first")) };
+        let Some(token) = self.net.token.clone() else { return self.error(tr!("Log in to {server} first", server = self.net.server.name)) };
         if self.net.automated && !self.net.server.is_local() {
             return self.error(tr!("Upload blocked: an automated run (--script, --screenshot) only uploads to a local server"));
         }

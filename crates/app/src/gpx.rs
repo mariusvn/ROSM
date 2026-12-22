@@ -61,11 +61,11 @@ impl App {
         let visible = self.view.visible();
         let ((south, west), (north, east)) = (osm::mercator_to_latlon([visible[0], visible[1]]), osm::mercator_to_latlon([visible[2], visible[3]]));
         let area_square_degrees = (east - west) * (north - south);
-        if area_square_degrees > api::MAX_AREA {
+        if area_square_degrees > self.net.server.limits.area {
             return self.error(tr!(
                 "Area too large for the API ({area} square degrees, max {max}): zoom in before downloading",
                 area = i18n::format_decimal(area_square_degrees, 2),
-                max = i18n::format_decimal(api::MAX_AREA, 2)
+                max = i18n::format_decimal(self.net.server.limits.area, 2)
             ));
         }
         let name = tr!("GPS traces {number}", number = self.gpx_layers.len() + 1);

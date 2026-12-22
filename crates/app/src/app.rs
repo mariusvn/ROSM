@@ -105,6 +105,8 @@ pub struct Clip {
     text: String,
     /// The copied objects themselves, for Paste Relations.
     pub(crate) copied: Vec<(osm::Kind, i64)>,
+    /// Whose numbers those of `copied` are.
+    pub(crate) server: Option<String>,
 }
 
 /// Full-width list row: label, and a weak note aligned right.
@@ -345,10 +347,10 @@ pub struct App {
     pub wmts_form: Option<crate::imagery_sources::WmtsForm>,
     /// Language saved in the settings, applied at the next start.
     pub(crate) language_at_next_start: i18n::Language,
-    /// OSM server saved in the settings ("" production, "dev:<client id>" the test server), used at the next start.
-    pub(crate) server_at_next_start: String,
-    /// The same setting as it was when rosm started.
-    pub(crate) server_at_start: String,
+    /// OSM server saved in the settings: the one in use, unless ROSM_SERVER names another.
+    pub(crate) server_choice: crate::connection::ServerChoice,
+    pub(crate) server_form: Option<crate::connection::ServerForm>,
+    pub(crate) connection_request: Option<crate::connection::ConnectionRequest>,
     /// Download dialog bookmarks: name, [min lon, min lat, max lon, max lat].
     pub(crate) download_bookmarks: Vec<(String, [f64; 4])>,
     /// Points of the measurement path (Mercator metres), kept across modes until reset, as the plugin's layer.
@@ -403,10 +405,11 @@ impl App {
             Default::default()
         });
         let saved_server = cc.storage.filter(|_| args.screenshot.is_none()).and_then(|storage| storage.get_string("osm_server"));
-        let server_at_next_start = saved_server.clone().unwrap_or_default();
-        let net = crate::net::Net::new(args.screenshot.is_some() || args.script.is_some(), saved_server);
+        let server_choice = crate::connection::ServerChoice::from_setting(&saved_server.unwrap_or_default(), api::token::load);
+        let net = crate::net::Net::new(&cc.egui_ctx, args.screenshot.is_some() || args.script.is_some(), &server_choice);
         let (loaded_sender, loaded_receiver) = channel();
-        let autosave_dir = dirs::data_dir().map(|data_dir| data_dir.join("rosm").join("autosave"));
+        // screenshot runs leave no layer of theirs for the user to recover
+        let autosave_dir = dirs::data_dir().filter(|_| args.screenshot.is_none()).map(|data_dir| data_dir.join("rosm").join("autosave"));
         // the first instance holds this lock for its whole life; a second one must not offer (and delete)
         // the autosaves of the first, which may still be running
         let instance_lock = dirs::data_dir().and_then(|data_dir| {
@@ -489,8 +492,9 @@ impl App {
             imagery_offset_dialog_open: false,
             custom_source_form: None,
             language_at_next_start: saved_language.unwrap_or_else(i18n::language),
-            server_at_start: server_at_next_start.clone(),
-            server_at_next_start,
+            server_choice,
+            server_form: None,
+            connection_request: None,
             download_bookmarks: Vec::new(),
             building_circle: false,
             measurement_path: Vec::new(),
@@ -726,6 +730,15 @@ impl App {
 
     /// Merges the layer `source` into `target` and closes `source` (JOSM's "Merge layer").
     pub fn merge_layer(&mut self, source: usize, target: usize) {
+        let (source_origin, target_origin) = (self.layers[source].dataset.origin(), self.layers[target].dataset.origin());
+        if !crate::connection::may_mix(source_origin, target_origin) {
+            let refusal = tr!(
+                "These layers cannot be merged: one comes from {source}, the other from {target}",
+                source = crate::connection::origin_name(source_origin),
+                target = crate::connection::origin_name(target_origin)
+            );
+            return self.error(refusal);
+        }
         let source_layer = self.layers.remove(source);
         let target = if target > source { target - 1 } else { target };
         let target_layer = &mut self.layers[target];
@@ -838,6 +851,7 @@ impl App {
             },
             text: tag_lines.join("\n"),
             copied: layer.selection.iter().map(|&prim| (prim.kind(), dataset.meta(prim).id)).collect(),
+            server: dataset.server.clone(),
         };
         // tags as text on the system clipboard, so they paste anywhere (and back with Ctrl+Shift+V)
         ctx.copy_text(clip.text.clone());
@@ -987,7 +1001,7 @@ impl App {
             Login => self.net.login(ctx),
             Logout => {
                 self.net.logout();
-                self.info(tr!("Logged out of OSM"));
+                self.info(tr!("Logged out of {server}", server = self.net.server.name));
             }
             Download => self.open_download(),
             DownloadObject => self.open_download_object(),
@@ -1907,6 +1921,7 @@ impl eframe::App for App {
             || self.wmts_form.is_some()
             || self.tool_dialog.is_some()
             || self.preferences_open
+            || self.connection_request.is_some()
             || self.quit_dialog_open
             || self.close_layer_dialog.is_some()
             || (!self.autosaves_to_recover.is_empty() && self.splash.is_none());
@@ -2001,6 +2016,7 @@ impl eframe::App for App {
         self.history_ui(&ctx);
         self.notes_ui(&ctx);
         self.preferences_ui(&ctx);
+        self.connection_dialog(&ctx);
         self.track_selection();
         self.track_imagery_used();
         self.imagery.end_frame();
@@ -2031,7 +2047,7 @@ impl eframe::App for App {
         storage.set_string("filters", self.filters_to_string());
         storage.set_string("favourite_presets", self.favourite_presets.join("\n"));
         storage.set_string("download_bookmarks", crate::download::bookmarks_to_string(&self.download_bookmarks));
-        storage.set_string("osm_server", self.server_at_next_start.clone());
+        storage.set_string("osm_server", self.server_choice.to_setting());
     }
 }
 

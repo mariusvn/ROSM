@@ -4,6 +4,7 @@
 mod app;
 mod carto_style;
 mod carto_symbols;
+mod connection;
 mod download;
 mod edit3d;
 mod polygons;
@@ -206,8 +207,8 @@ fn main() -> eframe::Result {
         // depth + stencil clip the partial-fill bands of areas (render.rs)
         depth_buffer: 24,
         stencil_buffer: 8,
-        // automated runs (checks) must not read or overwrite the user's saved layout
-        persistence_path: args.screenshot.as_ref().map(|_| std::env::temp_dir().join("rosm-check-state.ron")),
+        // automated runs (checks) must not read or overwrite the user's saved settings
+        persistence_path: automated.then(|| std::env::temp_dir().join("rosm-check-state.ron")),
         // On Windows, winit shows a hidden window when it creates it maximized, then eframe hides it again until
         // the first frame: a blink at every start. Create it unmaximized and maximize it at the first frame.
         window_builder: Some(Box::new(move |mut builder| {

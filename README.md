@@ -43,8 +43,12 @@ The project is young and nothing has been released as a stable version yet.
   ways losing nodes, removed tags, deletions, objects changed meanwhile: each must be confirmed), fills the
   changeset's source with the imagery used, and handles
   conflicts; it refuses to upload the same changeset twice.
+- **Private servers**: landleft or any other server with OSM's API 0.6, by its address (Edit → Preferences →
+  Connection, no restart). Each layer stays tied to the server its data comes from, in saved files and autosaves too,
+  and cannot be uploaded to another one.
 - **Remote control**: the JOSM protocol on port 8111 (`load_and_zoom`, `zoom`, `load_object`, `imagery`, `import`,
-  pre-filled changeset tags), so openstreetmap.org and HOT's Tasking Manager can open their work in rosm.
+  pre-filled changeset tags), so openstreetmap.org and HOT's Tasking Manager can open their work in rosm, and
+  `landleft_connect`, with which landleft asks to be the server rosm works on (rosm asks you first).
   Off by default: Edit → Preferences.
 - **Safety**: autosave, crash recovery and atomic saving.
 - **Languages**: English (default) and French, chosen in Edit → Preferences (applied at
@@ -108,7 +112,7 @@ rendering with OSM tiles, and a local fake OSM server to test uploads without to
 - `--bench file.osm`: measures loading, indexing and tessellation without opening a window.
 - `--screenshot out.png`, `--script "…"`: screenshots and simulated input for automated checks.
 - `ROSM_SERVER=http://127.0.0.1:9077`: uses a local server (`python tools/mock_osm.py`) instead of
-  openstreetmap.org.
+  openstreetmap.org, whatever the preferences say.
 
 ### Translations
 

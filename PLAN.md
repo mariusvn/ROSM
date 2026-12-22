@@ -441,6 +441,25 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 - 3D view: "Imagery on the ground" button: the shown imagery assembled over the ground square (at most about
   2048 px, tiles from the cache or downloaded) and drawn on the ground, darkened in the shadows.
 
+### Private servers (landleft): done
+- Edit → Preferences → Connection (`connection.rs`): openstreetmap.org, its test server, or a private one by its
+  address (`/api`, `/api/0.6` and landleft's personal addresses are understood). It is asked for its capabilities before
+  it is used, and the change needs no restart. `ROSM_SERVER` wins and cannot be changed while rosm runs. The key of a
+  personal address is kept in the system keychain, not in the settings, and never shown.
+- **Data and server stay together**: `osm::DataSet::server` holds the address the data was downloaded from, written in
+  .osm files and autosaves as the `server` attribute of `<osm>` (JOSM ignores it, and loses it). Upload, update, history
+  and merging refuse a layer of another server; a download into such a layer goes into a new one; `api::Prepared`
+  refuses too, before anything is sent. Layers with only new objects may go anywhere, and belong to the server of their
+  first upload. A file that does not say (JOSM, Overpass, earlier versions of rosm) needs a box ticked in the upload form.
+- Changing server replaces the whole `Net`: tokens, logins and downloads in progress cannot end up on the other server.
+- Limits (area of a download, nodes of a way, changes per changeset) come from the capabilities of private servers;
+  openstreetmap.org is not asked, and a missing or odd answer gives its limits.
+- Remote control: `/landleft_connect?address=<http or https address>&name=<name>` opens a question that shows the real
+  address; no request is sent before "Connect" is clicked, and no key accepts. Reply 200: the question was asked, not
+  accepted. The caller sees the acceptance as a request for its capabilities.
+- Known limits: a server is its address. Two worlds served in turn at one address are not told apart, and a server
+  whose address changes is another one for rosm: landleft should give each world an id in its capabilities.
+
 ### Stage 15 (imagery): done
 - WMS: templates with `{bbox}`, `{proj}`, `{width}`, `{height}`, drawn as 256 px tiles in EPSG:3857 (servers
   without EPSG:3857 are not usable). Imagery → "Add XYZ or WMS source…".
@@ -451,8 +470,7 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   first; TMS and EPSG:3857 WMS, no overlays, nothing marked without OSM permission or needing a key.
 - Built-in list: Esri World Imagery (Clarity) Beta added (in editor-layer-index, tracing allowed).
 - Download dialog bookmarks: save the chosen area under a name, pick it again, right-click to delete.
-- Preferences: OSM server (openstreetmap.org or the test server with its client id, at the next start;
-  ROSM_SERVER still wins), empty the tile cache, reload the imagery list.
+- Preferences: OSM server (see "Private servers" above), empty the tile cache, reload the imagery list.
 
 ### Stage 14 (daily comfort): done
 - Filters panel (Ctrl+Shift+F, toolbar funnel): searches in the Ctrl+F syntax that hide or grey out what they
@@ -523,7 +541,7 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   editor-layer-index `id`, or a TMS or WMS `url`, last), `/import` (an .osm file by http(s); with `upload_policy=never`
   or `layer_locked=true`, as the Tasking Manager's task boundary, it is shown like a GPX file: not edited nor uploaded);
   `changeset_comment`, `changeset_hashtags` and `changeset_source` fill the next upload form. CORS open as in
-  JOSM. Disabled in automated runs. Checked by unit tests and by replaying the Tasking Manager's requests.
+  JOSM. `/landleft_connect`: see "Private servers". Off in automated runs unless ticked there. Checked by unit tests and by replaying the Tasking Manager's requests.
 - Search (Ctrl+F): `key=value`, `key=*`, `key:text`, `type:`, `id:`, `new`, `modified`, `untagged`, `closed`,
   words, quotes, `-` and `OR`; replace, add to, remove from or find in the selection. No parentheses or regexes.
 - Preferences (Edit → Preferences…): language, map style, welcome card, remote control, where the keymap file is.
@@ -531,7 +549,7 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   (WiX) on Windows, `.app` + `.dmg` on macOS, neither signed nor notarised. The package version comes from
   `crates/app/Cargo.toml`, not from `VERSION`: bump both.
 - Not done: relation sorting and JOSM's member-connectivity column, extrude modes beyond these two (dual align,
-  new way), HTTPS on 8112, WMS imagery, preferences for imagery and the OSM server.
+  new way), HTTPS on 8112.
 
 ### Stage 9 (3D tools): done
 - "3D Building" panel (Windows, or Alt+Shift+B which opens quick input) on the selected buildings and parts,
