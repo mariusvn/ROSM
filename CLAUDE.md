@@ -66,7 +66,9 @@ graphify update .
 
 1. **Branch** from an up-to-date `main` before the first change: `git switch -c <kind>/<short-name>`
    (`fix/shared-segment-node`, `feature/hatch-downloaded-areas`). Commit there, one change per commit as usual.
-2. **Push the branch** (`git push -u origin <branch>`): CI runs on every push.
+2. **Push the branch** (`git push -u origin <branch>`): CI runs on every push, on Windows and Linux.
+   macOS is built only for tags and on demand; **it is not needed to merge**. To ask for it:
+   `gh workflow run ci.yml --ref <branch>` (add `-f runner=self-hosted` for our own Mac, if its runner is on).
 3. **Merge only when both hold**: the user has tried the change and said it is good, and CI is green on the
    branch's last commit (`gh run list --branch <branch>`, `gh run watch <id> --exit-status`).
 4. **Merge as a fast-forward, never a merge commit**: rebase the branch on `main` (`git fetch`,
@@ -90,7 +92,8 @@ Versions follow semver below 1.0: a patch (`0.2.0` → `0.2.1`) for fixes and sm
    tag (`git push`, `git push origin vX.Y.Z`). If the tag has to move to a later commit, `git tag -f -a` and
    `git push -f origin vX.Y.Z`.
 4. **Wait for CI** on the tag (`.github/workflows/ci.yml` runs on every push): `gh run list`, then
-   `gh run watch <id> --exit-status`. Both jobs (Windows, macOS) must pass; they build the installers.
+   `gh run watch <id> --exit-status`. All three jobs (Windows, macOS, Linux) must pass; they build the installers. A
+   macOS job "cancelled" had no Mac at GitHub: `gh run rerun <id> --failed`.
 5. **Download the installers** of that run: `gh run download <id> -D <scratch folder>`. Only two files go in
    the release: `rosm_X.Y.Z_x64_en-US.msi` (Windows) and `rosm_X.Y.Z_aarch64.dmg` (macOS), not the bare
    binaries.

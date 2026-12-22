@@ -1,11 +1,20 @@
 name: ci
-# started by hand (Run workflow): only the macOS job, on our own Mac, for when GitHub has no macOS runner free
-on: [push, pull_request, workflow_dispatch]
+# macOS is slow and GitHub often has no Mac free: it is built for tags (releases), or alone when started by hand
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: The Mac to use (GitHub's, or our own when GitHub has none free)
+        type: choice
+        options: [macos-latest, self-hosted]
+        default: macos-latest
 jobs:
   build:
     strategy:
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["self-hosted"]' || '["windows-latest", "macos-latest", "ubuntu-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.runner) || startsWith(github.ref, 'refs/tags/') && '["windows-latest", "macos-latest", "ubuntu-latest"]' || '["windows-latest", "ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       # actions/checkout cannot fetch a SHA-256 repository: plain git clone detects the object format
