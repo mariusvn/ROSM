@@ -191,7 +191,10 @@ impl App {
         });
         match (chosen_new_layer, download.bbox_mercator) {
             (Some(new_layer), Some(bbox_mercator)) => {
-                if download.zoom_after_download {
+                // the area proposed at first is the view itself: fitting it would zoom out for the margin
+                // (within 1 m: the Coordinates tab converts it to degrees and back)
+                let is_the_view = bbox_mercator.iter().zip(self.view.visible()).all(|(side, visible_side)| (side - visible_side).abs() < 1.0);
+                if download.zoom_after_download && !is_the_view {
                     self.view.fit(bbox_mercator);
                 }
                 self.download_area(ctx, mercator_to_wgs84(bbox_mercator), new_layer);
