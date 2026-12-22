@@ -6,9 +6,9 @@
     "semantic_hash": ""
   },
   "Cargo.toml": {
-    "mtime": 1797963616.4923477,
-    "seen": 1797964232.1367717,
-    "ast_hash": "6dc695660412bf17d07350507f6999ee",
+    "mtime": 1797969893.9313543,
+    "seen": 1797970125.9313564,
+    "ast_hash": "5e06d0b8042e2421df4e7a8ca6c8f56e",
     "semantic_hash": ""
   },
   "crates/app/Cargo.toml": {
@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/app.rs": {
-    "mtime": 1797962440.8955038,
-    "seen": 1797964232.1367786,
-    "ast_hash": "2127b3bd2b074f11d8d3da9f573e6cf0",
+    "mtime": 1797969639.14703,
+    "seen": 1797970125.93136,
+    "ast_hash": "15acfd6f4e7d2b1980e2668dfeb26ae6",
     "semantic_hash": ""
   },
   "crates/app/src/building3d.rs": {
@@ -78,9 +78,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/net.rs": {
-    "mtime": 1797962440.907046,
-    "seen": 1797964232.1368194,
-    "ast_hash": "dd49a84e94b3b01f388a497601fda3c5",
+    "mtime": 1797970113.54212,
+    "seen": 1797970125.9313855,
+    "ast_hash": "207d451589fcca080ed817be716cdc4d",
     "semantic_hash": ""
   },
   "crates/app/src/panels.rs": {
@@ -216,9 +216,9 @@
     "semantic_hash": ""
   },
   "PLAN.md": {
-    "mtime": 1797962440.9080527,
-    "seen": 1797964232.1368742,
-    "ast_hash": "24d9dc1ee2d117532b2cbd169b64abe7",
+    "mtime": 1797970077.3317232,
+    "seen": 1797970125.9314153,
+    "ast_hash": "87b802766c215ec95bb3013ae1a2fe73",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -252,9 +252,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/remote.rs": {
-    "mtime": 1797960129.9895813,
-    "seen": 1797961584.4732022,
-    "ast_hash": "001f1b8e06f6e9ea1ac6a947c45d464c",
+    "mtime": 1797969443.4869857,
+    "seen": 1797970125.9313922,
+    "ast_hash": "7406ca5c65b8c6df44be5f0fcbc3e98f",
     "semantic_hash": ""
   },
   ".github/ISSUE_TEMPLATE/bug_report.yml": {
@@ -378,9 +378,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/french/dialogs.rs": {
-    "mtime": 1797962440.907046,
-    "seen": 1797964232.136798,
-    "ast_hash": "0e88dd37b7406bf0a7523103fd4c60a6",
+    "mtime": 1797969368.7892036,
+    "seen": 1797970125.9313731,
+    "ast_hash": "5b931ee13c04a0729b9c1e2ec5ee05fd",
     "semantic_hash": ""
   },
   "crates/app/src/french/main.rs": {
@@ -402,9 +402,15 @@
     "semantic_hash": ""
   },
   "crates/app/src/connection.rs": {
-    "mtime": 1797962440.8932762,
-    "seen": 1797964232.136786,
-    "ast_hash": "e699a3a063fea765e690ac53c7f0f6df",
+    "mtime": 1797969611.143854,
+    "seen": 1797970125.9313662,
+    "ast_hash": "bb37f4811d7987c5042cb566d0bdc8db",
+    "semantic_hash": ""
+  },
+  "crates/app/src/app/test_app.rs": {
+    "mtime": 1797969462.8359833,
+    "seen": 1797970125.9313614,
+    "ast_hash": "ec634d1d1483936063bd6146d75ea9e9",
     "semantic_hash": ""
   }
 }
