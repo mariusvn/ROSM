@@ -94,7 +94,9 @@ fn header(ui: &mut Ui, head: &DialogHeader) -> bool {
         icons::paint(ui, icon.clone(), egui::pos2(title_x + 8.0, rect.center().y), 16.0, *color);
         title_x += 24.0;
     }
-    ui.painter().text(egui::pos2(title_x, rect.center().y), egui::Align2::LEFT_CENTER, head.title, theme::semibold(12.0), TITLE);
+    // a long title (a relation's name) stops before the ×
+    let title_painter = ui.painter().with_clip_rect(Rect::everything_left_of(rect.right() - 32.0).intersect(ui.clip_rect()));
+    title_painter.text(egui::pos2(title_x, rect.center().y), egui::Align2::LEFT_CENTER, head.title, theme::semibold(12.0), TITLE);
     head.close && {
         let close_rect = Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(24.0));
         icons::button_at(ui, close_rect, ui.id().with("dialog_close"), icons::icon!("close"), i18n::tr!("Close"), true, false).clicked()
@@ -123,7 +125,8 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
+            // the buttons' own height: a centred row would take all the height the window offers
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 24.0), egui::Layout::right_to_left(egui::Align::Center), add).inner
         });
     let rect = footer_response.response.rect;
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, ROW_LINE));

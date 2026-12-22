@@ -171,7 +171,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     for (_, error) in &app.filter_errors {
         crate::dialog::error_line(ui, error);
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button(tr!("Add filter")).clicked() {
             app.filters.push(Filter { text: String::new(), enabled: true, hide: true, inverted: false });
         }

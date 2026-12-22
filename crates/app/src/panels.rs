@@ -531,7 +531,7 @@ pub fn bottom_band(app: &mut App, ui: &mut Ui) {
 }
 
 fn footer_height(id: PanelId) -> f32 {
-    if matches!(id, PanelId::Layers | PanelId::Tags) { 34.0 } else { 0.0 }
+    if matches!(id, PanelId::Layers | PanelId::Tags | PanelId::Relations) { 34.0 } else { 0.0 }
 }
 
 /// While a title strip is dragged: the drop zones, the place it would go, and the move on release.
@@ -607,7 +607,7 @@ pub fn detached(app: &mut App, ctx: &egui::Context) {
         let mut window = egui::Window::new(id.title())
             .id(egui::Id::new(("panel", id as usize)))
             .open(&mut open)
-            .default_size([320.0, state.height])
+            .default_size([320.0, state.height + footer_height(id) + 34.0])
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(0));
         if let Some((_, position)) = new_window_position.filter(|placed| placed.0 == id) {
             window = window.current_pos(position);
@@ -653,10 +653,16 @@ fn window_contents(app: &mut App, ui: &mut Ui, id: PanelId) -> Option<Dock> {
         // fills the window as the user sized it: inside a scroll area it would grow without end
         panel_body(app, ui, id);
     } else {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        // the bars below get their height first, and content that is too wide is cut: the window would grow to fit
+        // both, at every frame
+        let available = ui.available_rect_before_wrap();
+        let mut body = ui.new_child(UiBuilder::new().max_rect(available).layout(egui::Layout::top_down(egui::Align::Min)));
+        body.set_clip_rect(ui.clip_rect().intersect(Rect::everything_left_of(available.right())));
+        egui::ScrollArea::vertical().max_height((available.height() - footer_height(id) - 34.0).max(40.0)).show(&mut body, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             panel_body(app, ui, id);
         });
+        ui.allocate_space(Vec2::new(available.width(), body.min_rect().height()));
     }
     panel_footer(app, ui, id);
     button_bar(ui, |ui| {

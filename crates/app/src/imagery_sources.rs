@@ -400,10 +400,12 @@ impl App {
             dialog::body(ui, |ui| {
                 dialog::label(ui, tr!("Server address (GetCapabilities)"));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut form.url).font(egui::TextStyle::Monospace).hint_text("https://data.geopf.fr/wmts").desired_width(ui.available_width() - 90.0));
-                    if ui.add_enabled(form.loading.is_none() && form.url.starts_with("http"), egui::Button::new(tr!("Read layers"))).clicked() {
-                        (form.loading, form.error, form.layers) = (Some(load_wmts(form.url.trim().to_string())), None, Vec::new());
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(form.loading.is_none() && form.url.starts_with("http"), egui::Button::new(tr!("Read layers"))).clicked() {
+                            (form.loading, form.error, form.layers) = (Some(load_wmts(form.url.trim().to_string())), None, Vec::new());
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut form.url).font(egui::TextStyle::Monospace).hint_text("https://data.geopf.fr/wmts").desired_width(ui.available_width()));
+                    });
                 });
                 if form.loading.is_some() {
                     dialog::hint(ui, tr!("Reading the server's layers…"));

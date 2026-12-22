@@ -756,7 +756,8 @@ impl App {
                         dialog::hint(ui, tr!("No differences: only the version number changed on the server."));
                     } else {
                         // one row per difference: click the side to keep
-                        egui::Grid::new("conflict_choices").num_columns(3).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
+                        let column_width = (ui.available_width() - 2.0 * 12.0) / 3.0;
+                        egui::Grid::new("conflict_choices").num_columns(3).max_col_width(column_width).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
                             dialog::label(ui, tr!("Key"));
                             dialog::label(ui, tr!("Yours{version}", version = version_suffix(mine)));
                             dialog::label(ui, tr!("Server{version}", version = version_suffix(theirs)));
