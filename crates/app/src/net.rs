@@ -122,11 +122,11 @@ pub struct Net {
 }
 
 impl Net {
-    /// Server from ROSM_SERVER, else from the preferences (`saved_choice`).
-    pub fn new(ctx: &egui::Context, automated: bool, saved_choice: &ServerChoice) -> Net {
+    /// Server from ROSM_SERVER, else from the preferences (`choice`).
+    pub fn new(ctx: &egui::Context, automated: bool, choice: &ServerChoice) -> Net {
         let fixed_server = crate::connection::server_of_environment();
         let server_is_fixed = fixed_server.is_some();
-        let server = fixed_server.or_else(|| saved_choice.server().ok()).unwrap_or_else(ServerChoice::openstreetmap);
+        let server = fixed_server.or_else(|| choice.server().ok()).unwrap_or_else(ServerChoice::openstreetmap);
         let mut net = Net::with_server(ctx, server, automated);
         net.server_is_fixed = server_is_fixed;
         if !net.server.is_openstreetmap() {
@@ -190,6 +190,15 @@ impl Net {
             let _ = sender.send(job());
             ctx.request_repaint();
         });
+    }
+
+    /// What the status bar says during a download: from where, unless it is openstreetmap.org.
+    fn downloading_text(&self) -> String {
+        if self.server.identity() == ServerChoice::openstreetmap().identity() {
+            tr!("Downloading…").to_string()
+        } else {
+            tr!("Downloading from {server}…", server = self.server.name)
+        }
     }
 
     pub fn login(&mut self, ctx: &egui::Context) {
@@ -299,7 +308,8 @@ impl App {
                         None => {
                             let layer_number = self.layers.len() + 1;
                             let layer_name = match data.origin() {
-                                osm::Origin::Server(_) if !self.net.server.is_openstreetmap() => tr!("{server}, data {number}", server = self.net.server.name, number = layer_number),
+                                // an imported file may come from another one
+                                osm::Origin::Server(mark) if !self.net.server.is_openstreetmap() && *mark == self.net.server.mark() => tr!("{server}, data {number}", server = self.net.server.name, number = layer_number),
                                 _ => tr!("OSM Data {number}", number = layer_number),
                             };
                             self.add_layer(layer_name, data, None, None);
@@ -329,11 +339,16 @@ impl App {
                                 self.last_autosave = f64::NEG_INFINITY;
                                 self.info(tr!("Uploaded: {count} objects, changeset {changeset}", count = uploaded.diff.len(), changeset = uploaded.changeset));
                             }
-                            Err(e) => self.error(tr!(
-                                "Uploaded (changeset {changeset}), but the server's reply could not be applied: {error}. Download the area again before continuing.",
-                                changeset = uploaded.changeset,
-                                error = e
-                            )),
+                            Err(e) => {
+                                // the changes still look unsent: as after an unknown outcome, they need a check to go again
+                                layer.dataset.pending_changeset = Some(uploaded.changeset);
+                                layer.dataset.version += 1;
+                                self.error(tr!(
+                                    "Uploaded (changeset {changeset}), but the server's reply could not be applied: {error}. Download the area again before continuing.",
+                                    changeset = uploaded.changeset,
+                                    error = e
+                                ));
+                            }
                         }
                     }
                 }
@@ -385,7 +400,7 @@ impl App {
         }
         let target_layer_uid = self.download_target(new_layer).map(|layer| layer.uid.clone());
         let (server, token) = (self.net.server.clone(), self.net.token.clone());
-        self.net.spawn(ctx, tr!("Downloading…"), move || match api::download(&server, token.as_deref(), bbox_wgs84) {
+        self.net.spawn(ctx, &self.net.downloading_text(), move || match api::download(&server, token.as_deref(), bbox_wgs84) {
             Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: true },
             Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
         });
@@ -405,7 +420,7 @@ impl App {
 
     fn fetch_objects(&mut self, ctx: &egui::Context, server: Server, objects: Vec<(osm::Kind, i64)>, target_layer_uid: Option<String>, relation_members: bool) {
         let token = self.net.token.clone();
-        self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_objects(&server, token.as_deref(), &objects, relation_members) {
+        self.net.spawn(ctx, &self.net.downloading_text(), move || match api::fetch_objects(&server, token.as_deref(), &objects, relation_members) {
             Ok(data) => NetMessage::Downloaded { target_layer_uid, data, is_area: false },
             Err(e) => NetMessage::Failed(tr!("Download: {error}", error = format!("{e:#}"))),
         });
@@ -616,6 +631,11 @@ impl App {
         };
         let layer_uid = layer.uid.clone();
         let layer_server = server.expecting(layer.dataset.server.as_ref());
+        if form.origin_unknown && layer_server.mark().world.is_none() {
+            // it did not say its world, or did not answer yet: kept, this mark could close the layer to it for good. The
+            // answer to the upload brings the right one
+            layer.dataset.server = None;
+        }
         let mut changeset_tags = vec![("comment".to_string(), form.comment.trim().to_string()), ("created_by".to_string(), format!("rosm {}", crate::VERSION))];
         let source = if self.net.auto_source { &form.automatic_source } else { &form.source };
         if !source.trim().is_empty() {
@@ -1152,6 +1172,38 @@ mod tests {
         assert_eq!((dataset.tag(node, "name"), dataset.tag(node, "shop")), (Some("mine"), Some("theirs")));
         assert_eq!(dataset.nodes[0].pos, server.nodes[0].pos);
         assert_eq!((dataset.nodes[0].meta.version, dataset.nodes[0].meta.modified), (3, true));
+    }
+
+    #[test]
+    fn a_server_that_has_not_answered_does_not_close_a_layer_to_itself() {
+        use crate::app::test_app::{Settings, TestApp};
+        // nothing listens there
+        let mut rosm = TestApp::start(&Settings::with_server("private:http://127.0.0.1:1\t\t"));
+        rosm.app.add_layer("From JOSM".into(), osm::read_osm("<osm><node id='1' action='modify' version='1' lat='1' lon='1'/></osm>").unwrap(), None, None);
+        rosm.app.net.token = Some("test".into());
+        rosm.app.open_upload(&rosm.ctx.clone());
+        let mut form = rosm.app.net.upload_form.take().unwrap();
+        assert!(form.origin_unknown);
+        form.origin_confirmed = true;
+        rosm.app.start_upload(&rosm.ctx.clone(), &form);
+        // marked with the address alone, it would be refused once the server says its world
+        assert!(rosm.app.net.uploading && rosm.app.layer().unwrap().dataset.server.is_none());
+    }
+
+    #[test]
+    fn an_accepted_upload_is_not_offered_again() {
+        use crate::app::test_app::{Settings, TestApp};
+        let mut rosm = TestApp::start(&Settings::default());
+        rosm.draw_node();
+        let layer_uid = rosm.app.layer().unwrap().uid.clone();
+        // accepted, with an answer that says nothing of the object sent
+        let uploaded = api::Uploaded { changeset: 42, diff: Vec::new(), server: rosm.app.net.server.mark() };
+        rosm.app.net.message_sender.send(NetMessage::Uploaded { layer_uid, uploaded }).unwrap();
+        rosm.frame(Vec::new());
+        assert!(rosm.screen().contains("Uploaded (changeset 42)"));
+        let layer = rosm.app.layer().unwrap();
+        // the upload form asks to check that changeset first, after a restart too
+        assert_eq!((layer.dataset.pending_changeset, layer.unsaved()), (Some(42), true));
     }
 
     #[test]

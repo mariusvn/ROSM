@@ -5,8 +5,12 @@
 //! What keeps data and servers together: each data set knows the server its objects come from (`osm::DataSet::server`,
 //! saved in .osm files and autosaves): the world that answered for landleft, the address for the others. `may_mix`
 //! decides what may join a layer; requests made for a layer name its world (`Server::expecting`), so that landleft
-//! refuses them if it serves another one now; `api::upload` sends nothing anywhere else. Changing server starts a new
-//! `Net`: answers still on their way from the old one are lost.
+//! refuses them if it serves another one now; `api::upload` sends nothing anywhere else. A layer drawn on a private
+//! server belongs to it from its first edit (`tie_new_layers`). Changing server starts a new `Net`: answers still on
+//! their way from the old one are lost.
+//!
+//! Only the preferences choose a server for good (`App::server_choice`, saved). One accepted from the remote control is
+//! used until rosm is closed (`App::choice_in_use`).
 
 use crate::app::App;
 use crate::dialog::{self, ButtonKind, DialogHeader};
@@ -171,20 +175,23 @@ impl ServerForm {
         form
     }
 
-    /// What is chosen, None when it is what rosm uses already.
-    fn new_choice(&self, current: &ServerChoice) -> Option<ServerChoice> {
+    /// What is chosen, None when rosm uses it already and will at the next start (`saved`).
+    fn new_choice(&self, in_use: &ServerChoice, saved: &ServerChoice) -> Option<ServerChoice> {
         let trimmed = |text: &str| text.trim().to_string();
         let choice = match self.kind {
             0 => ServerChoice::Production,
             1 => ServerChoice::Test { client_id: trimmed(&self.test_client_id) },
             _ => ServerChoice::Private { address: trimmed(&self.address), client_id: trimmed(&self.client_id), name: String::new() },
         };
-        let is_current = match (&choice, current) {
+        let is_in_use = match (&choice, in_use) {
             // shown without its key and its name
-            (ServerChoice::Private { address, client_id, .. }, ServerChoice::Private { client_id: current_id, .. }) => *address == current.shown_address() && client_id == current_id,
-            _ => choice == *current,
+            (ServerChoice::Private { address, client_id, .. }, ServerChoice::Private { client_id: id_in_use, .. }) => *address == in_use.shown_address() && client_id == id_in_use,
+            _ => choice == *in_use,
         };
-        (!is_current).then_some(choice)
+        if is_in_use {
+            return (in_use != saved).then(|| in_use.clone());
+        }
+        Some(choice)
     }
 }
 
@@ -207,14 +214,15 @@ impl App {
         self.splash = None;
     }
 
-    /// Goes to the server of `choice`, after asking it what it is unless it is openstreetmap.org.
-    fn start_connecting(&mut self, ctx: &egui::Context, choice: &ServerChoice) -> Step {
+    /// Goes to the server of `choice`, after asking it what it is unless it is openstreetmap.org. `for_good`: see
+    /// `use_server`.
+    fn start_connecting(&mut self, ctx: &egui::Context, choice: &ServerChoice, for_good: bool) -> Step {
         let mut server = match choice.server() {
             Ok(server) => server,
             Err(e) => return Step::Failed(format!("{e:#}")),
         };
         if server.is_openstreetmap() {
-            return self.use_server(ctx, choice.clone(), server, String::new());
+            return self.use_server(ctx, choice.clone(), server, String::new(), for_good);
         }
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
@@ -230,33 +238,39 @@ impl App {
     }
 
     /// Reads the answer of the server being checked, and goes to it if it is one.
-    fn follow_connecting(&mut self, ctx: &egui::Context, choice: Option<&ServerChoice>, step: Step) -> Step {
+    fn follow_connecting(&mut self, ctx: &egui::Context, choice: Option<&ServerChoice>, step: Step, for_good: bool) -> Step {
         let Step::Checking(receiver) = step else { return step };
         match (receiver.try_recv(), choice) {
-            (Ok(Ok((server, generator))), Some(choice)) => self.use_server(ctx, choice.clone(), server, generator),
+            (Ok(Ok((server, generator))), Some(choice)) => self.use_server(ctx, choice.clone(), server, generator, for_good),
             (Ok(Err(error)), _) => Step::Failed(error),
             (Err(std::sync::mpsc::TryRecvError::Empty), _) => Step::Checking(receiver),
             _ => Step::Asked,
         }
     }
 
-    /// Works with `server` from now on. Layers stay open and stay tied to their own server.
-    fn use_server(&mut self, ctx: &egui::Context, choice: ServerChoice, server: Server, generator: String) -> Step {
+    /// Works with `server` from now on, at the next start too if it is `for_good` (chosen in the preferences). Layers stay
+    /// open and stay tied to their own server.
+    fn use_server(&mut self, ctx: &egui::Context, choice: ServerChoice, server: Server, generator: String, for_good: bool) -> Step {
         if self.net.server_is_fixed || self.net.modal_open() {
             return Step::Asked;
         }
-        if let Some(key) = server.key().filter(|_| !self.net.automated) {
+        if let Some(key) = server.key().filter(|_| for_good && !self.net.automated) {
             // the settings do not hold it
             if let Err(e) = api::token::save(&server, key) {
                 return Step::Failed(format!("{e:#}"));
             }
         }
+        // what was drawn until now was drawn on the server being left
+        self.tie_new_layers();
         let net = Net::with_server(ctx, server, self.net.automated);
         self.net.cancel_login();
         let auto_source = self.net.auto_source;
         self.net = net;
         self.net.auto_source = auto_source;
-        self.server_choice = choice;
+        if for_good {
+            self.server_choice = choice.clone();
+        }
+        self.choice_in_use = choice;
         self.server_form = None;
         // these belong to the server just left
         self.notes.clear();
@@ -264,6 +278,48 @@ impl App {
         self.remote.pending_select.clear();
         self.info(tr!("rosm works on {server}", server = self.net.server.name));
         Step::Connected(generator)
+    }
+
+    /// A layer of new objects only belongs to the private server in use from its first edit there: nothing else would keep
+    /// an invented town from openstreetmap.org once rosm is back on it. Called at each frame, and before the server
+    /// changes or a layer is saved.
+    pub(crate) fn tie_new_layers(&mut self) {
+        let mark = (!self.net.server.is_openstreetmap()).then(|| self.net.server.mark());
+        for layer in &mut self.layers {
+            let was_edited = std::mem::replace(&mut layer.server_checked_version, layer.dataset.version) != layer.dataset.version;
+            let Some(mark) = &mark else { continue };
+            let needs_mark = match &layer.dataset.server {
+                None => was_edited,
+                // tied before the server had said its world
+                Some(tied) => tied.world.is_none() && mark.world.is_some() && tied.address == mark.address,
+            };
+            if needs_mark {
+                let previous = layer.dataset.server.take();
+                layer.dataset.server = if layer.dataset.origin() == Origin::New { Some(mark.clone()) } else { previous };
+            }
+        }
+    }
+
+    /// Before copied objects join the active layer: what comes from a private server may not enter data that can go to
+    /// openstreetmap.org. Says why not.
+    pub(crate) fn may_paste(&mut self, copied_from: Option<ServerMark>) -> bool {
+        let Some(source) = copied_from.filter(|mark| !is_openstreetmap(mark)) else { return true };
+        let on_private_server = !self.net.server.is_openstreetmap();
+        let Some(layer) = self.layer_mut() else { return true };
+        let is_possible = match layer.dataset.origin() {
+            Origin::Server(mark) => !is_openstreetmap(mark),
+            // `tie_new_layers` follows
+            Origin::New if on_private_server => true,
+            Origin::New if layer.dataset.nodes.iter().all(|node| node.meta.deleted) => {
+                layer.dataset.server = Some(source.clone());
+                true
+            }
+            _ => false,
+        };
+        if !is_possible {
+            self.error(tr!("These objects come from {origin}: they cannot be pasted into data for openstreetmap.org", origin = origin_name(Origin::Server(&source))));
+        }
+        is_possible
     }
 
     /// Whether the active layer can be updated from the server in use, as far as is known before asking it with
@@ -300,7 +356,7 @@ impl App {
             return;
         }
         let Some(mut request) = self.connection_request.take() else { return };
-        request.step = self.follow_connecting(ctx, Some(&request.choice), request.step);
+        request.step = self.follow_connecting(ctx, Some(&request.choice), request.step, false);
         let (mut connect, mut log_in, mut close) = (false, false, false);
         let current = self.net.server.name.clone();
         let has_other_layers = self.layers.iter().any(|layer| match layer.dataset.origin() {
@@ -330,6 +386,7 @@ impl App {
                     dialog::hint(ui, tr!("This personal address logs you in by itself."));
                 }
                 dialog::hint(ui, tr!("Your downloads and uploads will go there instead of {server}. Accept only if you know this server.", server = current));
+                dialog::hint(ui, tr!("This lasts until rosm is closed: only the preferences choose the server it starts with."));
                 if has_other_layers {
                     dialog::hint(ui, tr!("The layers already open stay tied to the server they come from."));
                 }
@@ -357,7 +414,7 @@ impl App {
             });
         });
         if connect {
-            request.step = self.start_connecting(ctx, &request.choice);
+            request.step = self.start_connecting(ctx, &request.choice, false);
         }
         if log_in {
             self.net.login(ctx);
@@ -373,11 +430,11 @@ impl App {
             dialog::hint(ui, tr!("{server}, set by ROSM_SERVER for this run", server = self.net.server.name));
             return;
         }
-        let mut form = self.server_form.take().unwrap_or_else(|| ServerForm::new(&self.server_choice));
+        let mut form = self.server_form.take().unwrap_or_else(|| ServerForm::new(&self.choice_in_use));
         let was_connected = matches!(form.step, Step::Connected(_));
-        form.step = self.follow_connecting(ui.ctx(), form.new_choice(&self.server_choice).as_ref(), form.step);
+        form.step = self.follow_connecting(ui.ctx(), form.new_choice(&self.choice_in_use, &self.server_choice).as_ref(), form.step, true);
         if !was_connected && matches!(form.step, Step::Connected(_)) {
-            form.address = self.server_choice.shown_address();
+            form.address = self.choice_in_use.shown_address();
         }
         // what is being checked does not change meanwhile
         ui.add_enabled_ui(!matches!(form.step, Step::Checking(_)), |ui| {
@@ -392,11 +449,11 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut form.client_id).hint_text(tr!("OAuth client id (landleft: leave empty)")).desired_width(320.0));
             }
         });
-        let choice = form.new_choice(&self.server_choice);
+        let choice = form.new_choice(&self.choice_in_use, &self.server_choice);
         let can_apply = choice.is_some() && !matches!(form.step, Step::Checking(_)) && !self.net.modal_open();
         ui.horizontal(|ui| {
             if dialog::button(ui, tr!("Use this server"), ButtonKind::Primary, can_apply).clicked() {
-                form.step = self.start_connecting(ui.ctx(), &choice.unwrap_or_default());
+                form.step = self.start_connecting(ui.ctx(), &choice.unwrap_or_default(), true);
             }
             if matches!(form.step, Step::Connected(_)) && self.net.token.is_none() && self.net.busy.is_none() && dialog::button(ui, tr!("Log in…"), ButtonKind::Plain, true).clicked() {
                 self.net.login(ui.ctx());
@@ -421,6 +478,246 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_app::{landleft, Settings, TestApp};
+    use crate::keymap::Action;
+
+    const WORLD: &str = "0123456789abcdef0123456789abcdef";
+
+    fn is_on_openstreetmap(rosm: &TestApp) -> bool {
+        rosm.app.net.server.api == "https://api.openstreetmap.org"
+    }
+
+    /// rosm on a private server chosen in its settings, which has said its world.
+    fn on_landleft() -> (TestApp, ServerMark) {
+        let (address, _) = landleft(WORLD);
+        let mut rosm = TestApp::start(&Settings::with_server(&private(&address, "Town").to_setting()));
+        while rosm.app.net.server.mark().world.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        rosm.frame(Vec::new());
+        let mark = rosm.app.net.server.mark();
+        (rosm, mark)
+    }
+
+    fn go_to_openstreetmap(rosm: &mut TestApp) {
+        rosm.app.use_server(&rosm.ctx.clone(), ServerChoice::Production, ServerChoice::openstreetmap(), String::new(), true);
+        assert!(is_on_openstreetmap(rosm));
+    }
+
+    fn upload_is_refused(rosm: &mut TestApp) -> bool {
+        // logged in: only the origin of the layer can stop it
+        rosm.app.net.token = Some("test".into());
+        rosm.app.run(&rosm.ctx.clone(), Action::Upload);
+        let refused = !rosm.app.net.modal_open();
+        assert_eq!(refused, api::Prepared::new(&rosm.app.layer().unwrap().dataset, &rosm.app.net.server).is_err());
+        refused
+    }
+
+    #[test]
+    fn starts_on_openstreetmap_unless_the_settings_say_otherwise() {
+        assert!(is_on_openstreetmap(&TestApp::start(&Settings::default())));
+        // empty, damaged, written by an earlier version
+        for setting in ["", " ", "\u{0}", "private", "private-key", "Private:http://a", "http://127.0.0.1:9077", "1", "{\"private\":1}"] {
+            let rosm = TestApp::start(&Settings::with_server(setting));
+            assert!(is_on_openstreetmap(&rosm) && rosm.app.server_choice == ServerChoice::Production, "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn an_unusable_private_server_is_announced() {
+        for setting in ["private:", "private:not an address\t\t", "private:ftp://a\t\t", "private-key:http://a b\t\tTown"] {
+            let mut rosm = TestApp::start(&Settings::with_server(setting));
+            assert!(is_on_openstreetmap(&rosm), "{setting:?}");
+            assert!(rosm.screen().contains("rosm works on openstreetmap.org: the private server of the preferences cannot be used"), "{setting:?}");
+            // as long as the user has not chosen, it is said again
+            assert!(rosm.restart().screen().contains("cannot be used"), "{setting:?}");
+        }
+        assert!(!TestApp::start(&Settings::default()).screen().contains("cannot be used"));
+    }
+
+    #[test]
+    fn a_request_does_nothing_without_a_click_and_lasts_until_rosm_closes() {
+        let (address, requests) = landleft(WORLD);
+        let mut rosm = TestApp::start(&Settings::default());
+        rosm.app.ask_to_connect(format!("{address}/k/sEcret/api"), "openstreetmap.org".into());
+        let screen = rosm.screen();
+        assert!(screen.contains(&address) && !screen.contains("sEcret"), "{screen}");
+        // typed for something else
+        for key in [egui::Key::Enter, egui::Key::Space, egui::Key::Y] {
+            rosm.frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert!(is_on_openstreetmap(&rosm) && requests.lock().unwrap().is_empty());
+        rosm.click("Refuse");
+        assert!(rosm.app.connection_request.is_none() && is_on_openstreetmap(&rosm) && requests.lock().unwrap().is_empty());
+
+        rosm.app.ask_to_connect(format!("{address}/k/sEcret/api"), "Town".into());
+        rosm.click("Connect");
+        rosm.wait_for("landleft answers there.");
+        assert_eq!(rosm.app.net.server.identity(), address);
+        assert!(!rosm.screen().contains("sEcret"));
+        assert!(is_on_openstreetmap(&rosm.restart()));
+    }
+
+    #[test]
+    fn the_preferences_choose_for_good_and_lead_back() {
+        let (address, _) = landleft(WORLD);
+        let mut rosm = TestApp::start(&Settings::default());
+        // accepted for this run, then kept
+        rosm.app.ask_to_connect(address.clone(), "Town".into());
+        rosm.click("Connect");
+        rosm.wait_for("landleft answers there.");
+        rosm.click("Later");
+        rosm.app.preferences_open = true;
+        rosm.click("Connection");
+        rosm.click("Use this server");
+        rosm.wait_for(&format!("rosm works on Town ({}) (landleft)", address.trim_start_matches("http://")));
+        let mut rosm = rosm.restart();
+        assert_eq!(rosm.app.net.server.identity(), address);
+        // the way back: one choice, one button
+        rosm.app.preferences_open = true;
+        rosm.click("Connection");
+        rosm.click("openstreetmap.org");
+        rosm.click("Use this server");
+        assert!(is_on_openstreetmap(&rosm));
+        assert!(is_on_openstreetmap(&rosm.restart()));
+    }
+
+    #[test]
+    fn leaving_a_server_accepted_for_this_run_keeps_the_saved_one() {
+        let (saved, _) = landleft(WORLD);
+        let (asked, _) = landleft("ffffffffffffffffffffffffffffffff");
+        let mut rosm = TestApp::start(&Settings::with_server(&private(&saved, "").to_setting()));
+        rosm.app.ask_to_connect(asked.clone(), String::new());
+        rosm.click("Connect");
+        rosm.wait_for("landleft answers there.");
+        assert_eq!(rosm.app.net.server.identity(), asked);
+        assert_eq!(rosm.restart().app.net.server.identity(), saved);
+    }
+
+    #[test]
+    fn a_file_does_not_change_the_server() {
+        let mut rosm = TestApp::start(&Settings::default());
+        let path = std::env::temp_dir().join(format!("rosm-test-{}-private.osm", std::process::id()));
+        std::fs::write(&path, format!("<osm version='0.6' server='http://127.0.0.1:1' world='{WORLD}'><node id='1' version='1' lat='1' lon='1'/></osm>")).unwrap();
+        // opened, then as the autosave of the last session
+        for uid in [None, Some("recovered".to_string())] {
+            rosm.app.open(&rosm.ctx.clone(), path.clone(), uid);
+            let layer_count = rosm.app.layers.len();
+            while rosm.app.layers.len() == layer_count {
+                rosm.frame(Vec::new());
+            }
+            assert!(is_on_openstreetmap(&rosm));
+            assert!(matches!(rosm.app.layer().unwrap().dataset.origin(), Origin::Server(_)));
+        }
+        std::fs::remove_file(path).unwrap();
+        assert!(is_on_openstreetmap(&rosm.restart()));
+    }
+
+    #[test]
+    fn a_private_server_is_named_when_downloading_and_uploading() {
+        let (mut rosm, _) = on_landleft();
+        let name = rosm.app.net.server.name.clone();
+        rosm.app.run(&rosm.ctx.clone(), Action::Download);
+        assert!(rosm.screen().contains(&format!("Download from {name}")));
+        rosm.click("Cancel");
+        rosm.app.download_area(&rosm.ctx.clone(), [0.0, 0.0, 0.1, 0.1], false);
+        assert_eq!(rosm.app.net.busy, Some(format!("Downloading from {name}…")));
+        rosm.wait_for("Downloaded: 1 objects");
+        rosm.draw_node();
+        assert!(!upload_is_refused(&mut rosm));
+        assert!(rosm.screen().contains(&format!("Upload to {name}")));
+        // nothing changes on openstreetmap.org
+        let mut rosm = TestApp::start(&Settings::default());
+        rosm.draw_node();
+        assert!(!upload_is_refused(&mut rosm));
+        assert!(rosm.screen().contains("Upload to openstreetmap.org"));
+        assert_eq!(rosm.app.layer().unwrap().dataset.server, None);
+    }
+
+    #[test]
+    fn what_is_drawn_on_a_private_server_never_goes_to_openstreetmap() {
+        let (mut rosm, mark) = on_landleft();
+        rosm.draw_node();
+        assert_eq!(rosm.app.layer().unwrap().dataset.server.as_ref(), Some(&mark));
+        assert!(!upload_is_refused(&mut rosm));
+        rosm.click("Cancel");
+        go_to_openstreetmap(&mut rosm);
+        assert!(upload_is_refused(&mut rosm));
+        // saved and opened again, as the autosave after a restart
+        let file = osm::write_osm(&rosm.app.layer().unwrap().dataset);
+        let mut rosm = rosm.restart();
+        rosm.app.add_layer("Recovered".into(), osm::read_osm(&file).unwrap(), None, None);
+        assert!(upload_is_refused(&mut rosm));
+        rosm.draw_node();
+        assert!(upload_is_refused(&mut rosm));
+    }
+
+    #[test]
+    fn a_layer_belongs_to_the_private_server_from_its_first_edit_there() {
+        // begun on openstreetmap.org, and left alone on the private server
+        let (address, _) = landleft(WORLD);
+        let server = Server::private(&address, "", "").unwrap();
+        let mut rosm = TestApp::start(&Settings::default());
+        rosm.draw_node();
+        rosm.app.use_server(&rosm.ctx.clone(), private(&address, ""), server.clone(), String::new(), false);
+        rosm.frame(Vec::new());
+        assert_eq!(rosm.app.layer().unwrap().dataset.server, None);
+        // the edit and the change of server in the same frame; the server has not said its world yet
+        rosm.app.ensure_layer();
+        let mut edit = rosm.app.layer_mut().unwrap().dataset.edit();
+        edit.add_node([0.0, 0.0], Default::default());
+        edit.commit("test");
+        go_to_openstreetmap(&mut rosm);
+        assert_eq!(rosm.app.layer().unwrap().dataset.server, Some(ServerMark { address: address.clone(), world: None }));
+        assert!(upload_is_refused(&mut rosm));
+        // once it has, the layer can still go there
+        api::capabilities(&server).unwrap();
+        rosm.app.use_server(&rosm.ctx.clone(), private(&address, ""), server.clone(), String::new(), false);
+        rosm.frame(Vec::new());
+        assert_eq!(rosm.app.layer().unwrap().dataset.server, Some(server.mark()));
+        assert!(!upload_is_refused(&mut rosm));
+    }
+
+    #[test]
+    fn copied_objects_of_a_private_server_stay_out_of_openstreetmap_data() {
+        let (mut rosm, mark) = on_landleft();
+        rosm.draw_node();
+        rosm.app.layer_mut().unwrap().selection = vec![osm::Primitive::Node(0)];
+        rosm.app.run(&rosm.ctx.clone(), Action::Copy);
+        go_to_openstreetmap(&mut rosm);
+        let mut paste_into = |data: &str| {
+            rosm.app.add_layer("Target".into(), osm::read_osm(data).unwrap(), None, None);
+            let count = rosm.app.layer().unwrap().dataset.nodes.len();
+            rosm.app.run(&rosm.ctx.clone(), Action::Paste);
+            let dataset = &rosm.app.layer().unwrap().dataset;
+            (dataset.nodes.len() - count, dataset.server.clone())
+        };
+        let numbered = "<node id='1' version='1' lat='1' lon='1'/></osm>";
+        let osm_org = ServerChoice::openstreetmap().mark();
+        assert_eq!(paste_into(&format!("<osm server='{}'>{numbered}", osm_org.address)), (0, Some(osm_org)));
+        assert_eq!(paste_into(&format!("<osm>{numbered}")), (0, None));
+        assert_eq!(paste_into("<osm><node id='-1' lat='1' lon='1'/></osm>"), (0, None));
+        // an empty layer takes them, and their server with them
+        assert_eq!(paste_into("<osm/>"), (1, Some(mark.clone())));
+        assert_eq!(paste_into(&format!("<osm server='{}' world='{WORLD}'>{numbered}", mark.address)), (1, Some(mark)));
+        // what comes from openstreetmap.org is pasted as before
+        rosm.app.clipboard.as_mut().unwrap().server = None;
+        rosm.app.add_layer("Target".into(), osm::read_osm(&format!("<osm>{numbered}")).unwrap(), None, None);
+        rosm.app.run(&rosm.ctx.clone(), Action::Paste);
+        assert_eq!(rosm.app.layer().unwrap().dataset.nodes.len(), 2);
+    }
+
+    #[test]
+    fn layers_of_two_servers_are_not_merged() {
+        let (mut rosm, _) = on_landleft();
+        rosm.draw_node();
+        go_to_openstreetmap(&mut rosm);
+        rosm.app.add_layer("Real".into(), osm::read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap(), None, None);
+        for (source, target) in [(0, 1), (1, 0)] {
+            rosm.app.merge_layer(source, target);
+            assert_eq!(rosm.app.layers.len(), 2);
+        }
+    }
 
     fn private(address: &str, name: &str) -> ServerChoice {
         ServerChoice::Private { address: address.into(), client_id: String::new(), name: name.into() }
@@ -447,7 +744,11 @@ mod tests {
         // gone from the keychain: the server stays, and asks for a login
         assert_eq!(ServerChoice::from_setting(&setting, |_| None).server().unwrap().key(), None);
         assert_eq!(ServerForm::new(&personal).address, "http://host:8080");
-        assert_eq!(ServerForm::new(&personal).new_choice(&personal), None);
+        assert_eq!(ServerForm::new(&personal).new_choice(&personal, &personal), None);
+        // used for this run only: the preferences can keep it, with its key, or leave it
+        assert_eq!(ServerForm::new(&personal).new_choice(&personal, &ServerChoice::Production), Some(personal.clone()));
+        let back = ServerForm { kind: 0, ..ServerForm::new(&personal) };
+        assert_eq!(back.new_choice(&personal, &ServerChoice::Production), Some(ServerChoice::Production));
     }
 
     #[test]

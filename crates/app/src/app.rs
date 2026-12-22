@@ -13,6 +13,9 @@ use osm::{ops, DataSet, Edit, Kind, Primitive};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+#[cfg(test)]
+pub(crate) mod test_app;
+
 pub struct Layer {
     pub uid: String,
     pub name: String,
@@ -28,6 +31,8 @@ pub struct Layer {
     pub imagery_used: Vec<String>,
     /// `dataset.version` when `imagery_used` was last updated.
     pub imagery_checked_version: u64,
+    /// `dataset.version` when `tie_new_layers` last looked for edits.
+    pub(crate) server_checked_version: u64,
 }
 
 impl Layer {
@@ -347,8 +352,11 @@ pub struct App {
     pub wmts_form: Option<crate::imagery_sources::WmtsForm>,
     /// Language saved in the settings, applied at the next start.
     pub(crate) language_at_next_start: i18n::Language,
-    /// OSM server saved in the settings: the one in use, unless ROSM_SERVER names another.
+    /// OSM server saved in the settings: the one rosm starts with.
     pub(crate) server_choice: crate::connection::ServerChoice,
+    /// The same, unless another one was accepted for this run or the saved one cannot be read (then openstreetmap.org).
+    /// ROSM_SERVER wins over both.
+    pub(crate) choice_in_use: crate::connection::ServerChoice,
     pub(crate) server_form: Option<crate::connection::ServerForm>,
     pub(crate) connection_request: Option<crate::connection::ConnectionRequest>,
     /// Download dialog bookmarks: name, [min lon, min lat, max lon, max lat].
@@ -406,7 +414,9 @@ impl App {
         });
         let saved_server = cc.storage.filter(|_| args.screenshot.is_none()).and_then(|storage| storage.get_string("osm_server"));
         let server_choice = crate::connection::ServerChoice::from_setting(&saved_server.unwrap_or_default(), api::token::load);
-        let net = crate::net::Net::new(&cc.egui_ctx, args.screenshot.is_some() || args.script.is_some(), &server_choice);
+        let unusable_server = server_choice.server().err();
+        let choice_in_use = if unusable_server.is_some() { Default::default() } else { server_choice.clone() };
+        let net = crate::net::Net::new(&cc.egui_ctx, args.screenshot.is_some() || args.script.is_some(), &choice_in_use);
         let (loaded_sender, loaded_receiver) = channel();
         // screenshot runs leave no layer of theirs for the user to recover
         let autosave_dir = dirs::data_dir().filter(|_| args.screenshot.is_none()).map(|data_dir| data_dir.join("rosm").join("autosave"));
@@ -493,6 +503,7 @@ impl App {
             custom_source_form: None,
             language_at_next_start: saved_language.unwrap_or_else(i18n::language),
             server_choice,
+            choice_in_use,
             server_form: None,
             connection_request: None,
             download_bookmarks: Vec::new(),
@@ -547,6 +558,9 @@ impl App {
         if !app.keymap.errors.is_empty() {
             app.error(tr!("keymap.txt: {errors}", errors = app.keymap.errors.join("; ")));
         }
+        if let Some(error) = unusable_server.filter(|_| !app.net.server_is_fixed) {
+            app.error(tr!("rosm works on openstreetmap.org: the private server of the preferences cannot be used ({error})", error = format!("{error:#}")));
+        }
         let automated = app.args.screenshot.is_some() || app.script.is_some();
         if !automated || app.args.splash {
             app.splash = Some(crate::splash::Splash::new(app.args.files.len(), app.splash_at_start || app.args.splash));
@@ -585,7 +599,7 @@ impl App {
         if dataset.missing_refs > 0 {
             self.error(tr!("{layer}: {count} nodes missing from the file were skipped: this layer cannot be uploaded", layer = name, count = dataset.missing_refs));
         }
-        self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true, imagery_used: Vec::new(), imagery_checked_version: version });
+        self.layers.push(Layer { uid, name, path, dataset, selection: Vec::new(), gpu: LayerGpu::default(), saved: version, autosaved: version, visible: true, imagery_used: Vec::new(), imagery_checked_version: version, server_checked_version: version });
         self.active = Some(self.layers.len() - 1);
     }
 
@@ -658,6 +672,7 @@ impl App {
     }
 
     fn save_layer(&mut self, layer_index: usize, ask_path: bool) -> bool {
+        self.tie_new_layers();
         let layer = &self.layers[layer_index];
         let path = match (&layer.path, ask_path) {
             (Some(path), false) => path.clone(),
@@ -869,7 +884,11 @@ impl App {
         if has_selection && self.clipboard.as_ref().is_none_or(|clip| clip.text != system_text) && !clipboard_tags(&system_text).is_empty() {
             return self.paste_tags(ctx);
         }
-        let Some(clip) = &self.clipboard else { return self.info(tr!("The clipboard is empty")) };
+        let Some(copied_from) = self.clipboard.as_ref().map(|clip| clip.server.clone()) else { return self.info(tr!("The clipboard is empty")) };
+        if !self.may_paste(copied_from) {
+            return;
+        }
+        let Some(clip) = &self.clipboard else { return };
         let target = self.map.mouse.unwrap_or(self.view.center);
         let (dx, dy) = (target[0] - clip.center[0], target[1] - clip.center[1]);
         let clip_nodes = clip.nodes.clone();
@@ -2005,6 +2024,7 @@ impl eframe::App for App {
             }
             self.perf = (frame_start.elapsed().as_secs_f32() * 1000.0, rebuilt_tiles);
         }
+        self.tie_new_layers();
         self.autosave(&ctx);
         if std::mem::take(&mut self.dump_requested) {
             self.print_state();

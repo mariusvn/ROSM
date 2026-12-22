@@ -446,6 +446,9 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   address (`/api`, `/api/0.6` and landleft's personal addresses are understood). It is asked for its capabilities before
   it is used, and the change needs no restart. `ROSM_SERVER` wins and cannot be changed while rosm runs. The key of a
   personal address is kept in the system keychain, not in the settings, and never shown.
+- **openstreetmap.org is the default**, and only the preferences choose another server for good. One accepted from the
+  remote control lasts until rosm is closed. A saved address that cannot be read is announced, and rosm works on
+  openstreetmap.org.
 - **Data and server stay together**: `osm::DataSet::server` says who gave the data: the world for landleft (the
   `Landleft-World` header of the very answer that brought it), the address for the others. It is written in .osm files
   and autosaves as the `server` and `world` attributes of `<osm>` (JOSM ignores them, and loses them). Upload, update,
@@ -454,14 +457,16 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 - Requests made for a layer name its world: landleft refuses them (421) if it serves another one now, and any answer that
   does not come from that world is refused here. An upload to a private server first reads its capabilities so, before
   anything is written. Two answers of different worlds never end up in one layer.
-- Layers with only new objects may go anywhere, and belong to the server of their first upload. A file that does not say
+- A layer with only new objects belongs to the private server on which it is first edited, so that an invented place can
+  never go to openstreetmap.org; drawn on openstreetmap.org, it may go anywhere until its first upload. Objects copied from
+  a private server are not pasted into data that may go to openstreetmap.org (tags copied as text are not followed). A file that does not say
   (JOSM, Overpass, earlier versions of rosm) is taken for openstreetmap.org's; a private server needs a box ticked in the
   upload form.
 - Changing server replaces the whole `Net`: tokens, logins and downloads in progress cannot end up on the other server.
 - Limits (area of a download, nodes of a way, changes per changeset) come from the capabilities of private servers;
   openstreetmap.org is not asked, and a missing or odd answer gives its limits.
 - Remote control: `/landleft_connect?address=<http or https address>&name=<name>` opens a question that shows the real
-  address; no request is sent before "Connect" is clicked, and no key accepts. Reply 200: the question was asked, not
+  address; no request is sent before "Connect" is clicked. Reply 200: the question was asked, not
   accepted. The caller sees the acceptance as a request for its capabilities.
 - Known limit: a server that does not say its world is its address: when that changes, it is another one for rosm.
 

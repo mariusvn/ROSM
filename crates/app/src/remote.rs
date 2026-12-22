@@ -409,6 +409,27 @@ mod tests {
     }
 
     #[test]
+    fn no_other_command_changes_the_server() {
+        use crate::app::test_app::{Settings, TestApp};
+        let mut rosm = TestApp::start(&Settings::default());
+        let (sender, receiver) = channel();
+        rosm.app.remote.receiver = Some(receiver);
+        // no download: it would go to openstreetmap.org
+        for target in ["/zoom?left=1&right=2&top=2&bottom=1&address=http://127.0.0.1:1&server=http://127.0.0.1:1", "/imagery?id=Bing&address=http://127.0.0.1:1", "/import?layer_locked=true&url=http://127.0.0.1:1/town.osm"] {
+            sender.send(parse(target)).unwrap();
+            rosm.frame(Vec::new());
+            assert!(rosm.app.connection_request.is_none() && rosm.app.net.server.name == "openstreetmap.org", "{target}");
+        }
+        // this one asks, and the next ones do not change the question
+        for name in ["first", "second"] {
+            sender.send(parse(&format!("/landleft_connect?address=http://127.0.0.1:1&name={name}"))).unwrap();
+        }
+        let screen = rosm.screen();
+        assert!(screen.contains("first (127.0.0.1:1) asks rosm to work on it.") && !screen.contains("second"), "{screen}");
+        assert_eq!(rosm.app.net.server.name, "openstreetmap.org");
+    }
+
+    #[test]
     fn answers_over_http() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
