@@ -561,8 +561,10 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 - "3D View" panel (Windows): on-demand offscreen wgpu rendering, 4× MSAA, sun shadows (2048 PCF shadow map),
   edges. Drag: rotate; right-click, middle-click or Shift+drag: pan; wheel: zoom;
   click: selects the building in 2D; double-click: frames the selection. The scene contains the buildings of
-  the 2D view and those of the selection, and follows the map when moving.
+  the 2D view, half a view more on each side, and those of the selection. Panning only moves the camera until the
+  view leaves that area; what hides or shapes a building is worked out again only after an edit.
 - Measured: `sample.osm` (153 buildings, 148 parts, 22,200 triangles) 14 ms the first time, 5 ms from the cache.
+  `jaques coeur.osm` (744 buildings and parts) with the 3D View open, 2560×1369: 37 → 3 ms CPU per frame while panning.
 - Not done: shadow and edge toggles in the interface (the code supports them), ground textured with imagery.
 
 ### Stage 7 (validation): done

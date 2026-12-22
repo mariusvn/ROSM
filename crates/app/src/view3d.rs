@@ -52,8 +52,8 @@ struct SceneKey {
     data_version: u64,
     any_part_hides_outline: bool,
     selection: Vec<Primitive>,
-    /// Visible area, rounded to 20 m so small pans do not rebuild.
-    area: [i64; 4],
+    /// Mercator box the buildings were taken from (`area_to_build`).
+    area: [f64; 4],
     preview: Option<(Vec<Primitive>, crate::building3d::Tags)>,
 }
 
@@ -86,19 +86,28 @@ pub struct View3d {
     build_millis: f32,
 }
 
+/// Area to build the scene for: the one already built while it holds the visible area, so panning only moves the
+/// camera; else the visible area and half of it more on each side. After a zoom in, a built area more than four
+/// times as wide as the view is given up: its far buildings would be drawn for nothing.
+fn area_to_build(built: Option<[f64; 4]>, visible: [f64; 4]) -> [f64; 4] {
+    let (width, height) = (visible[2] - visible[0], visible[3] - visible[1]);
+    let still_good = |area: &[f64; 4]| area[0] <= visible[0] && area[1] <= visible[1] && area[2] >= visible[2] && area[3] >= visible[3] && area[2] - area[0] <= width * 4.0;
+    built.filter(still_good).unwrap_or([visible[0] - width / 2.0, visible[1] - height / 2.0, visible[2] + width / 2.0, visible[3] + height / 2.0])
+}
+
 impl View3d {
     pub fn any_part_hides_outline(&self) -> bool {
         self.builder.any_part_hides_outline
     }
 
     fn rebuild(&mut self, app_layer: &crate::app::Layer, area: [f64; 4], preview: Option<(&[Primitive], &[(String, Option<String>)])>) -> bool {
-        let round_to_20m = |coordinate: f64| (coordinate / 20.0).round() as i64;
+        let area = area_to_build(self.scene_key.as_ref().map(|key| key.area), area);
         let key = SceneKey {
             layer: app_layer.uid.clone(),
             data_version: app_layer.dataset.version,
             any_part_hides_outline: self.builder.any_part_hides_outline,
             selection: app_layer.selection.clone(),
-            area: area.map(round_to_20m),
+            area,
             preview: preview.map(|(prims, tags)| (prims.to_vec(), tags.to_vec())),
         };
         if self.scene_key.as_ref() == Some(&key) {
@@ -233,7 +242,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
     let Some(layer_index) = app.active else {
         return centered_note(ui, i18n::tr!("No layer"));
     };
-    // the buildings of the 2D view, plus the selection's
+    // the buildings in and around the 2D view, plus the selection's
     let area = app.view.visible();
     let preview = app.editor3d.live(ui.ctx().cumulative_frame_nr());
     let view3d = &mut app.view3d;
@@ -435,6 +444,16 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_pans_keep_the_built_area() {
+        let built = area_to_build(None, [0.0, 0.0, 100.0, 60.0]);
+        assert_eq!(built, [-50.0, -30.0, 150.0, 90.0]);
+        assert_eq!(area_to_build(Some(built), [40.0, 20.0, 140.0, 80.0]), built);
+        assert_eq!(area_to_build(Some(built), [60.0, 0.0, 160.0, 60.0]), [10.0, -30.0, 210.0, 90.0]);
+        // zoomed in: only what is around the view
+        assert_eq!(area_to_build(Some(built), [0.0, 0.0, 20.0, 12.0]), [-10.0, -6.0, 30.0, 18.0]);
+    }
 
     #[test]
     fn light_projection() {

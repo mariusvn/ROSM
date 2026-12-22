@@ -129,6 +129,11 @@ struct CachedBuilding {
 #[derive(Default)]
 pub struct SceneBuilder {
     cache: AHashMap<Primitive, CachedBuilding>,
+    /// `DataSet::version` and `any_part_hides_outline` that `data_states` was worked out for.
+    data_states_key: Option<(u64, bool)>,
+    /// Of each building seen since: whether its parts hide it, and `data_signature`. Too slow to work out again
+    /// for every building each time the view moves.
+    data_states: AHashMap<Primitive, (bool, u64)>,
     /// Local frame origin (lat, lon), kept while the view stays near it.
     pub local: Option<mesher::Local>,
     layer: Option<String>,
@@ -144,6 +149,7 @@ impl SceneBuilder {
     pub fn build(&mut self, layer: &str, dataset: &DataSet, area: [f64; 4], selection: &[Primitive], preview: Option<(&[Primitive], &[(String, Option<String>)])>) -> Scene {
         if self.layer.as_deref() != Some(layer) {
             self.cache.clear();
+            self.data_states_key = None;
             self.local = None;
             self.layer = Some(layer.to_string());
         }
@@ -154,6 +160,11 @@ impl SceneBuilder {
             self.cache.clear();
         }
         let local = self.local.unwrap();
+        let data_states_key = Some((dataset.version, self.any_part_hides_outline));
+        if self.data_states_key != data_states_key {
+            self.data_states_key = data_states_key;
+            self.data_states.clear();
+        }
         let selected_set: AHashSet<Primitive> = selection.iter().copied().collect();
         let mut candidates = mesher::areas_in(dataset, area, |prim| mesher::is_candidate(dataset, prim));
         let mut scene = Scene::default();
@@ -169,14 +180,13 @@ impl SceneBuilder {
         let mut drawn = Vec::with_capacity(candidates.len());
         for &prim in &candidates {
             let selected = is_selected(dataset, prim, &selected_set);
-            let hidden = self.hidden.contains(&prim) || mesher::hidden(dataset, prim, self.any_part_hides_outline);
+            let (hidden_by_parts, data_signature) =
+                *self.data_states.entry(prim).or_insert_with(|| (mesher::hidden(dataset, prim, self.any_part_hides_outline), data_signature(dataset, prim)));
+            let hidden = self.hidden.contains(&prim) || hidden_by_parts;
             let tag_overrides = preview.filter(|(previewed, _)| previewed.contains(&prim)).map(|(_, overrides)| overrides);
-            let mut building_signature = signature(dataset, prim, selected, hidden);
-            if let Some(overrides) = tag_overrides {
-                let mut hasher = ahash::AHasher::default();
-                (building_signature, overrides).hash(&mut hasher);
-                building_signature = hasher.finish();
-            }
+            let mut hasher = ahash::AHasher::default();
+            (data_signature, selected, hidden, tag_overrides).hash(&mut hasher);
+            let building_signature = hasher.finish();
             if self.cache.get(&prim).is_none_or(|cached| cached.signature != building_signature) {
                 let mut mesh = Mesh::default();
                 if !hidden {
@@ -236,8 +246,8 @@ fn is_selected(dataset: &DataSet, prim: Primitive, selected_set: &AHashSet<Primi
     }
 }
 
-/// Hash of what the geometry depends on: tags, node positions, selection, hidden, and the outline's tags for parts.
-fn signature(dataset: &DataSet, prim: Primitive, selected: bool, hidden: bool) -> u64 {
+/// Hash of the data the geometry depends on: tags, node positions, and the outline's tags for parts.
+fn data_signature(dataset: &DataSet, prim: Primitive) -> u64 {
     let mut hasher = ahash::AHasher::default();
     let hash_tags = |hasher: &mut ahash::AHasher, tagged: Primitive| {
         for &(key, value) in &dataset.tags(tagged).0 {
@@ -252,7 +262,6 @@ fn signature(dataset: &DataSet, prim: Primitive, selected: bool, hidden: bool) -
         }
     };
     hash_tags(&mut hasher, prim);
-    (selected, hidden).hash(&mut hasher);
     match prim {
         Primitive::Way(way) => hash_node_positions(&mut hasher, way),
         Primitive::Relation(relation) => {
@@ -377,7 +386,7 @@ mod tests {
 
     #[test]
     fn outline_hidden_by_a_partial_part_only_on_request() {
-        let dataset = osm::read_osm(
+        let mut dataset = osm::read_osm(
             "<osm><node id='1' version='1' lat='0' lon='0'/><node id='2' version='1' lat='0' lon='0.0004'/><node id='3' version='1' lat='0.0002' lon='0.0004'/><node id='4' version='1' lat='0.0002' lon='0'/>\
              <node id='5' version='1' lat='0.00005' lon='0.00005'/><node id='6' version='1' lat='0.00005' lon='0.0001'/><node id='7' version='1' lat='0.0001' lon='0.0001'/><node id='8' version='1' lat='0.0001' lon='0.00005'/>\
              <way id='10' version='1'><nd ref='1'/><nd ref='2'/><nd ref='3'/><nd ref='4'/><nd ref='1'/><tag k='building' v='yes'/></way>\
@@ -390,6 +399,12 @@ mod tests {
         scene_builder.any_part_hides_outline = true;
         let scene = scene_builder.build("t", &dataset, area, &[], None);
         assert_eq!((scene.buildings, scene.parts), (0, 1));
+        // an edit is seen even though the hidden outlines are remembered between builds
+        let mut edit = dataset.edit();
+        edit.set_tag(Primitive::Way(1), "building:part", None);
+        edit.commit("untag the part");
+        let scene = scene_builder.build("t", &dataset, area, &[], None);
+        assert_eq!((scene.buildings, scene.parts), (1, 0));
     }
 
     #[test]

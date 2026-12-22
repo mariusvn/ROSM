@@ -171,13 +171,16 @@ pub fn hidden(dataset: &DataSet, outline: Primitive, any_part_hides: bool) -> bo
         return true;
     }
     let Some(bbox) = dataset.prim_bbox(outline) else { return false };
+    let outline_footprints = footprints(dataset, outline);
+    let part_footprints: Vec<_> = parts.iter().flat_map(|&part| footprints(dataset, part)).collect();
+    let covers = |footprints: &[Vec<Vec<Point2>>], point: Point2| footprints.iter().any(|footprint| roofs::contains(footprint, point));
     let (mut samples_inside, mut samples_covered) = (0, 0);
     for i in 0..24 {
         for j in 0..24 {
             let sample = [bbox[0] + (bbox[2] - bbox[0]) * (i as f64 + 0.5) / 24.0, bbox[1] + (bbox[3] - bbox[1]) * (j as f64 + 0.5) / 24.0];
-            if contains(dataset, outline, sample) {
+            if covers(&outline_footprints, sample) {
                 samples_inside += 1;
-                if parts.iter().any(|&part| contains(dataset, part, sample)) {
+                if covers(&part_footprints, sample) {
                     samples_covered += 1;
                 }
             }
