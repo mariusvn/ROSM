@@ -1,17 +1,17 @@
 # Graph Report - rosm  (2026-12-22)
 
 ## Corpus Check
-- 92 files · ~275,416 words
+- 92 files · ~275,533 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: (none) 5, .osm 2, .hbs 1)
 
 ## Summary
-- 2677 nodes · 6812 edges · 129 communities (102 shown, 27 thin omitted)
+- 2677 nodes · 6851 edges · 129 communities (102 shown, 27 thin omitted)
 - Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 542 edges (avg confidence: 0.69)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `4d13fd8e`
+- Built from commit: `62d33c18`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -62,8 +62,9 @@
 - rosm
 - tools_ui.rs
 - rosm
-- hex_color
+- table
 - mesher.rs
+- Ui
 - Roof
 - crate osm (modèle, XML, commandes, undo, index spatial)
 - dialog.rs
@@ -85,7 +86,7 @@
 - osm_core.rs
 - osm_edit.rs
 - Kind
-- tags_bar
+- panels.rs
 - paint_text_fit
 - polygons.rs
 - .ui
@@ -101,7 +102,7 @@
 - Model
 - rasterize
 - suggestion.yml
-- Notes
+- Mode
 - screen_rect
 - SnapKind
 - Contributing to rosm
@@ -128,15 +129,14 @@
 - carto_style.rs
 - validation.rs
 - View3d
-- ButtonKind
+- .imagery_area_menu
 - Kind
 - Face
 - CrossingKind
-- ShownLayerClick
+- DialogHeader
 - notes.rs
 - b3d/src/lib.rs
 - Severity
-- MAP_IN_VIEW3D_PLACE
 - main.rs
 - preview.rs
 - read_osm
@@ -166,11 +166,11 @@
   crates/osm/src/join_areas.rs → crates/osm/src/lib.rs
 
 ## Import Cycles
+- 1-file cycle: `crates/app/src/icons.rs -> crates/app/src/icons.rs`
 - 1-file cycle: `crates/app/src/panels.rs -> crates/app/src/panels.rs`
 - 1-file cycle: `crates/app/src/splash_native.rs -> crates/app/src/splash_native.rs`
-- 1-file cycle: `crates/app/src/icons.rs -> crates/app/src/icons.rs`
-- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/map.rs -> crates/app/src/app.rs`
 - 2-file cycle: `crates/app/src/app.rs -> crates/app/src/panels.rs -> crates/app/src/app.rs`
+- 2-file cycle: `crates/app/src/app.rs -> crates/app/src/map.rs -> crates/app/src/app.rs`
 - 2-file cycle: `crates/osm/src/lib.rs -> crates/osm/src/xml.rs -> crates/osm/src/lib.rs`
 - 2-file cycle: `crates/b3d/src/lib.rs -> crates/b3d/src/s3db.rs -> crates/b3d/src/lib.rs`
 - 2-file cycle: `crates/osm/src/tag_checker.rs -> crates/osm/src/tag_checks.rs -> crates/osm/src/tag_checker.rs`
@@ -228,8 +228,8 @@ Cohesion: 0.12
 Nodes (11): bbox(), distinct_nodes(), edit_scope_rolls_back_changes_outside_it(), Member, merge_drag(), State, Node, Relation (+3 more)
 
 ### Community 11 - "UI Theme"
-Cohesion: 0.09
-Nodes (34): ACCENT, APP_BG, apply(), BAR, BORDER, DISABLED, ERROR, FIELD (+26 more)
+Cohesion: 0.08
+Nodes (35): ACCENT, APP_BG, apply(), BAR, BORDER, DISABLED, ERROR, FIELD (+27 more)
 
 ### Community 12 - "Point2"
 Cohesion: 0.11
@@ -241,11 +241,11 @@ Nodes (55): angle_difference(), appearance_row(), COMMON_SHAPE_COUNT, direction_
 
 ### Community 14 - "net.rs"
 Cohesion: 0.06
-Nodes (35): version(), change_counts(), ConflictState, differing_tag_keys(), geometry_signature(), geometry_summary(), history_changes(), history_lists_what_changed() (+27 more)
+Nodes (36): body(), version(), change_counts(), ConflictState, differing_tag_keys(), geometry_signature(), geometry_summary(), history_changes() (+28 more)
 
 ### Community 15 - "tr"
-Cohesion: 0.29
-Nodes (6): Section, .ALL, Connection, General, Imagery, Map
+Cohesion: 0.17
+Nodes (10): ButtonKind, Danger, Plain, Primary, Section, .ALL, Connection, General (+2 more)
 
 ### Community 17 - "render.rs"
 Cohesion: 0.12
@@ -257,7 +257,7 @@ Nodes (15): cross(), dot(), look_at(), normalize(), subtract(), area_to_build(),
 
 ### Community 19 - "filters.rs"
 Cohesion: 0.06
-Nodes (35): Active, ACTIVE, ANY_ACTIVE, App, Filter, level_includes(), levels(), levels_and_ranges() (+27 more)
+Nodes (34): Active, ACTIVE, ANY_ACTIVE, App, Filter, level_includes(), levels(), levels_and_ranges() (+26 more)
 
 ### Community 20 - "splash.rs"
 Cohesion: 0.07
@@ -324,16 +324,16 @@ Cohesion: 0.09
 Nodes (21): IssueCode, CrossingBuildings, CrossingHighwayRailway, CrossingHighways, CrossingHighwayWaterway, CrossingRailwayWaterway, DeprecatedTag, DuplicateNodes (+13 more)
 
 ### Community 38 - "TagsState"
-Cohesion: 0.15
+Cohesion: 0.14
 Nodes (9): cell_id(), complete(), CompletionKeys, down_picks_and_right_accepts_a_suggestion(), row_clicks_select_like_a_list(), tag_cell(), tag_row(), TagRow (+1 more)
 
 ### Community 39 - "App"
-Cohesion: 0.07
-Nodes (34): bottom_band(), column(), column_inner(), detached(), DISPLAY_ORDER, Dock, .ALL, Bottom (+26 more)
+Cohesion: 0.08
+Nodes (22): DISPLAY_ORDER, Dock, .ALL, Bottom, Float, Left, Right, Separate (+14 more)
 
 ### Community 40 - "imagery_sources.rs"
-Cohesion: 0.11
-Nodes (22): App, download_text(), ImageryIndex, Failed, Loaded, Loading, NotLoaded, index_keeps_tms_and_mercator_wms_covering_the_point() (+14 more)
+Cohesion: 0.18
+Nodes (16): download_text(), index_keeps_tms_and_mercator_wms_covering_the_point(), INDEX_MAX_AGE, INDEX_URL, IndexEntry, load_index(), load_wmts(), mercator_set() (+8 more)
 
 ### Community 41 - "viewport"
 Cohesion: 0.19
@@ -348,20 +348,20 @@ Cohesion: 0.20
 Nodes (10): AI-assisted development, Building and running, Contributing, <img src="crates/app/assets/logo/rosm-128.png" alt="" width="40" align="top"> rosm, Licence, Making 3D buildings has never been easier, Third-party content, Translations (+2 more)
 
 ### Community 44 - "tools_ui.rs"
-Cohesion: 0.07
-Nodes (21): Mode, Building, BuildingPart, Draw, Extrude, ImproveWay, Lasso, Measure (+13 more)
+Cohesion: 0.12
+Nodes (11): parse_coords(), SearchMode, Add, Remove, Replace, Within, ToolDialog, Coords (+3 more)
 
 ### Community 45 - "rosm"
 Cohesion: 0.29
 Nodes (6): Branches: work on a branch, fast-forward main, Bumping the version and publishing a release, Finding the files to change: use graphify, Language: everything is in English, Naming and comments, rosm
 
-### Community 46 - "hex_color"
-Cohesion: 0.25
-Nodes (6): alert(), Cell, hex_color(), segmented_switch(), table(), semibold()
-
 ### Community 47 - "mesher.rs"
 Cohesion: 0.23
 Nodes (16): courtyard_and_heights(), build(), EDGE, EDGE_SELECTED, heights(), hint(), local_for(), mix() (+8 more)
+
+### Community 48 - "Ui"
+Cohesion: 0.24
+Nodes (14): bottom_band(), button_bar(), column(), column_inner(), command_stack(), detached(), drop_overlay(), footer_height() (+6 more)
 
 ### Community 49 - "Roof"
 Cohesion: 0.12
@@ -399,13 +399,13 @@ Nodes (6): api, b3d, i18n, osm, presets, rosm
 Cohesion: 0.13
 Nodes (14): answers_over_http(), App, ChangesetTags, parse(), parse_object(), parse_objects(), parses_josm_commands(), parses_objects_and_urls() (+6 more)
 
-### Community 71 - "tags_bar"
-Cohesion: 0.40
-Nodes (6): apply_changes(), TagChange, Remove, Rename, Set, tags_bar()
+### Community 71 - "panels.rs"
+Cohesion: 0.13
+Nodes (26): describe(), apply_changes(), build_tag_vocabulary(), common_tag_value(), completions(), current_preset(), form_label(), group_path() (+18 more)
 
 ### Community 72 - "paint_text_fit"
-Cohesion: 0.19
-Nodes (22): body_font(), build_tag_vocabulary(), command_stack(), common_tag_value(), completions(), fit_text(), group_path(), imagery_row() (+14 more)
+Cohesion: 0.18
+Nodes (14): body_font(), fit_text(), imagery_row(), layers(), list_row(), paint_text_fit(), paint_visibility_checkbox(), shown_layer_row() (+6 more)
 
 ### Community 73 - "polygons.rs"
 Cohesion: 0.08
@@ -413,7 +413,7 @@ Nodes (39): area(), centroid(), difference(), difference_keeps_the_nodes_on_stra
 
 ### Community 74 - ".ui"
 Cohesion: 0.06
-Nodes (20): action_icon(), App, CustomSourceForm, file_name(), format_coordinate(), Layer, list_row(), Loaded (+12 more)
+Nodes (18): action_icon(), App, CustomSourceForm, file_name(), Layer, list_row(), Loaded, Data (+10 more)
 
 ### Community 75 - "download.rs"
 Cohesion: 0.18
@@ -432,8 +432,8 @@ Cohesion: 0.06
 Nodes (117): Edit, Primitive, Node, Relation, Way, Way, add_closed_way(), add_open_way() (+109 more)
 
 ### Community 79 - "relations.rs"
-Cohesion: 0.12
-Nodes (18): describe(), button_bar(), current_preset(), kind_count_label(), kind_with_id_label(), message(), prim_icon(), prim_row_label() (+10 more)
+Cohesion: 0.21
+Nodes (9): message(), prim_icon(), App, bar(), live_members(), new_member(), panel(), RelationEditor (+1 more)
 
 ### Community 80 - "re"
 Cohesion: 0.29
@@ -463,9 +463,9 @@ Nodes (3): rasterize(), render_loading_card(), sample()
 Cohesion: 0.15
 Nodes (12): description, label, body, attributes, id, type, validations, description (+4 more)
 
-### Community 87 - "Notes"
-Cohesion: 0.26
-Nodes (5): Note, a_note_read_again_replaces_the_one_held(), App, Notes, position()
+### Community 87 - "Mode"
+Cohesion: 0.15
+Nodes (11): format_coordinate(), Mode, Building, BuildingPart, Draw, Extrude, ImproveWay, Lasso (+3 more)
 
 ### Community 88 - "screen_rect"
 Cohesion: 0.40
@@ -528,8 +528,8 @@ Cohesion: 0.40
 Nodes (9): carto_way_style(), Cascade, cascade(), josm_way_style(), kv_style(), rgba(), solid_line(), WayStyle (+1 more)
 
 ### Community 109 - "Ui"
-Cohesion: 0.22
-Nodes (13): body(), DialogHeader, error_line(), footer(), frame(), header(), inside(), label() (+5 more)
+Cohesion: 0.17
+Nodes (15): alert(), button(), button_key(), error_line(), footer(), hex_color(), hint(), label() (+7 more)
 
 ### Community 111 - "post_note"
 Cohesion: 0.21
@@ -555,9 +555,9 @@ Nodes (10): LAND, POI_MINZOOM, RULES, TREE, WIDTHS, RULES, Cond, condition_holds
 Cohesion: 0.22
 Nodes (5): App, count(), detail(), panel(), Results
 
-### Community 118 - "ButtonKind"
+### Community 118 - ".imagery_area_menu"
 Cohesion: 0.28
-Nodes (8): button(), button_key(), ButtonKind, Danger, Plain, Primary, hint(), mark_invalid()
+Nodes (6): App, ImageryIndex, Failed, Loaded, Loading, NotLoaded
 
 ### Community 119 - "Kind"
 Cohesion: 0.18
@@ -571,13 +571,13 @@ Nodes (5): Face, Bottom, Top, Vertex, Wall
 Cohesion: 0.40
 Nodes (5): CrossingKind, Building, Railway, Road, Waterway
 
-### Community 122 - "ShownLayerClick"
-Cohesion: 0.50
-Nodes (4): ShownLayerClick, Name, Remove, Visibility
+### Community 122 - "DialogHeader"
+Cohesion: 0.52
+Nodes (6): DialogHeader, frame(), header(), inside(), modal(), window()
 
 ### Community 123 - "notes.rs"
-Cohesion: 0.15
-Nodes (10): action_label(), CLOSED_COLOUR, draw(), hover_text(), map_input(), MARKER_RADIUS, NewNote, Placing (+2 more)
+Cohesion: 0.11
+Nodes (15): Note, a_note_read_again_replaces_the_one_held(), action_label(), App, CLOSED_COLOUR, draw(), hover_text(), map_input() (+7 more)
 
 ### Community 124 - "b3d/src/lib.rs"
 Cohesion: 0.10
@@ -588,7 +588,7 @@ Cohesion: 0.50
 Nodes (3): Severity, Error, Warning
 
 ### Community 128 - "main.rs"
-Cohesion: 0.20
+Cohesion: 0.24
 Nodes (7): Args, bench(), logical_position(), main(), parse_args(), saved_maximized_inner_position(), START_MAXIMIZED
 
 ### Community 137 - "read_osm"
@@ -596,23 +596,23 @@ Cohesion: 0.15
 Nodes (21): mercator_to_latlon(), Node, actions_and_escaping(), escape_xml(), for_each_attribute(), missing_nodes_block_upload(), OpenPrimitive, Node (+13 more)
 
 ## Knowledge Gaps
-- **322 isolated node(s):** `Error`, `None`, `Circle`, `Square`, `Carto` (+317 more)
+- **322 isolated node(s):** `Plain`, `Primary`, `Danger`, `Shown`, `Greyed` (+317 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 775 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **27 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `DataSet` connect `validate.rs` to `labels.rs`, `osm/src/lib.rs`, `join_areas.rs`, `api/src/lib.rs`, `write_plan`, `osm/src/lib.rs`, `building3d.rs`, `net.rs`, `.layer`, `render.rs`, `filters.rs`, `sync.rs`, `map.rs`, `formats.rs`, `.layer`, `edit3d.rs`, `b3d/src/lib.rs`, `measurement.rs`, `status_and_body`, `App`, `Gesture`, `mesher.rs`, `paint_text_fit`, `.ui`, `Tags`, `Primitive`, `relations.rs`, `Point2`, `SnapKind`, `.build`, `plan_volume`, `review.rs`, `style.rs`, `upload`, `Stroke`, `b3d/src/lib.rs`, `read_osm`?**
-  _High betweenness centrality (0.201) - this node is a cross-community bridge._
+- **Why does `App` connect `.ui` to `labels.rs`, `Action Enum`, `building3d.rs`, `net.rs`, `tr`, `.layer`, `view3d.rs`, `filters.rs`, `splash.rs`, `map.rs`, `.layer`, `edit3d.rs`, `Keymap`, `gpx.rs`, `measurement.rs`, `TagsState`, `App`, `imagery_sources.rs`, `viewport`, `Gesture`, `tools_ui.rs`, `Ui`, `Kind`, `panels.rs`, `paint_text_fit`, `download.rs`, `Primitive`, `relations.rs`, `Map2d`, `Mode`, `imagery.rs`, `Ui`, `Session`, `validation.rs`, `View3d`, `.imagery_area_menu`, `Kind`, `notes.rs`, `main.rs`?**
+  _High betweenness centrality (0.211) - this node is a cross-community bridge._
 - **Are the 75 inferred relationships involving `DataSet` (e.g. with `add_geometry()` and `add_node()`) actually correct?**
   _`DataSet` has 75 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Error`, `None`, `Circle` to the rest of the system?**
+- **What connects `Plain`, `Primary`, `Danger` to the rest of the system?**
   _322 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `render3d.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.10804597701149425 - nodes in this community are weakly interconnected._
-- **Why does `App` connect `.ui` to `labels.rs`, `Action Enum`, `building3d.rs`, `net.rs`, `tr`, `.layer`, `view3d.rs`, `filters.rs`, `splash.rs`, `map.rs`, `.layer`, `edit3d.rs`, `Keymap`, `gpx.rs`, `measurement.rs`, `TagsState`, `App`, `imagery_sources.rs`, `viewport`, `Gesture`, `tools_ui.rs`, `Kind`, `tags_bar`, `paint_text_fit`, `download.rs`, `Primitive`, `relations.rs`, `Map2d`, `Notes`, `imagery.rs`, `Session`, `validation.rs`, `View3d`, `Kind`, `notes.rs`, `main.rs`?**
-  _High betweenness centrality (0.187) - this node is a cross-community bridge._
+- **Why does `DataSet` connect `validate.rs` to `labels.rs`, `osm/src/lib.rs`, `join_areas.rs`, `api/src/lib.rs`, `write_plan`, `osm/src/lib.rs`, `building3d.rs`, `net.rs`, `.layer`, `render.rs`, `filters.rs`, `sync.rs`, `map.rs`, `formats.rs`, `.layer`, `edit3d.rs`, `b3d/src/lib.rs`, `measurement.rs`, `status_and_body`, `Gesture`, `mesher.rs`, `panels.rs`, `.ui`, `Tags`, `Primitive`, `relations.rs`, `Point2`, `SnapKind`, `.build`, `plan_volume`, `review.rs`, `style.rs`, `upload`, `Stroke`, `b3d/src/lib.rs`, `read_osm`?**
+  _High betweenness centrality (0.157) - this node is a cross-community bridge._
 - **Are the 68 inferred relationships involving `Primitive` (e.g. with `join()` and `join_areas()`) actually correct?**
   _`Primitive` has 68 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Action Enum` be split into smaller, more focused modules?**
