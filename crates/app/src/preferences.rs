@@ -39,7 +39,8 @@ impl App {
             dialog::body(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     // tall enough for the longest section, so the window keeps its size from one section to the next
-                    ui.set_min_height(230.0);
+                    // (a maximum too: the separator takes all the height there is, so the window would grow at every frame)
+                    ui.set_height(230.0);
                     ui.vertical(|ui| {
                         ui.set_width(110.0);
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
