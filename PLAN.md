@@ -462,6 +462,9 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   a private server are not pasted into data that may go to openstreetmap.org (tags copied as text are not followed). A file that does not say
   (JOSM, Overpass, earlier versions of rosm) is taken for openstreetmap.org's; a private server needs a box ticked in the
   upload form.
+- The small map of the download dialog is the server's (`App::server_map`): `<address>/{z}/{x}/{y}.png` for landleft, with
+  the login if its map needs one, or the XYZ address typed in the preferences, which wins. These tiles are not kept on
+  disk, and are asked for again each time the dialog opens. OpenStreetMap's map otherwise.
 - Changing server replaces the whole `Net`: tokens, logins and downloads in progress cannot end up on the other server.
 - Limits (area of a download, nodes of a way, changes per changeset) come from the capabilities of private servers;
   openstreetmap.org is not asked, and a missing or odd answer gives its limits.

@@ -5,11 +5,11 @@ members = ["crates/presets", "crates/app", "crates/b3d"]
 # Shared with the suite's other programs, all pinned to the same commit. To work on both sides at once, build with
 # the local copy: see "Shared crates" in README.md.
 [workspace.dependencies]
-api = { git = "https://github.com/mariusvn/Casing", rev = "3a54bc8b07658ec34f255ea04d6eb55303a82f08" }
-i18n = { git = "https://github.com/mariusvn/Casing", rev = "3a54bc8b07658ec34f255ea04d6eb55303a82f08" }
+api = { git = "https://github.com/mariusvn/Casing", rev = "f64fdd8c937673770a7b064df970580776fadfcf" }
+i18n = { git = "https://github.com/mariusvn/Casing", rev = "f64fdd8c937673770a7b064df970580776fadfcf" }
 # josm-rules: JOSM's rules on deprecated and wrong tags, under the GPL (see NOTICE)
-osm = { git = "https://github.com/mariusvn/Casing", rev = "3a54bc8b07658ec34f255ea04d6eb55303a82f08", features = ["josm-rules"] }
-ui = { git = "https://github.com/mariusvn/Casing", rev = "3a54bc8b07658ec34f255ea04d6eb55303a82f08" }
+osm = { git = "https://github.com/mariusvn/Casing", rev = "f64fdd8c937673770a7b064df970580776fadfcf", features = ["josm-rules"] }
+ui = { git = "https://github.com/mariusvn/Casing", rev = "f64fdd8c937673770a7b064df970580776fadfcf" }
 
 [profile.dev]
 opt-level = 1

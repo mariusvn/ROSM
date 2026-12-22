@@ -10,6 +10,12 @@ const INDEX_URL: &str = "https://osmlab.github.io/editor-layer-index/imagery.geo
 /// The list changes a few times a month.
 const INDEX_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// Whether `imagery.rs` can draw this address, typed by the user: XYZ, TMS or WMS.
+pub fn is_tile_address(url: &str) -> bool {
+    let has_tile = url.contains("{z}") && url.contains("{x}") && (url.contains("{y}") || url.contains("{-y}"));
+    (url.starts_with("http://") || url.starts_with("https://")) && (has_tile || url.contains("{bbox}"))
+}
+
 /// One source of the editor-layer-index, usable for tracing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IndexEntry {

@@ -15,6 +15,8 @@
 use crate::app::App;
 use crate::dialog::{self, ButtonKind, DialogHeader};
 use crate::icons::icon;
+use crate::imagery::Source;
+use crate::imagery_sources::is_tile_address;
 use crate::net::Net;
 use api::Server;
 use i18n::tr;
@@ -31,11 +33,12 @@ pub enum ServerChoice {
     /// openstreetmap.org's test server, with the client id registered there.
     Test { client_id: String },
     /// landleft, or any OSM API. `address` may be a personal one, with its key.
-    Private { address: String, client_id: String, name: String },
+    /// `tiles`: XYZ address of its map, "" when unknown or when landleft gives its own.
+    Private { address: String, client_id: String, name: String, tiles: String },
 }
 
 impl ServerChoice {
-    /// "", "dev:<client id>" or "private:<address><Tab><client id><Tab><name>". The key of a personal address is a
+    /// "", "dev:<client id>" or "private:<address><Tab><client id><Tab><name><Tab><tiles>". The key of a personal address is a
     /// secret: the settings only say that there is one ("private-key:…"), and `saved_key` finds it in the keychain.
     pub fn from_setting(setting: &str, saved_key: impl FnOnce(&Server) -> Option<String>) -> ServerChoice {
         if let Some(client_id) = setting.strip_prefix("dev:") {
@@ -44,23 +47,23 @@ impl ServerChoice {
         let Some((kind, rest)) = setting.split_once(':').filter(|(kind, _)| matches!(*kind, "private" | "private-key")) else { return ServerChoice::Production };
         let mut fields = rest.split('\t').map(str::to_string);
         let mut field = || fields.next().unwrap_or_default();
-        let (mut address, client_id, name) = (field(), field(), field());
+        let (mut address, client_id, name, tiles) = (field(), field(), field(), field());
         if kind == "private-key" {
             if let Some(key) = Server::private(&address, "", "").ok().and_then(|server| saved_key(&server)) {
                 address = format!("{address}/k/{key}");
             }
         }
-        ServerChoice::Private { address, client_id, name }
+        ServerChoice::Private { address, client_id, name, tiles }
     }
 
     pub fn to_setting(&self) -> String {
         match self {
             ServerChoice::Production => String::new(),
             ServerChoice::Test { client_id } => format!("dev:{client_id}"),
-            ServerChoice::Private { client_id, name, .. } => {
+            ServerChoice::Private { client_id, name, tiles, .. } => {
                 let kind = if self.server().is_ok_and(|server| server.key().is_some()) { "private-key" } else { "private" };
                 let plain = |text: &str| text.replace(char::is_control, " ");
-                format!("{kind}:{}\t{}\t{}", self.shown_address(), plain(client_id), plain(name))
+                format!("{kind}:{}\t{}\t{}\t{}", self.shown_address(), plain(client_id), plain(name), plain(tiles))
             }
         }
     }
@@ -81,7 +84,7 @@ impl ServerChoice {
         match self {
             ServerChoice::Production => Ok(Self::openstreetmap()),
             ServerChoice::Test { client_id } => Ok(Server::dev(client_id)),
-            ServerChoice::Private { address, client_id, name } => Server::private(address, client_id, name),
+            ServerChoice::Private { address, client_id, name, .. } => Server::private(address, client_id, name),
         }
     }
 }
@@ -156,6 +159,7 @@ pub struct ServerForm {
     test_client_id: String,
     address: String,
     client_id: String,
+    tiles: String,
     step: Step,
 }
 
@@ -166,11 +170,11 @@ fn error_text(ui: &mut egui::Ui, error: &str) {
 
 impl ServerForm {
     pub fn new(current: &ServerChoice) -> ServerForm {
-        let mut form = ServerForm { kind: 0, test_client_id: String::new(), address: current.shown_address(), client_id: String::new(), step: Step::Asked };
+        let mut form = ServerForm { kind: 0, test_client_id: String::new(), address: current.shown_address(), client_id: String::new(), tiles: String::new(), step: Step::Asked };
         match current {
             ServerChoice::Production => {}
             ServerChoice::Test { client_id } => (form.kind, form.test_client_id) = (1, client_id.clone()),
-            ServerChoice::Private { client_id, .. } => (form.kind, form.client_id) = (2, client_id.clone()),
+            ServerChoice::Private { client_id, tiles, .. } => (form.kind, form.client_id, form.tiles) = (2, client_id.clone(), tiles.clone()),
         }
         form
     }
@@ -181,28 +185,56 @@ impl ServerForm {
         let choice = match self.kind {
             0 => ServerChoice::Production,
             1 => ServerChoice::Test { client_id: trimmed(&self.test_client_id) },
-            _ => ServerChoice::Private { address: trimmed(&self.address), client_id: trimmed(&self.client_id), name: String::new() },
+            _ => {
+                let (address, name) = match in_use {
+                    // shown without its key and its name: it keeps them
+                    ServerChoice::Private { address, name, .. } if self.address.trim() == in_use.shown_address() => (address.clone(), name.clone()),
+                    _ => (trimmed(&self.address), String::new()),
+                };
+                ServerChoice::Private { address, client_id: trimmed(&self.client_id), name, tiles: trimmed(&self.tiles) }
+            }
         };
-        let is_in_use = match (&choice, in_use) {
-            // shown without its key and its name
-            (ServerChoice::Private { address, client_id, .. }, ServerChoice::Private { client_id: id_in_use, .. }) => *address == in_use.shown_address() && client_id == id_in_use,
-            _ => choice == *in_use,
-        };
-        if is_in_use {
+        if choice == *in_use {
             return (in_use != saved).then(|| in_use.clone());
         }
         Some(choice)
     }
+
+    fn tiles_are_usable(&self) -> bool {
+        let tiles = self.tiles.trim();
+        self.kind != 2 || tiles.is_empty() || is_tile_address(tiles)
+    }
 }
 
 impl App {
+    /// The map of the private server in use: the address typed in the preferences, else landleft's own. None: it is not
+    /// known, or the server is openstreetmap.org.
+    pub(crate) fn server_map(&self) -> Option<Source> {
+        let server = &self.net.server;
+        if server.is_openstreetmap() {
+            return None;
+        }
+        let typed = match &self.choice_in_use {
+            ServerChoice::Private { tiles, .. } if !self.net.server_is_fixed && is_tile_address(tiles) => Some(tiles.clone()),
+            _ => None,
+        };
+        // the token is the server's: an address typed may lead elsewhere
+        let (url, max_zoom, token) = match typed {
+            Some(url) => (url, 19, None),
+            // only landleft says its world
+            None if server.mark().world.is_some() => (format!("{}/{{z}}/{{x}}/{{y}}.png", server.api), 20, self.net.token.clone().filter(|_| server.key().is_none())),
+            None => return None,
+        };
+        Some(Source { id: format!("server.{url}"), name: server.name.clone(), url, max_zoom, attribution: server.name.clone(), conns: 4, custom: false, live: true, token })
+    }
+
     /// `/landleft_connect` of the remote control: opens the question. Only one at a time, and it does not change under
     /// the user's pointer: the others are ignored.
     pub fn ask_to_connect(&mut self, address: String, name: String) {
         if self.connection_request.is_some() {
             return;
         }
-        let choice = ServerChoice::Private { address, client_id: String::new(), name };
+        let choice = ServerChoice::Private { address, client_id: String::new(), name, tiles: String::new() };
         // checked by `remote::parse` already
         let Ok(server) = choice.server() else { return };
         if self.net.server_is_fixed {
@@ -447,10 +479,17 @@ impl App {
             if form.kind == 2 {
                 ui.add(egui::TextEdit::singleline(&mut form.address).hint_text(tr!("Address, such as http://192.168.1.24:8080")).desired_width(320.0));
                 ui.add(egui::TextEdit::singleline(&mut form.client_id).hint_text(tr!("OAuth client id (landleft: leave empty)")).desired_width(320.0));
+                let tiles = ui.add(egui::TextEdit::singleline(&mut form.tiles).hint_text(tr!("Map tiles, XYZ address (landleft: leave empty)")).desired_width(320.0));
+                if form.tiles_are_usable() {
+                    dialog::hint(ui, tr!("Background of the download window, such as https://example.org/{z}/{x}/{y}.png"));
+                } else {
+                    dialog::mark_invalid(ui, &tiles);
+                    dialog::error_line(ui, tr!("Write an address such as https://example.org/{z}/{x}/{y}.png"));
+                }
             }
         });
         let choice = form.new_choice(&self.choice_in_use, &self.server_choice);
-        let can_apply = choice.is_some() && !matches!(form.step, Step::Checking(_)) && !self.net.modal_open();
+        let can_apply = choice.is_some() && form.tiles_are_usable() && !matches!(form.step, Step::Checking(_)) && !self.net.modal_open();
         ui.horizontal(|ui| {
             if dialog::button(ui, tr!("Use this server"), ButtonKind::Primary, can_apply).clicked() {
                 form.step = self.start_connecting(ui.ctx(), &choice.unwrap_or_default(), true);
@@ -720,16 +759,63 @@ mod tests {
     }
 
     fn private(address: &str, name: &str) -> ServerChoice {
-        ServerChoice::Private { address: address.into(), client_id: String::new(), name: name.into() }
+        ServerChoice::Private { address: address.into(), client_id: String::new(), name: name.into(), tiles: String::new() }
+    }
+
+    const TILES: &str = "https://tiles.example.org/{z}/{x}/{y}.png";
+
+    fn with_tiles(address: &str, tiles_address: &str) -> ServerChoice {
+        let mut choice = private(address, "");
+        if let ServerChoice::Private { tiles, .. } = &mut choice {
+            *tiles = tiles_address.into();
+        }
+        choice
+    }
+
+    #[test]
+    fn downloading_shows_the_map_of_the_server() {
+        let map_of = |rosm: &TestApp| rosm.app.server_map().map(|source| (source.url, source.token));
+        assert_eq!(map_of(&TestApp::start(&Settings::default())), None);
+
+        let (address, requests) = landleft(WORLD);
+        let mut rosm = TestApp::start(&Settings::with_server(&private(&address, "Town").to_setting()));
+        rosm.app.net.token = Some("sEcret".into());
+        while rosm.app.net.server.mark().world.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let landleft_map = format!("{address}/{{z}}/{{x}}/{{y}}.png");
+        assert_eq!(map_of(&rosm), Some((landleft_map, Some("sEcret".into()))));
+        rosm.app.run(&rosm.ctx.clone(), Action::Download);
+        let start = std::time::Instant::now();
+        while !requests.lock().unwrap().iter().any(|request| request.ends_with(".png")) {
+            assert!(start.elapsed().as_secs() < 20);
+            rosm.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!rosm.screen().contains("© OpenStreetMap contributors"));
+
+        // an address of the preferences wins, and does not get the token
+        rosm.app.choice_in_use = with_tiles(&address, TILES);
+        assert_eq!(map_of(&rosm), Some((TILES.into(), None)));
+        go_to_openstreetmap(&mut rosm);
+        assert_eq!(map_of(&rosm), None);
+
+        // a server that does not say its world is not landleft: its map is not guessed
+        let (other, _) = landleft("");
+        let mut rosm = TestApp::start(&Settings::default());
+        rosm.app.use_server(&rosm.ctx.clone(), private(&other, ""), Server::private(&other, "", "").unwrap(), String::new(), false);
+        api::capabilities(&rosm.app.net.server).unwrap();
+        assert_eq!(map_of(&rosm), None);
     }
 
     #[test]
     fn choices_survive_a_restart() {
         let no_key = |_: &Server| panic!("no key to look for");
-        for choice in [ServerChoice::Production, ServerChoice::Test { client_id: "id".into() }, private("http://127.0.0.1:8080", "Languedoc"), private("http://127.0.0.1:8080", "")] {
+        for choice in [ServerChoice::Production, ServerChoice::Test { client_id: "id".into() }, private("http://127.0.0.1:8080", "Languedoc"), private("http://127.0.0.1:8080", ""), with_tiles("http://127.0.0.1:8080", TILES)] {
             assert_eq!(ServerChoice::from_setting(&choice.to_setting(), no_key), choice);
         }
         // as earlier versions wrote them
+        assert_eq!(ServerChoice::from_setting("private:http://127.0.0.1:8080\t\tTown", no_key), private("http://127.0.0.1:8080", "Town"));
         assert_eq!(ServerChoice::from_setting("dev:", no_key), ServerChoice::Test { client_id: String::new() });
         assert_eq!(ServerChoice::from_setting("http://127.0.0.1:9077", no_key), ServerChoice::Production);
     }
@@ -747,6 +833,9 @@ mod tests {
         assert_eq!(ServerForm::new(&personal).new_choice(&personal, &personal), None);
         // used for this run only: the preferences can keep it, with its key, or leave it
         assert_eq!(ServerForm::new(&personal).new_choice(&personal, &ServerChoice::Production), Some(personal.clone()));
+        // another map for it: the key stays
+        let other_map = ServerForm { tiles: TILES.into(), ..ServerForm::new(&personal) }.new_choice(&personal, &personal).unwrap();
+        assert_eq!((other_map.server().unwrap().key(), other_map.to_setting().contains(TILES)), (Some("secret"), true));
         let back = ServerForm { kind: 0, ..ServerForm::new(&personal) };
         assert_eq!(back.new_choice(&personal, &ServerChoice::Production), Some(ServerChoice::Production));
     }

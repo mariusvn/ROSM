@@ -1332,9 +1332,7 @@ impl App {
                     });
                     ui.add_space(4.0);
                     dialog::hint(ui, tr!("Only add sources whose licence allows mapping for OSM."));
-                    let url = &form.url;
-                    let tile_template = url.contains("{z}") && url.contains("{x}") && (url.contains("{y}") || url.contains("{-y}"));
-                    !form.name.trim().is_empty() && url.starts_with("http") && (tile_template || url.contains("{bbox}")) && max_zoom_valid
+                    !form.name.trim().is_empty() && crate::imagery_sources::is_tile_address(form.url.trim()) && max_zoom_valid
                 });
                 dialog::footer(ui, |ui| {
                     cancel_clicked = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked() || ui.input(|input| input.key_pressed(Key::Escape));

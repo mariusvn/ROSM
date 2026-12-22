@@ -1,4 +1,4 @@
-//! "Download from OSM" dialog, as in JOSM: a small map on OpenStreetMap tiles where the area is
+//! "Download from OSM" dialog, as in JOSM: a small map (the server's own, else OpenStreetMap's) where the area is
 //! drawn with the mouse (or typed as coordinates), with the API size limit checked as it is drawn.
 
 use crate::app::App;
@@ -52,6 +52,10 @@ fn area_square_degrees(bbox_wgs84: [f64; 4]) -> f64 {
 
 impl App {
     pub fn open_download(&mut self) {
+        if let Some(server_map) = self.server_map() {
+            // it follows the edits: drawn again each time
+            self.imagery.forget(&server_map.id);
+        }
         let visible_bbox = self.view.visible();
         let visible_bbox_wgs84 = mercator_to_wgs84(visible_bbox);
         let bbox_mercator = (area_square_degrees(visible_bbox_wgs84) <= self.net.server.limits.area).then_some(visible_bbox);
@@ -205,15 +209,16 @@ impl App {
     }
 }
 
-/// The small map: OpenStreetMap tiles, areas already downloaded in the active layer, the chosen area.
+/// The small map: the server's tiles or OpenStreetMap's, areas already downloaded in the active layer, the chosen area.
 fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 300.0), Sense::click_and_drag());
     download.view.rect = rect;
     download.view.pixels_per_point = ui.ctx().pixels_per_point();
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::MAP_BG);
-    if let Some(osm_source) = app.imagery.sources.iter().position(|source| source.id == "osm") {
-        app.imagery.draw(ui.ctx(), &painter, &download.view, osm_source, 1.0);
+    let background = app.server_map().or_else(|| app.imagery.sources.iter().find(|source| source.id == "osm").cloned());
+    if let Some(background) = &background {
+        app.imagery.draw_source(ui.ctx(), &painter, &download.view, background, 1.0);
     }
     let to_screen_rect = |view: &View, bbox_mercator: [f64; 4]| Rect::from_two_pos(view.to_screen([bbox_mercator[0], bbox_mercator[1]]), view.to_screen([bbox_mercator[2], bbox_mercator[3]]));
     if let Some(layer) = app.layer() {
@@ -263,7 +268,7 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
     painter.rect_filled(help_rect, 2.0, Color32::from_rgba_unmultiplied(19, 21, 24, 217));
     painter.galley(help_rect.min + Vec2::new(6.0, 2.0), help_galley, theme::STATUS_TEXT);
     painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, crate::dialog::BOX_LINE), StrokeKind::Inside);
-    painter.text(rect.right_bottom() - Vec2::new(6.0, 4.0), egui::Align2::RIGHT_BOTTOM, tr!("© OpenStreetMap contributors"), egui::FontId::proportional(10.0), theme::WEAK);
+    painter.text(rect.right_bottom() - Vec2::new(6.0, 4.0), egui::Align2::RIGHT_BOTTOM, background.map(|source| source.attribution).unwrap_or_default(), egui::FontId::proportional(10.0), theme::WEAK);
     if response.hovered() && download.drag_start.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }

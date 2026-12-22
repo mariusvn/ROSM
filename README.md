@@ -46,6 +46,7 @@ The project is young and nothing has been released as a stable version yet.
 - **Private servers**: landleft or any other server with OSM's API 0.6, by its address (Edit → Preferences →
   Connection, no restart). Each layer stays tied to the server its data comes from, in saved files and autosaves too,
   and cannot be uploaded to another one. landleft's worlds are recognised wherever they are served.
+  The download window shows the server's own map: landleft's by itself, another one from its XYZ address.
 - **Remote control**: the JOSM protocol on port 8111 (`load_and_zoom`, `zoom`, `load_object`, `imagery`, `import`,
   pre-filled changeset tags), so openstreetmap.org and HOT's Tasking Manager can open their work in rosm, and
   `landleft_connect`, with which landleft asks to be the server rosm works on (rosm asks you first).
