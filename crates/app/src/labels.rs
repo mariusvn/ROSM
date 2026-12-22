@@ -103,6 +103,15 @@ fn poi_symbol(dataset: &DataSet, prim: Primitive) -> Option<(ImageSource<'static
     poi_for(&|key| dataset.tag(prim, key))
 }
 
+/// `poi_symbol` of the nodes met so far, kept while the data and the theme stay the same: looking a symbol up for
+/// every node on screen took most of the time of a frame.
+#[derive(Default)]
+pub struct SymbolCache {
+    /// Layer uid, `DataSet::version`, theme.
+    key: Option<(String, u64, crate::style::Theme)>,
+    symbols: ahash::AHashMap<Primitive, Option<(ImageSource<'static>, Color32)>>,
+}
+
 /// `poi_symbol` from a tag lookup (`tag_value(key)`), so objects that are not in a data set can use it.
 pub fn poi_for<'a>(tag_value: &dyn Fn(&str) -> Option<&'a str>) -> Option<(ImageSource<'static>, Color32)> {
     let rgb = Color32::from_rgb;
@@ -261,10 +270,15 @@ fn draw_wrapped_name(painter: &Painter, occupied: &mut OccupiedBoxes, top: Pos2,
     true
 }
 
-pub fn draw(painter: &Painter, view: &View, dataset: &DataSet) {
+pub fn draw(painter: &Painter, view: &View, layer: &crate::app::Layer, symbol_cache: &mut SymbolCache) {
+    let dataset = &layer.dataset;
     let metres_per_point = view.metres_per_point();
     if metres_per_point > LABEL_MAX_METRES_PER_POINT || crate::style::wireframe() {
         return;
+    }
+    let cache_key = Some((layer.uid.clone(), dataset.version, crate::style::theme()));
+    if symbol_cache.key != cache_key {
+        *symbol_cache = SymbolCache { key: cache_key, ..Default::default() };
     }
     let palette = label_palette();
     let visible_bbox = view.visible();
@@ -375,7 +389,7 @@ pub fn draw(painter: &Painter, view: &View, dataset: &DataSet) {
         if carto_theme && carto_min_zoom(dataset, prim) > zoom {
             continue;
         }
-        if let (true, Some((symbol, color))) = (show_icons, poi_symbol(dataset, prim)) {
+        if let (true, Some((symbol, color))) = (show_icons, symbol_cache.symbols.entry(prim).or_insert_with(|| poi_symbol(dataset, prim)).clone()) {
             if occupied.claim(Rect::from_center_size(center, Vec2::splat(16.0))) {
                 crate::icons::paint_with(painter, symbol, Rect::from_center_size(center, Vec2::splat(14.0)), color);
                 name_top = center + Vec2::new(0.0, 17.0);

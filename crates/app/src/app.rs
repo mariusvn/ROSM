@@ -321,6 +321,7 @@ pub struct App {
     pub favourite_presets: Vec<String>,
     /// Levels of the active layer for the level filter: layer uid, data version, levels.
     pub levels_cache: Option<(String, u64, Vec<String>)>,
+    pub symbol_cache: crate::labels::SymbolCache,
     /// How far the shown imagery shifts roofs from their base, once calibrated; saved with the settings.
     pub lean: Option<crate::lean::Lean>,
     /// The two clicks of a roof lean measure, while they are being made.
@@ -471,6 +472,7 @@ impl App {
             level_filter: None,
             favourite_presets: Vec::new(),
             levels_cache: None,
+            symbol_cache: Default::default(),
             lean: None,
             lean_pick: None,
             colour_pick: None,

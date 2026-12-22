@@ -1058,8 +1058,8 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         }
         painter.add(map2d.frame(render_state, &app.view, &layers));
     }
-    if let Some(layer) = app.layer().filter(|layer| layer.visible) {
-        crate::labels::draw(&painter, &app.view, &layer.dataset);
+    if let Some(layer) = app.active.map(|index| &app.layers[index]).filter(|layer| layer.visible) {
+        crate::labels::draw(&painter, &app.view, layer, &mut app.symbol_cache);
     }
     overlays(app, &painter, hover_pos);
     crate::lean::draw(app, &painter, hover_pos);
