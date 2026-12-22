@@ -1,5 +1,5 @@
 //! GPX files as layers that are only shown: tracks, routes and waypoints drawn under the data, never edited
-//! nor uploaded.
+//! nor uploaded. OSM data that must not be edited (a Tasking Manager task's boundary) is shown the same way.
 
 use crate::app::App;
 use crate::net::NetMessage;
@@ -23,6 +23,19 @@ pub struct GpxLayer {
 }
 
 impl GpxLayer {
+    /// The ways as lines, and the nodes of no way as points.
+    pub fn from_data(name: String, data: &osm::DataSet) -> GpxLayer {
+        let position = |node: u32| data.nodes[node as usize].pos;
+        let lines = data.ways.iter().filter(|way| way.nodes.len() > 1).map(|way| way.nodes.iter().map(|&node| position(node)).collect()).collect();
+        let mut in_a_way = vec![false; data.nodes.len()];
+        data.ways.iter().flat_map(|way| way.nodes.iter()).for_each(|&node| in_a_way[node as usize] = true);
+        let waypoints = (0..data.nodes.len() as u32)
+            .filter(|&node| !in_a_way[node as usize])
+            .map(|node| (position(node), data.tag(osm::Primitive::Node(node), "name").unwrap_or_default().to_string()))
+            .collect();
+        GpxLayer { name, visible: true, lines, waypoints }
+    }
+
     pub fn point_count(&self) -> usize {
         self.lines.iter().map(Vec::len).sum::<usize>() + self.waypoints.len()
     }
@@ -198,6 +211,19 @@ pub fn draw(painter: &egui::Painter, view: &View, layers: &[GpxLayer]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osm_data_as_an_overlay() {
+        let mut data = osm::DataSet::new();
+        let mut edit = data.edit();
+        let corners: Vec<u32> = [[0.0, 0.0], [9.0, 0.0], [9.0, 9.0]].map(|point| edit.add_node(point, Default::default())).to_vec();
+        edit.add_way([corners.clone(), vec![corners[0]]].concat(), Default::default());
+        edit.add_node([5.0, 5.0], Default::default());
+        edit.commit("add");
+        let overlay = GpxLayer::from_data("task".into(), &data);
+        assert_eq!(overlay.lines, [vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 0.0]]]);
+        assert_eq!(overlay.waypoints, [([5.0, 5.0], String::new())]);
+    }
 
     #[test]
     fn reads_tracks_routes_and_waypoints() {

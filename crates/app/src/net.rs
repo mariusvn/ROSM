@@ -23,6 +23,8 @@ pub enum NetMessage {
     History { kind: osm::Kind, id: i64, versions: Vec<api::HistoryVersion> },
     /// The public GPS traces of a downloaded area; `complete`: every point of the area is there.
     GpsTraces { layer: crate::gpx::GpxLayer, complete: bool },
+    /// Data only to look at (remote control).
+    Overlay(crate::gpx::GpxLayer),
     /// The notes of a downloaded area.
     Notes(Vec<api::Note>),
     /// A note created or changed here, as the server has it now.
@@ -252,6 +254,9 @@ impl App {
                                 self.zoom_data();
                             }
                             self.info(tr!("Downloaded: {count} objects", count = object_count));
+                            if let Some(refusal) = self.remote.imagery_refusal.take() {
+                                self.error(refusal);
+                            }
                         }
                     }
                 }
@@ -291,6 +296,11 @@ impl App {
                 }
                 NetMessage::History { kind, id, versions } => self.history = Some(HistoryWindow { kind, id, versions }),
                 NetMessage::GpsTraces { layer, complete } => self.gps_traces_received(layer, complete),
+                NetMessage::Overlay(overlay) => {
+                    // asked again for the same task: replaced
+                    self.gpx_layers.retain(|layer| layer.name != overlay.name);
+                    self.gpx_layers.push(overlay);
+                }
                 NetMessage::Notes(notes) => self.notes_received(notes),
                 NetMessage::Note(note) => self.note_sent(note),
                 NetMessage::Conflict { layer_uid, conflict, server_data } => {
@@ -436,6 +446,14 @@ impl App {
         if !open {
             self.history = None;
         }
+    }
+
+    /// Shows an .osm file from the web under the data, never edited nor uploaded (a Tasking Manager task's boundary).
+    pub fn import_overlay(&mut self, ctx: &egui::Context, url: String, name: String) {
+        self.net.spawn(ctx, tr!("Downloading…"), move || match api::fetch_url(&url) {
+            Ok(data) => NetMessage::Overlay(crate::gpx::GpxLayer::from_data(name, &data)),
+            Err(e) => NetMessage::Failed(tr!("Import: {error}", error = format!("{e:#}"))),
+        });
     }
 
     /// Opens an .osm file from the web as a new layer (remote control `import`).

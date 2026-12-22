@@ -516,11 +516,11 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 - Extrude mode (X): drag a way segment perpendicular to itself; on release two nodes are inserted (a lone
   segment becomes a closed rectangle). Ctrl+drag moves the segment instead. Distance shown in the status bar.
 - Remote control (Edit → Preferences, off by default): `127.0.0.1:8111`, JOSM's protocol. `/version`,
-  `/load_and_zoom` and `/zoom` (`select`, `new_layer`), `/load_object` (downloads and zooms), `/imagery` (TMS only,
-  `url` last and unencoded as the Tasking Manager sends it), `/import` (an .osm file by http(s));
+  `/load_and_zoom` and `/zoom` (`select`, `new_layer`), `/load_object` (downloads and zooms), `/imagery` (an
+  editor-layer-index `id`, or a TMS or WMS `url`, last), `/import` (an .osm file by http(s); with `upload_policy=never`
+  or `layer_locked=true`, as the Tasking Manager's task boundary, it is shown like a GPX file: not edited nor uploaded);
   `changeset_comment`, `changeset_hashtags` and `changeset_source` fill the next upload form. CORS open as in
-  JOSM. Disabled in automated runs. Checked by unit tests and a local HTTP round trip, not yet from
-  openstreetmap.org or the Tasking Manager.
+  JOSM. Disabled in automated runs. Checked by unit tests and by replaying the Tasking Manager's requests.
 - Search (Ctrl+F): `key=value`, `key=*`, `key:text`, `type:`, `id:`, `new`, `modified`, `untagged`, `closed`,
   words, quotes, `-` and `OR`; replace, add to, remove from or find in the selection. No parentheses or regexes.
 - Preferences (Edit → Preferences…): language, map style, welcome card, remote control, where the keymap file is.

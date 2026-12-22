@@ -329,8 +329,8 @@ pub struct WmtsForm {
 }
 
 impl App {
-    /// Imagery → "Imagery for this area": the index's sources covering the view centre, best first.
-    pub fn imagery_area_menu(&mut self, ui: &mut egui::Ui) {
+    /// Loads the index if it is not yet, and takes it in once read.
+    fn update_index(&mut self, ctx: &egui::Context) {
         if let ImageryIndex::Loading(receiver) = &self.imagery_index {
             if let Ok(result) = receiver.try_recv() {
                 self.imagery_index = match result {
@@ -338,12 +338,38 @@ impl App {
                     Err(error) => ImageryIndex::Failed(error),
                 };
             } else {
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
         if let ImageryIndex::NotLoaded = self.imagery_index {
             self.imagery_index = ImageryIndex::Loading(load_index());
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
+    }
+
+    /// The source with this editor-layer-index id. None while the index loads.
+    pub fn find_index_entry(&mut self, ctx: &egui::Context, id: &str) -> Option<Result<IndexEntry, String>> {
+        self.update_index(ctx);
+        match &self.imagery_index {
+            ImageryIndex::NotLoaded | ImageryIndex::Loading(_) => None,
+            ImageryIndex::Failed(error) => Some(Err(tr!("Imagery list unavailable: {error}", error = error))),
+            ImageryIndex::Loaded(entries) => {
+                let wanted_id = format!("eli.{id}");
+                Some(entries.iter().find(|entry| entry.id == wanted_id).cloned().ok_or_else(|| tr!("Imagery “{name}” is not available in rosm: choose another one in the Imagery menu", name = id)))
+            }
+        }
+    }
+
+    pub fn show_index_entry(&mut self, entry: &IndexEntry) {
+        let source_index = self.imagery.add_custom(&entry.name, &entry.url, entry.max_zoom);
+        self.imagery.sources[source_index].attribution = if entry.attribution.is_empty() { entry.name.clone() } else { entry.attribution.clone() };
+        self.imagery.active = Some(source_index);
+        self.imagery.visible = true;
+    }
+
+    /// Imagery → "Imagery for this area": the index's sources covering the view centre, best first.
+    pub fn imagery_area_menu(&mut self, ui: &mut egui::Ui) {
+        self.update_index(ui.ctx());
         match &self.imagery_index {
             ImageryIndex::NotLoaded | ImageryIndex::Loading(_) => {
                 ui.weak(tr!("Loading the imagery list…"));
@@ -370,10 +396,7 @@ impl App {
                     }
                 });
                 if let Some(entry) = chosen {
-                    let source_index = self.imagery.add_custom(&entry.name, &entry.url, entry.max_zoom);
-                    self.imagery.sources[source_index].attribution = if entry.attribution.is_empty() { entry.name.clone() } else { entry.attribution.clone() };
-                    self.imagery.active = Some(source_index);
-                    self.imagery.visible = true;
+                    self.show_index_entry(&entry);
                 }
             }
         }

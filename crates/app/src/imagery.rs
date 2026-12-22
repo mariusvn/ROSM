@@ -33,7 +33,8 @@ pub fn builtin() -> Vec<Source> {
         builtin_source("osm", "OpenStreetMap (standard)", "https://tile.openstreetmap.org/{z}/{x}/{y}.png", 19, i18n::tr!("© OpenStreetMap contributors"), 2),
         // the tile address editor-layer-index lists for Bing; Microsoft allows tracing it for OSM
         builtin_source("bing", "Bing aerial imagery", "https://ecn.{switch:t0,t1,t2,t3}.tiles.virtualearth.net/tiles/a{u}.jpeg?g=587&n=z", 20, "© Microsoft", 4),
-        builtin_source("esri", "Esri World Imagery", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", 19, "Esri, Maxar, Earthstar Geographics", 4),
+        // blankTile=false: a 404 where it has no imagery at this zoom, not a grey "Map data not yet available" tile
+        builtin_source("esri", "Esri World Imagery", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false", 19, "Esri, Maxar, Earthstar Geographics", 4),
         // listed in editor-layer-index with permission to trace for OSM: older but often clearer than the above
         builtin_source("esri.clarity", "Esri World Imagery (Clarity) Beta", "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", 19, "Esri, Maxar, Earthstar Geographics", 4),
         builtin_source(
