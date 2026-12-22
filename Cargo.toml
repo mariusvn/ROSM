@@ -5,10 +5,10 @@ members = ["crates/presets", "crates/app", "crates/b3d"]
 # Shared with the suite's other programs, all pinned to the same commit. To work on both sides at once, build with
 # the local copy: see "Shared crates" in README.md.
 [workspace.dependencies]
-api = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
-i18n = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
-osm = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
-ui = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
+api = { git = "https://github.com/mariusvn/Casing", rev = "f88f8f7319c5d5d90031fb775a6028d143332f7d" }
+i18n = { git = "https://github.com/mariusvn/Casing", rev = "f88f8f7319c5d5d90031fb775a6028d143332f7d" }
+osm = { git = "https://github.com/mariusvn/Casing", rev = "f88f8f7319c5d5d90031fb775a6028d143332f7d" }
+ui = { git = "https://github.com/mariusvn/Casing", rev = "f88f8f7319c5d5d90031fb775a6028d143332f7d" }
 
 [profile.dev]
 opt-level = 1
