@@ -1,7 +1,7 @@
 # Graph Report - rosm  (2026-12-22)
 
 ## Corpus Check
-- 92 files · ~275,373 words
+- 92 files · ~275,416 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: (none) 5, .osm 2, .hbs 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `fe41a766`
+- Built from commit: `4d13fd8e`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -596,23 +596,23 @@ Cohesion: 0.15
 Nodes (21): mercator_to_latlon(), Node, actions_and_escaping(), escape_xml(), for_each_attribute(), missing_nodes_block_upload(), OpenPrimitive, Node (+13 more)
 
 ## Knowledge Gaps
-- **322 isolated node(s):** `Select`, `Draw`, `Zoom`, `Building`, `Extrude` (+317 more)
+- **322 isolated node(s):** `Error`, `None`, `Circle`, `Square`, `Carto` (+317 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 775 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **27 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `App` connect `.ui` to `labels.rs`, `Action Enum`, `building3d.rs`, `net.rs`, `tr`, `.layer`, `view3d.rs`, `filters.rs`, `splash.rs`, `map.rs`, `.layer`, `edit3d.rs`, `Keymap`, `gpx.rs`, `measurement.rs`, `TagsState`, `App`, `imagery_sources.rs`, `viewport`, `Gesture`, `tools_ui.rs`, `Kind`, `tags_bar`, `paint_text_fit`, `download.rs`, `Primitive`, `relations.rs`, `Map2d`, `Notes`, `imagery.rs`, `Session`, `validation.rs`, `View3d`, `Kind`, `notes.rs`, `main.rs`?**
-  _High betweenness centrality (0.210) - this node is a cross-community bridge._
+- **Why does `DataSet` connect `validate.rs` to `labels.rs`, `osm/src/lib.rs`, `join_areas.rs`, `api/src/lib.rs`, `write_plan`, `osm/src/lib.rs`, `building3d.rs`, `net.rs`, `.layer`, `render.rs`, `filters.rs`, `sync.rs`, `map.rs`, `formats.rs`, `.layer`, `edit3d.rs`, `b3d/src/lib.rs`, `measurement.rs`, `status_and_body`, `App`, `Gesture`, `mesher.rs`, `paint_text_fit`, `.ui`, `Tags`, `Primitive`, `relations.rs`, `Point2`, `SnapKind`, `.build`, `plan_volume`, `review.rs`, `style.rs`, `upload`, `Stroke`, `b3d/src/lib.rs`, `read_osm`?**
+  _High betweenness centrality (0.201) - this node is a cross-community bridge._
 - **Are the 75 inferred relationships involving `DataSet` (e.g. with `add_geometry()` and `add_node()`) actually correct?**
   _`DataSet` has 75 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Select`, `Draw`, `Zoom` to the rest of the system?**
+- **What connects `Error`, `None`, `Circle` to the rest of the system?**
   _322 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `render3d.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.10804597701149425 - nodes in this community are weakly interconnected._
-- **Why does `DataSet` connect `validate.rs` to `labels.rs`, `osm/src/lib.rs`, `join_areas.rs`, `api/src/lib.rs`, `write_plan`, `osm/src/lib.rs`, `building3d.rs`, `net.rs`, `.layer`, `render.rs`, `filters.rs`, `sync.rs`, `map.rs`, `formats.rs`, `.layer`, `edit3d.rs`, `b3d/src/lib.rs`, `measurement.rs`, `status_and_body`, `App`, `Gesture`, `mesher.rs`, `paint_text_fit`, `.ui`, `Tags`, `Primitive`, `relations.rs`, `Point2`, `SnapKind`, `.build`, `plan_volume`, `review.rs`, `style.rs`, `upload`, `Stroke`, `b3d/src/lib.rs`, `read_osm`?**
-  _High betweenness centrality (0.168) - this node is a cross-community bridge._
+- **Why does `App` connect `.ui` to `labels.rs`, `Action Enum`, `building3d.rs`, `net.rs`, `tr`, `.layer`, `view3d.rs`, `filters.rs`, `splash.rs`, `map.rs`, `.layer`, `edit3d.rs`, `Keymap`, `gpx.rs`, `measurement.rs`, `TagsState`, `App`, `imagery_sources.rs`, `viewport`, `Gesture`, `tools_ui.rs`, `Kind`, `tags_bar`, `paint_text_fit`, `download.rs`, `Primitive`, `relations.rs`, `Map2d`, `Notes`, `imagery.rs`, `Session`, `validation.rs`, `View3d`, `Kind`, `notes.rs`, `main.rs`?**
+  _High betweenness centrality (0.187) - this node is a cross-community bridge._
 - **Are the 68 inferred relationships involving `Primitive` (e.g. with `join()` and `join_areas()`) actually correct?**
   _`Primitive` has 68 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Action Enum` be split into smaller, more focused modules?**

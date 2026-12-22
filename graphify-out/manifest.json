@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "crates/app/src/download.rs": {
-    "mtime": 1797861276.8200507,
-    "seen": 1797871282.1261508,
-    "ast_hash": "dd61f1ab99cd58c4706804b673fd6251",
+    "mtime": 1797905412.5554638,
+    "seen": 1797905458.1898282,
+    "ast_hash": "f02764c6c4e641b47422c8b8aa54a8bc",
     "semantic_hash": ""
   },
   "crates/app/src/icons.rs": {
