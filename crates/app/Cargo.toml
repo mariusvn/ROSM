@@ -6,9 +6,10 @@ license = "MIT"
 publish = false
 
 [dependencies]
-i18n = { path = "../i18n" }
-osm = { path = "../osm" }
-api = { path = "../api" }
+i18n = { workspace = true }
+osm = { workspace = true }
+api = { workspace = true }
+ui = { workspace = true }
 ureq = "3"
 webbrowser = "1"
 presets = { path = "../presets" }
@@ -39,9 +40,9 @@ quick-xml = "0.42"
 [build-dependencies]
 winresource = "0.1"
 
-# already built for winit: the native start-up window (splash_native.rs)
+# already built for winit: the scale of a screen, and the console rosm was started from
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 # Installers: `cargo packager --release` from this folder (cargo install cargo-packager --locked).
 # .msi on Windows (WiX, downloaded by cargo-packager), .app and .dmg on macOS (ad-hoc signed, not notarised:

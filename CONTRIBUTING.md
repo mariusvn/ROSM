@@ -41,13 +41,14 @@ cargo test --workspace
 - **English everywhere**: code, comments, identifiers, commit messages, docs and the interface.
 - **Interface strings** are written in English inside `i18n::tr!("…")`. Dynamic values go through named
   placeholders: `tr!("{count} objects", count = n)`, never `format!` around `tr!`. Every new or changed string
-  gets its French translation in `crates/i18n/src/fr/<area>.rs`; `cargo test -p i18n` fails otherwise. Use
+  gets its French translation in `crates/app/src/french/<area>.rs`; `cargo test -p rosm french` fails otherwise. Use
   JOSM's English wording when JOSM has an equivalent. Logs, CLI errors and OSM tag keys and values are not
   translated.
 - **Names say what a value is or does** (`visible_bbox`, `selected_way_ids`, not `vb` or `s`). Short names only
   for obvious idioms (`i`, `ui`, `ctx`, `x`/`y`).
 - **Comments explain why**, not what the code already says.
-- Keep the structure that exists: data model and edits in `osm`, server access in `api`, interface in `app`.
+- Keep the structure that exists: data model and edits in `osm`, server access in `api`, interface in `app`. `osm`,
+  `api`, `i18n` and `ui` are in the [Casing](https://github.com/mariusvn/Casing) repository, shared with landleft.
   Edits go through `osm::Edit` so that they can be undone and are uploaded correctly.
 - Do not add a dependency for a few lines of code.
 - When `Cargo.lock` changes, regenerate the dependency licences: `cargo about generate about.hbs -o THIRD-PARTY-LICENSES.txt`

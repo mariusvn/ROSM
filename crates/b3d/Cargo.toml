@@ -6,6 +6,6 @@ license = "MIT"
 publish = false
 
 [dependencies]
-i18n = { path = "../i18n" }
-osm = { path = "../osm" }
+i18n = { workspace = true }
+osm = { workspace = true }
 ahash = "0.8"

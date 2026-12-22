@@ -6,6 +6,6 @@ license = "MIT"
 publish = false
 
 [dependencies]
-i18n = { path = "../i18n" }
+i18n = { workspace = true }
 quick-xml = "0.42"
 anyhow = "1"

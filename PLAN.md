@@ -232,13 +232,16 @@ Design points:
 ```
 rosm/
   crates/
-    osm/        model, XML, commands, undo, spatial index, operations (orthogonalize…)   [done]
     presets/    JOSM XML parser, preset ↔ tags matching, search                         [done]
     app/        binary: window, theme, modes, shortcuts, panels, map style (style.rs),
                 tiled 2D rendering (render.rs)                                         [done]
-    api/        OAuth2, download, upload, conflicts                                     [done]
     b3d/        Simple 3D Buildings meshing (Java port, no GPU)                         [done]
+casing/         separate repository, shared with landleft (see README, "Shared crates")
+  crates/
+    osm/        model, XML, commands, undo, spatial index, operations (orthogonalize…)   [done]
+    api/        OAuth2, download, upload, conflicts                                     [done]
     i18n/       interface translations (English source strings, French catalog)        [done]
+    ui/         theme, icons, dialogs, splash, map view, imagery                        [done]
 ```
 The style and the 2D rendering stay modules of `app` as long as they have a single user.
 
@@ -463,7 +466,7 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   The existing Selection panel is JOSM's Selection List (no selection history yet).
 
 ### Stage 13 (validation): done
-- JOSM's tag checker rules: `tools/import_josm_validator.py` turns `deprecated.mapcss` into
+- JOSM's tag checker rules: `tools/import_josm_validator.py` (in Casing) turns `deprecated.mapcss` into
   `crates/osm/src/tag_checks.rs` (452 rules with plain tag tests; regexes, eval() and child selectors left out),
   read by `osm::tag_checker` with JOSM's messages, alternatives and fixes (fixAdd, fixRemove, fixChangeKey).
 - New checks: suspicious tags (spaces around keys or values, with a fix; spaces in keys; empty values), nodes
@@ -593,7 +596,7 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   is saved back to its file; the others go through "Save As".
 
 ### Stage 5 (OSM API): done, real upload not tried yet
-- OAuth 2.0 PKCE login (public application, client id in `crates/api`, redirect
+- OAuth 2.0 PKCE login (public application, client id in `net.rs`, redirect
   `http://127.0.0.1:8113/oauth/callback`), token in the system keychain, one per server.
 - Download of the visible area (into the active layer, a merge that keeps local modifications, or into a
   new layer). Checked for real on openstreetmap.org (read only).

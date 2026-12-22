@@ -10,6 +10,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+/// rosm as registered on openstreetmap.org: a public client (not a secret, PKCE protects the login).
+const OSM_CLIENT_ID: &str = "1TqEz4qXtk4mhrNCQrokfxIc6IGNgzjIFsMjUYSMyhg";
+
 pub enum NetMessage {
     LoggedIn { token: String, user: String },
     User(String),
@@ -119,7 +122,7 @@ impl Net {
         let server = match std::env::var("ROSM_SERVER").ok().or(saved_server.filter(|setting| setting.starts_with("dev:"))) {
             Some(setting) if setting.starts_with("dev:") => Server::dev(&setting[4..]),
             Some(setting) if !setting.is_empty() => Server::local(&setting),
-            _ => Server::production(),
+            _ => Server::production(OSM_CLIENT_ID),
         };
         // ROSM_TOKEN only for local test servers: a real token stays in the system keychain
         let token = std::env::var("ROSM_TOKEN").ok().filter(|_| server.is_local()).or_else(|| api::token::load(&server));
@@ -517,7 +520,7 @@ impl App {
             Err(e) => return self.error(tr!("Upload: {error}", error = format!("{e:#}"))),
         };
         let layer_uid = layer.uid.clone();
-        let mut changeset_tags = vec![("comment".to_string(), form.comment.trim().to_string()), ("created_by".to_string(), format!("rosm {}", api::VERSION))];
+        let mut changeset_tags = vec![("comment".to_string(), form.comment.trim().to_string()), ("created_by".to_string(), format!("rosm {}", crate::VERSION))];
         let source = if self.net.auto_source { &form.automatic_source } else { &form.source };
         if !source.trim().is_empty() {
             changeset_tags.push(("source".into(), source.trim().into()));

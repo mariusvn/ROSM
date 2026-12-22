@@ -108,7 +108,7 @@ pub fn load_index() -> Receiver<Result<Vec<IndexEntry>, String>> {
 }
 
 fn download_text(url: &str) -> Result<String, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).user_agent(format!("rosm/{} (OpenStreetMap editor)", api::VERSION)).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).user_agent(osm::program().user_agent()).build().into();
     agent.get(url).call().map_err(|e| e.to_string())?.body_mut().with_config().limit(64 << 20).read_to_string().map_err(|e| e.to_string())
 }
 

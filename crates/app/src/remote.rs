@@ -172,7 +172,7 @@ fn serve(mut stream: TcpStream, sender: &Sender<Result<Request, String>>, ctx: &
         return reply(&mut stream, "405 Method Not Allowed", "text/plain", "GET only\r\n");
     };
     if target.split('?').next() == Some("/version") {
-        let version = format!(r#"{{"protocolversion": {{"major": 1, "minor": 13}}, "application": "rosm {}"}}"#, api::VERSION);
+        let version = format!(r#"{{"protocolversion": {{"major": 1, "minor": 13}}, "application": "rosm {}"}}"#, crate::VERSION);
         return reply(&mut stream, "200 OK", "application/json", &version);
     }
     match parse(target) {

@@ -10,8 +10,8 @@ French exists only as a translation:
 - Every user-visible string is written in English and wrapped in `i18n::tr!("…")` (a string literal; dynamic
   values go through named placeholders: `tr!("{count} objects", count = n)`, never `format!` around `tr!`).
   Labels stored in tables are translated where displayed with `i18n::translate(label)`.
-- Each new or changed string gets its French translation in `crates/i18n/src/fr/<area>.rs`.
-  `cargo test -p i18n` fails if a `tr!` string has no French entry or if placeholders differ.
+- Each new or changed string gets its French translation in `crates/app/src/french/<area>.rs`.
+  `cargo test -p rosm french` fails if a `tr!` string has no French entry or if placeholders differ.
 - Use JOSM's English wording when JOSM has an equivalent.
 - Not translated: logs, CLI errors, panics, OSM tag keys and values.
 - The language is fixed at startup (Edit → Preferences, applied at the next start; `--lang en|fr` for one run).
@@ -21,6 +21,19 @@ French exists only as a translation:
 Names say what a value is or does (`visible_bbox`, `selected_way_ids`, not `vb`, `s`): readers are often AI
 agents that see one line at a time. Short names only for obvious idioms (`i`, `ui`, `ctx`, `x`/`y`).
 Comments explain why, not what; no comment that restates the code.
+
+## Shared crates: Casing
+
+`osm` (data model, edits, files), `api`, `i18n` and `ui` (theme, dialogs, icons, splash cards, map view, imagery) are
+not here: they are in [Casing](https://github.com/mariusvn/Casing), shared with landleft, and pinned to one commit in
+the root `Cargo.toml`. To change them:
+
+1. Edit the clone beside this repository (`../casing`), with a `[patch]` in `.cargo/config.toml` here, not committed
+   (see "Shared crates" in `README.md`). Nothing specific to rosm goes there; landleft must keep working.
+2. Push Casing first, wait for its CI, then set the new commit on the four lines of the root `Cargo.toml` and run
+   `cargo build` so that `Cargo.lock` follows. Never pin a commit that is only on a branch to be rebased.
+
+A new icon also goes to Casing (`crates/ui/assets/icons`). The graph below does not cover Casing.
 
 ## Finding the files to change: use graphify
 
@@ -68,8 +81,8 @@ Versions follow semver below 1.0: a patch (`0.2.0` → `0.2.1`) for fixes and sm
 
 1. **Set the version in every place**, all to the same number:
    - `VERSION` at the root: the version the app shows (welcome screen) and sends to OSM servers, read by
-     `api::VERSION` (`crates/api/src/lib.rs`). Easy to forget: the crates' versions are not shown anywhere.
-   - `version = "…"` on line 3 of every `crates/*/Cargo.toml` (api, app, b3d, i18n, osm, presets).
+     `VERSION` in `crates/app/src/main.rs`. Easy to forget: the crates' versions are not shown anywhere.
+   - `version = "…"` on line 3 of every `crates/*/Cargo.toml` (app, b3d, presets).
    - `Cargo.lock`: run `cargo build` so it follows.
 2. **Commit** these files alone as `Version X.Y.Z`, on a branch merged into `main` like any change (see
    above); the tag goes on that commit once it is on `main`.

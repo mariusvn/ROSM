@@ -4,14 +4,12 @@
 mod app;
 mod carto_style;
 mod carto_symbols;
-mod dialog;
 mod download;
 mod edit3d;
 mod polygons;
 mod filters;
+mod french;
 mod gpx;
-mod icons;
-mod imagery;
 mod imagery_sources;
 mod josm_style;
 mod keymap;
@@ -29,17 +27,18 @@ mod remote;
 mod render;
 mod script;
 mod splash;
-mod splash_native;
 mod style;
-mod theme;
 mod tools_ui;
 mod building3d;
 mod render3d;
 mod validation;
 mod view3d;
-mod view;
 
 use std::path::PathBuf;
+use ui::{dialog, icons, imagery, splash_native, theme, view};
+
+/// From the `VERSION` file at the root of the repository (bumped at each release).
+pub const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
 #[derive(Default)]
 pub struct Args {
@@ -175,6 +174,8 @@ fn main() -> eframe::Result {
         windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
     }
     env_logger::init();
+    osm::set_program(osm::Program { name: "rosm", version: VERSION, description: "OpenStreetMap editor" });
+    i18n::add_french(french::CATALOGS);
     let args = match parse_args() {
         Ok(args) => args,
         Err(e) => {
@@ -217,7 +218,7 @@ fn main() -> eframe::Result {
             START_MAXIMIZED.store(maximized, std::sync::atomic::Ordering::Relaxed);
             // the first thing on screen: eframe builds the window here, then spends ~0.6 s setting up the GPU
             if show_splash {
-                splash_native::show(splash_native::MainWindow { position: builder.position, inner_size: builder.inner_size, maximized });
+                splash_native::show(splash_native::MainWindow { position: builder.position, inner_size: builder.inner_size, maximized }, splash::LOGO);
             }
             builder
         })),

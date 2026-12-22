@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/osm", "crates/presets", "crates/app", "crates/api", "crates/b3d", "crates/i18n"]
+members = ["crates/presets", "crates/app", "crates/b3d"]
+
+# Shared with the suite's other programs, all pinned to the same commit. To work on both sides at once, build with
+# the local copy: see "Shared crates" in README.md.
+[workspace.dependencies]
+api = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
+i18n = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
+osm = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
+ui = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
 
 [profile.dev]
 opt-level = 1
