@@ -242,3 +242,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         app.validate_layer(changes_only);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Without osm's `josm-rules` feature the table is empty: everything compiles and the validator finds less.
+    #[test]
+    fn josm_tag_rules_are_compiled_in() {
+        assert!(!osm::tag_checker::TAG_CHECKS.is_empty());
+    }
+}
