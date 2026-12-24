@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "b3d"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "ahash",
  "i18n",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "presets"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "anyhow",
  "i18n",
@@ -3686,7 +3686,7 @@ dependencies = [
 
 [[package]]
 name = "rosm"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "ahash",
  "anyhow",
