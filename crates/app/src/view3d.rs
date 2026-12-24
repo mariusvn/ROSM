@@ -6,6 +6,7 @@
 //! building in the 2D map, double-click to frame the selection.
 
 use crate::app::App;
+use crate::navigation::Navigation;
 use crate::render3d::{self as r3, GpuMesh, RenderOptions, RenderTarget, Renderer3d, Viewpoint, cross, dot, look_at, normalize, perspective, subtract};
 use b3d::{Scene, SceneBuilder};
 use egui::{Rect, Sense, Ui, Vec2};
@@ -36,6 +37,39 @@ impl Camera {
         let forward = [-cos_pitch * self.yaw.sin(), cos_pitch * self.yaw.cos(), -sin_pitch];
         let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
         [right, cross(right, forward), forward]
+    }
+
+    /// Turns around the target as the scene is dragged by `drag` points.
+    pub(crate) fn orbit(&mut self, drag: Vec2) {
+        self.yaw -= drag.x * 0.008;
+        self.pitch = (self.pitch + drag.y * 0.008).clamp(2f32.to_radians(), 89f32.to_radians());
+    }
+
+    /// Moves the scene by `drag` points, in a view `view_height` points high.
+    pub(crate) fn pan(&mut self, drag: Vec2, view_height: f32) {
+        let metres_per_point = 2.0 * self.distance * (FIELD_OF_VIEW / 2.0).tan() / view_height.max(1.0);
+        let [right, up, _] = self.basis();
+        for i in 0..3 {
+            self.target[i] += (-drag.x * right[i] + drag.y * up[i]) * metres_per_point;
+        }
+        self.target[2] = self.target[2].max(0.0);
+    }
+
+    /// Wheel and trackpad: two fingers orbit, or pan with Shift; pinch and wheel zoom; a twist turns the scene
+    /// with the fingers. `dragging`: the pointer is holding something, that two fingers must not move.
+    pub(crate) fn navigate(&mut self, navigation: &Navigation, shift: bool, dragging: bool, view_height: f32, max_distance: f32) {
+        if !dragging {
+            if shift {
+                self.pan(navigation.scroll, view_height);
+            } else {
+                self.orbit(navigation.scroll);
+            }
+            self.yaw += navigation.twist;
+        }
+        let notches = navigation.wheel_notches as f32 + navigation.scrolled_notches;
+        if notches != 0.0 || navigation.pinch != 0.0 {
+            self.distance = (self.distance * 1.15f32.powf(-notches) * 2f32.powf(-navigation.pinch)).clamp(2.0, max_distance);
+        }
     }
 
     pub(crate) fn eye(&self) -> [f32; 3] {
@@ -73,7 +107,7 @@ pub struct View3d {
     mesh_uploaded: bool,
     camera_framed: bool,
     /// 2D view (centre, zoom step) the camera last followed.
-    followed_map_view: Option<([f64; 2], i32)>,
+    followed_map_view: Option<([f64; 2], f64)>,
     pub shadows_off: bool,
     pub edges_off: bool,
     pub ao_off: bool,
@@ -266,33 +300,17 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
     // input
     let (drag, shift) = (response.drag_delta(), ui.input(|input| input.modifiers.shift));
     if response.dragged_by(egui::PointerButton::Primary) && !shift {
-        view3d.camera.yaw -= drag.x * 0.008;
-        view3d.camera.pitch = (view3d.camera.pitch + drag.y * 0.008).clamp(2f32.to_radians(), 89f32.to_radians());
+        view3d.camera.orbit(drag);
     } else if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) || (response.dragged() && shift) {
-        let metres_per_point = 2.0 * view3d.camera.distance * (FIELD_OF_VIEW / 2.0).tan() / rect.height().max(1.0);
-        let [right, up, _] = view3d.camera.basis();
-        for i in 0..3 {
-            view3d.camera.target[i] += (-drag.x * right[i] + drag.y * up[i]) * metres_per_point;
-        }
-        view3d.camera.target[2] = view3d.camera.target[2].max(0.0);
+        view3d.camera.pan(drag, rect.height());
     }
+    let mut double_tap = false;
     if response.hovered() {
-        let wheel_steps: f32 = ui.input(|input| {
-            input
-                .events
-                .iter()
-                .map(|event| match event {
-                    egui::Event::MouseWheel { delta, unit, .. } if *unit == egui::MouseWheelUnit::Point => delta.y / 50.0,
-                    egui::Event::MouseWheel { delta, .. } => delta.y,
-                    _ => 0.0,
-                })
-                .sum()
-        });
-        if wheel_steps != 0.0 {
-            view3d.camera.distance = (view3d.camera.distance * 1.15f32.powf(-wheel_steps)).clamp(2.0, 50_000.0);
-        }
+        let navigation = Navigation::read(ui);
+        view3d.camera.navigate(&navigation, shift, response.dragged(), rect.height(), 50_000.0);
+        double_tap = navigation.double_tap;
     }
-    if response.double_clicked() {
+    if response.double_clicked() || double_tap {
         if let Some(bounds) = view3d.scene.as_ref().and_then(|scene| scene.focus.or(scene.bounds)) {
             view3d.fit(bounds);
         }
@@ -438,12 +456,40 @@ pub fn panel(app: &mut App, ui: &mut Ui, height: f32) {
         view3d.ground_imagery = !view3d.ground_imagery;
         ui.ctx().request_repaint();
     }
-    response.on_hover_text(i18n::tr!("Drag: rotate · right button or Shift+drag: pan · wheel: zoom · click: select · double-click: frame"));
+    response.on_hover_text(if cfg!(target_os = "macos") {
+        i18n::tr!("Drag or two fingers: rotate · with Shift: pan · pinch or wheel: zoom · click: select · double-click: frame")
+    } else {
+        i18n::tr!("Drag: rotate · right button or Shift+drag: pan · wheel: zoom · click: select · double-click: frame")
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_follows_the_fingers() {
+        let camera = Camera { yaw: 0.0, pitch: 45f32.to_radians(), distance: 100.0, target: [0.0; 3] };
+        // where a point of the scene shows: rightwards and upwards of the target
+        let shown_at = |camera: &Camera, point: [f32; 3]| {
+            let [right, up, _] = camera.basis();
+            let from_target = subtract(point, camera.target);
+            [dot(from_target, right), dot(from_target, up)]
+        };
+        let navigate = |navigation: Navigation, shift| {
+            let mut moved = camera;
+            moved.navigate(&navigation, shift, false, 500.0, 1000.0);
+            moved
+        };
+        let (near, north) = ([0.0, -10.0, 0.0], [0.0, 10.0, 0.0]);
+        // fingers to the right: the near side goes right, or the whole scene with Shift
+        let to_the_right = Navigation { scroll: Vec2::new(20.0, 0.0), ..Default::default() };
+        assert!(shown_at(&navigate(to_the_right, false), near)[0] > 0.1);
+        assert!(shown_at(&navigate(to_the_right, true), [0.0; 3])[0] > 0.1);
+        // a clockwise twist sends the north to the right
+        assert!(shown_at(&navigate(Navigation { twist: 0.3, ..Default::default() }, false), north)[0] > 0.1);
+        assert_eq!(navigate(Navigation { pinch: 1.0, ..Default::default() }, false).distance, 50.0);
+    }
 
     #[test]
     fn small_pans_keep_the_built_area() {

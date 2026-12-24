@@ -220,8 +220,40 @@ fn shortcut(modifiers: Modifiers, key: Key) -> KeyboardShortcut {
     KeyboardShortcut::new(modifiers, key)
 }
 
-/// JOSM's default bindings (Ctrl is Cmd on macOS).
+/// JOSM's default bindings (Ctrl is Cmd on macOS), adapted to the Mac there.
 fn defaults() -> Vec<(KeyboardShortcut, Action)> {
+    let mut bindings = josm_defaults();
+    if cfg!(target_os = "macos") {
+        adapt_to_mac(&mut bindings);
+    }
+    bindings
+}
+
+/// What JOSM's bindings lack on a Mac: a laptop has no Delete key and its F keys need fn, and macOS keeps Cmd+H to
+/// hide the program. The other JOSM keys stay. Added ones come first: menus show the first key of an action.
+fn adapt_to_mac(bindings: &mut Vec<(KeyboardShortcut, Action)>) {
+    let (cmd, cmd_shift) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
+    bindings.retain(|binding| binding.1 != History);
+    let mac_bindings = [
+        (shortcut(Modifiers::NONE, Key::Backspace), Delete),
+        (shortcut(cmd_shift, Key::H), History),
+        (shortcut(cmd, Key::Comma), Preferences),
+        (shortcut(cmd, Key::P), PresetSearch),
+        (shortcut(cmd, Key::Questionmark), Shortcuts),
+    ];
+    bindings.splice(0..0, mac_bindings);
+}
+
+/// `text` with the modifier names of this machine's keyboard: "Ctrl+Alt" reads "Cmd+Option" on a Mac.
+pub fn with_local_key_names(text: &str) -> String {
+    if cfg!(target_os = "macos") { with_mac_key_names(text) } else { text.to_string() }
+}
+
+fn with_mac_key_names(text: &str) -> String {
+    text.replace("Ctrl", "Cmd").replace("Alt+", "Option+").replace("+Alt", "+Option")
+}
+
+fn josm_defaults() -> Vec<(KeyboardShortcut, Action)> {
     let (none, ctrl, shift, alt) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT);
     let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     vec![
@@ -413,5 +445,31 @@ mod tests {
         keymap.apply("Orthogonalize = Shift+Q\nnope = X\nSplit = Ctrl+Bogus");
         assert_eq!(keymap.shortcut(Orthogonalize), parse_shortcut("Shift+Q"));
         assert_eq!(keymap.errors.len(), 2);
+    }
+
+    #[test]
+    fn mac_keys_are_free_and_shown_first() {
+        let mut bindings = josm_defaults();
+        adapt_to_mac(&mut bindings);
+        for (i, (keys, action)) in bindings.iter().enumerate() {
+            assert!(bindings[..i].iter().all(|(other_keys, _)| other_keys != keys), "{action:?}: {keys:?} is already taken");
+        }
+        // kept by macOS: hide, minimise, next window, log out
+        for keys in ["Cmd+H", "Cmd+Alt+H", "Cmd+M", "Cmd+Backtick", "Cmd+Shift+Q"] {
+            assert!(!bindings.iter().any(|binding| binding.0 == parse_shortcut(keys).unwrap()), "{keys} never reaches rosm");
+        }
+        let mut keymap = Keymap { bindings, path: None, errors: vec![] };
+        keymap.sort();
+        assert_eq!(keymap.shortcut(Delete), parse_shortcut("Backspace"));
+        // every action with a function key also has one without: F keys need fn on a laptop
+        let is_function_key = |keys: &KeyboardShortcut| keys.logical_key.name().len() > 1 && keys.logical_key.name().starts_with('F');
+        for (_, action) in keymap.bindings.iter().filter(|binding| is_function_key(&binding.0) && binding.1 != Perf) {
+            assert!(!is_function_key(&keymap.shortcut(*action).unwrap()), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn hints_name_mac_keys() {
+        assert_eq!(with_mac_key_names("Ctrl+Alt to scale, Alt+click, Altitude (Ctrl to toggle)"), "Cmd+Option to scale, Option+click, Altitude (Cmd to toggle)");
     }
 }

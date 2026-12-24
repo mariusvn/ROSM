@@ -550,7 +550,7 @@ impl App {
                     let values: Vec<f64> = saved_view.split(',').filter_map(|value| value.parse().ok()).collect();
                     if let [x, y, step] = values[..] {
                         app.view.center = [x, y];
-                        app.view.zoom_step = step as i32;
+                        app.view.zoom_step = step.clamp(0.0, crate::view::MAX_STEP as f64);
                     }
                 }
             }
@@ -802,7 +802,7 @@ impl App {
         match selection_bbox {
             Some(selection_bbox) => {
                 self.view.fit(selection_bbox);
-                self.view.zoom_step = self.view.zoom_step.min(19 * crate::view::STEPS_PER_LEVEL);
+                self.view.zoom_step = self.view.zoom_step.min((19 * crate::view::STEPS_PER_LEVEL) as f64);
             }
             None => self.info(tr!("Nothing selected")),
         }
@@ -1531,7 +1531,7 @@ impl App {
             } else {
                 self.mode.help()
             };
-            (help.to_string(), theme::STATUS_TEXT)
+            (crate::keymap::with_local_key_names(help), theme::STATUS_TEXT)
         };
         if busy {
             ui.put(egui::Rect::from_center_size(egui::pos2(cell_left + 14.0, ui.max_rect().center().y), egui::vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
@@ -1846,7 +1846,7 @@ impl App {
         }
         if let Some((lat, lon, zoom)) = self.args.view {
             self.view.center = osm::latlon_to_mercator(lat, lon);
-            self.view.zoom_step = zoom * crate::view::STEPS_PER_LEVEL;
+            self.view.zoom_step = (zoom * crate::view::STEPS_PER_LEVEL) as f64;
         }
         if let Some(source_id) = self.args.imagery.clone() {
             self.imagery.active = self.imagery.sources.iter().position(|source| source.id == source_id);
@@ -1918,6 +1918,11 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if crate::START_MAXIMIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Maximized(true));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(window) = frame.winit_window() {
+            crate::mac::set_up(window, &ctx);
+            crate::mac::use_option_as_modifier(window, ctx.egui_wants_keyboard_input());
         }
         self.receive();
         self.net_receive();
@@ -2040,6 +2045,7 @@ impl eframe::App for App {
         self.track_selection();
         self.track_imagery_used();
         self.imagery.end_frame();
+        crate::navigation::end_frame();
         self.screenshot(&ctx);
     }
 

@@ -1,6 +1,6 @@
 //! `--script`: synthetic input for checks without touching the real mouse or keyboard.
 //! Commands separated by ';': `click x y [mods]`, `drag x1 y1 x2 y2 [mods]`, `pan x1 y1 x2 y2` (right button), `move x y`, `key K [mods]`,
-//! `text …`, `wheel n`, `wait n` (frames), `sleep s` (seconds), `dump`. Coordinates are window points; mods like `ctrl+shift`.
+//! `text …`, `wheel n`, `scroll dx dy [mods]` (two fingers), `pinch factor`, `twist degrees` (clockwise), `doubletap` (two fingers), `wait n` (frames), `sleep s` (seconds), `dump`. Coordinates are window points; mods like `ctrl+shift`.
 
 use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput};
 use std::collections::VecDeque;
@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 enum Step {
     Events(Vec<Event>, Modifiers),
     Dump,
+    DoubleTap,
     /// Real time, for network loads (tiles): frames run as long as it lasts.
     Sleep(f64),
     Until(std::time::Instant),
@@ -71,6 +72,18 @@ impl Script {
                     vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: egui::vec2(0.0, number_at(1)?), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move }],
                     Modifiers::NONE,
                 )),
+                "scroll" | "pinch" | "twist" => {
+                    // spread over a few frames, as fingers do
+                    const FRAMES: f32 = 8.0;
+                    let modifiers = if words[0] == "scroll" { parse_modifiers(words.get(3).copied()) } else { Modifiers::NONE };
+                    let event = match words[0] {
+                        "scroll" => Event::MouseWheel { unit: MouseWheelUnit::Point, delta: egui::vec2(number_at(1)?, number_at(2)?) / FRAMES, modifiers, phase: egui::TouchPhase::Move },
+                        "pinch" => Event::Zoom(number_at(1)?.powf(1.0 / FRAMES)),
+                        _ => Event::Rotate(number_at(1)?.to_radians() / FRAMES),
+                    };
+                    steps.extend((0..FRAMES as usize).map(|_| Step::Events(vec![event.clone()], modifiers)));
+                }
+                "doubletap" => steps.push_back(Step::DoubleTap),
                 "wait" => {
                     for _ in 0..number_at(1)? as usize {
                         steps.push_back(Step::Events(vec![], Modifiers::NONE));
@@ -97,6 +110,10 @@ impl Script {
                 false
             }
             Some(Step::Dump) => true,
+            Some(Step::DoubleTap) => {
+                crate::navigation::TWO_FINGER_DOUBLE_TAP.store(true, std::sync::atomic::Ordering::Relaxed);
+                false
+            }
             Some(Step::Sleep(seconds)) => {
                 self.steps.push_front(Step::Until(std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds)));
                 false

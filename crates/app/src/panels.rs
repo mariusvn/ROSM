@@ -752,10 +752,12 @@ fn imagery_row(app: &mut App, ui: &mut Ui) {
         if !selected {
             ui.painter().rect_filled(rect, 0.0, theme::HOVER);
         }
-        let wheel_delta: f32 = ui.input(|i| i.events.iter().map(|event| if let egui::Event::MouseWheel { delta, .. } = event { delta.y } else { 0.0 }).sum());
-        if wheel_delta != 0.0 {
+        let navigation = crate::navigation::Navigation::read(ui);
+        // from end to end in 250 points of two-finger scroll
+        let opacity_change = 0.05 * navigation.wheel_notches as f32 + navigation.scroll.y / 250.0;
+        if opacity_change != 0.0 {
             let imagery = &mut app.imagery;
-            imagery.opacity = (imagery.opacity + 0.05 * wheel_delta.signum()).clamp(0.1, 1.0);
+            imagery.opacity = (imagery.opacity + opacity_change).clamp(0.1, 1.0);
         }
     }
     let checkbox_rect = Rect::from_center_size(egui::pos2(rect.left() + 14.5, rect.center().y), Vec2::splat(13.0));
@@ -1482,7 +1484,7 @@ fn preset_panel(app: &mut App, ui: &mut Ui) {
     }
     let preset = current_preset(app);
     let mut change_requested = false;
-    // group, documentation link, "Change… F3"
+    // group, documentation link, "Change…" and its shortcut
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
     let mut bar = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
     bar.spacing_mut().item_spacing.x = 6.0;
@@ -1497,12 +1499,13 @@ fn preset_panel(app: &mut App, ui: &mut Ui) {
             bar.add(egui::Label::new(egui::RichText::new(tr!("No preset for this object")).color(theme::WEAK)).truncate());
         }
     }
+    let preset_search_keys = app.keymap.text(ui.ctx(), crate::keymap::Action::PresetSearch);
     bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let button_text = {
             let mut job = egui::text::LayoutJob::default();
             job.append(tr!("Change…"), 0.0, egui::TextFormat::simple(body_font(), theme::MENU_TEXT));
-            job.append("  F3", 0.0, egui::TextFormat::simple(body_font(), theme::WEAK));
+            job.append(&format!("  {preset_search_keys}"), 0.0, egui::TextFormat::simple(body_font(), theme::WEAK));
             job
         };
         if ui.add(egui::Button::new(button_text).frame_when_inactive(false)).on_hover_text(tr!("Search for another preset")).clicked() {

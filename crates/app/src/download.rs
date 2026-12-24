@@ -2,6 +2,7 @@
 //! drawn with the mouse (or typed as coordinates), with the API size limit checked as it is drawn.
 
 use crate::app::App;
+use crate::navigation::Navigation;
 use crate::theme;
 use crate::view::View;
 use egui::{Color32, Key, PointerButton, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -61,7 +62,7 @@ impl App {
         let bbox_mercator = (area_square_degrees(visible_bbox_wgs84) <= self.net.server.limits.area).then_some(visible_bbox);
         let mut view = self.view.clone();
         // the small map starts a little further out, so the area shows with some context around it
-        view.zoom_step = (view.zoom_step - 2).max(0);
+        view.zoom_step = (view.zoom_step - 2.0).max(0.0);
         self.download_dialog_state = Some(DownloadDialog { view, bbox_mercator, drag_start: None, coordinates_tab: false, typed_bbox_wgs84: visible_bbox_wgs84, zoom_after_download: true, bookmark_name: String::new() });
     }
 
@@ -226,15 +227,12 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
             painter.rect(to_screen_rect(&download.view, *downloaded_bbox), 0.0, Color32::from_rgba_unmultiplied(90, 90, 90, 60), Stroke::new(1.0_f32, theme::WEAK), StrokeKind::Middle);
         }
     }
-    // navigation: secondary or middle drag pans, wheel zooms around the pointer
+    // navigation: secondary or middle drag and two fingers pan, wheel and pinch zoom around the pointer
     if response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) {
         download.view.pan_points(response.drag_delta());
     }
     if let Some(pointer) = response.hover_pos() {
-        let wheel_steps: i32 = ui.input(|i| i.events.iter().map(|event| if let egui::Event::MouseWheel { delta, .. } = event { delta.y.signum() as i32 } else { 0 }).sum());
-        if wheel_steps != 0 {
-            download.view.zoom_at(wheel_steps, pointer);
-        }
+        Navigation::read(ui).apply_to(&mut download.view, pointer, download.drag_start.is_some());
     }
     // primary drag draws the area
     if response.drag_started_by(PointerButton::Primary) {
@@ -262,7 +260,11 @@ fn map(ui: &mut egui::Ui, app: &mut App, download: &mut DownloadDialog) {
             download.view.zoom_at(zoom_step, rect.center());
         }
     }
-    let mouse_help = tr!("Drag: choose the area. Right-drag: move. Wheel: zoom.");
+    let mouse_help = if cfg!(target_os = "macos") {
+        tr!("Drag: choose the area. Two fingers: move. Pinch or wheel: zoom.")
+    } else {
+        tr!("Drag: choose the area. Right-drag: move. Wheel: zoom.")
+    };
     let help_galley = painter.layout_no_wrap(mouse_help.into(), egui::FontId::proportional(11.0), theme::STATUS_TEXT);
     let help_rect = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -6.0 - help_galley.size().y - 4.0), help_galley.size() + Vec2::new(12.0, 4.0));
     painter.rect_filled(help_rect, 2.0, Color32::from_rgba_unmultiplied(19, 21, 24, 217));

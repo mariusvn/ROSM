@@ -2,9 +2,10 @@
 //! (selection, hover, virtual nodes, drawing preview, scale bar).
 
 use crate::app::{App, Mode};
+use crate::navigation::Navigation;
 use crate::style::{self, HOVER, SEL};
 use crate::view::View;
-use egui::{Color32, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui};
+use egui::{Color32, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui};
 use i18n::tr;
 use osm::{DataSet, Primitive, Tags};
 
@@ -41,8 +42,6 @@ pub struct MapState {
     drag: Drag,
     last_drawn_node: Option<u32>,
     drawn_way: Option<u32>,
-    /// Touchpad scroll not yet turned into zoom steps, in points.
-    pending_wheel_points: f32,
 }
 
 impl MapState {
@@ -273,30 +272,6 @@ fn draw_direction_arrows(painter: &egui::Painter, points: &[Pos2]) {
     }
 }
 
-fn zoom_with_wheel(app: &mut App, ui: &Ui, at: Pos2) {
-    let mut steps = 0;
-    ui.input(|input| {
-        for event in &input.events {
-            if let Event::MouseWheel { unit, delta, .. } = event {
-                match unit {
-                    MouseWheelUnit::Line | MouseWheelUnit::Page => steps += delta.y.signum() as i32,
-                    MouseWheelUnit::Point => {
-                        // touchpads: one step per 50 points of scroll
-                        app.map.pending_wheel_points += delta.y;
-                        while app.map.pending_wheel_points.abs() >= 50.0 {
-                            steps += app.map.pending_wheel_points.signum() as i32;
-                            app.map.pending_wheel_points -= 50.0 * app.map.pending_wheel_points.signum();
-                        }
-                    }
-                }
-            }
-        }
-    });
-    if steps != 0 {
-        app.view.zoom_at(steps, at);
-    }
-}
-
 fn select_mode(app: &mut App, ui: &Ui, response: &egui::Response) {
     let Some(layer_index) = app.active else { return };
     let modifiers: Modifiers = ui.input(|input| input.modifiers);
@@ -443,14 +418,14 @@ fn drag_and_release(app: &mut App, ui: &Ui, response: &egui::Response) {
                 let region_bbox = osm::bbox(region.iter().copied()).unwrap_or_default();
                 let inside = |p: [f64; 2]| osm::point_in_ring(p, &region);
                 let dataset = &layer.dataset;
-                let mercator_metres_per_point = view.mercator_metres_per_point();
                 // Alt: every way with a node in the region, else only those wholly inside (JOSM)
                 let any_node_is_enough = modifiers.alt;
                 let mut found: Vec<Primitive> = dataset
                     .query(region_bbox)
                     .filter(|&prim| crate::filters::selectable(dataset, prim))
                     .filter(|&prim| match prim {
-                        Primitive::Node(node) => inside(dataset.nodes[node as usize].pos) && node_visible(dataset, node, mercator_metres_per_point, &[]),
+                        // at any zoom, as JOSM: the nodes of a way are drawn only from close up, but wanted all the same
+                        Primitive::Node(node) => inside(dataset.nodes[node as usize].pos),
                         Primitive::Way(way) => {
                             let mut node_positions = dataset.ways[way as usize].nodes.iter().map(|&node| dataset.nodes[node as usize].pos);
                             if any_node_is_enough { node_positions.any(inside) } else { node_positions.all(inside) }
@@ -462,11 +437,8 @@ fn drag_and_release(app: &mut App, ui: &Ui, response: &egui::Response) {
                 if !(modifiers.shift || modifiers.command) {
                     layer.selection.clear();
                 }
-                for prim in found {
-                    if !layer.selection.contains(&prim) {
-                        layer.selection.push(prim);
-                    }
-                }
+                let already_selected: ahash::AHashSet<Primitive> = layer.selection.iter().copied().collect();
+                layer.selection.extend(found.into_iter().filter(|prim| !already_selected.contains(prim)));
             }
         }
         app.map.drag = Drag::None;
@@ -983,7 +955,8 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
     let hover_pos = response.hover_pos();
     app.map.mouse = hover_pos.map(|pos| app.view.latlon_to_mercator(pos));
     if let Some(at) = hover_pos {
-        zoom_with_wheel(app, ui, at);
+        let dragging = !matches!(app.map.drag, Drag::None);
+        Navigation::read(ui).apply_to(&mut app.view, at, dragging);
     }
     if response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) {
         app.view.pan_points(response.drag_delta());
@@ -1097,7 +1070,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
         }
     }
     if app.layers.is_empty() {
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr!("Open an .osm file (Ctrl+O) or create a new layer (Ctrl+N)"), egui::FontId::proportional(15.0), crate::theme::WEAK);
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, crate::keymap::with_local_key_names(tr!("Open an .osm file (Ctrl+O) or create a new layer (Ctrl+N)")), egui::FontId::proportional(15.0), crate::theme::WEAK);
     }
     let cursor = match (app.mode, &app.map.drag) {
         _ if app.colour_pick.is_some() || app.lean_pick.is_some() || matches!(app.notes.new_note, Some(crate::notes::NewNote::Placing)) => egui::CursorIcon::Crosshair,
@@ -1117,6 +1090,7 @@ pub fn map_ui(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Event;
 
     #[test]
     fn hatching_skips_downloaded_spans() {
@@ -1135,12 +1109,80 @@ mod tests {
         let way = edit.add_way(vec![a, b], Tags::default());
         edit.commit("way");
         // 100 m at ~0.6 m per point: a ~170-point segment, long enough for its "+"
-        let view = View { center: [50.0, 0.0], zoom_step: 36, ..View::default() };
+        let view = View { center: [50.0, 0.0], zoom_step: 36.0, ..View::default() };
         let midpoint = view.to_screen([50.0, 0.0]);
         assert_eq!(virtual_node_under(&dataset, &view, &[], midpoint), Some((way, 1, [50.0, 0.0])));
         assert_eq!(virtual_node_under(&dataset, &view, &[], midpoint + egui::vec2(0.0, 20.0)), None);
         // zoomed out, unselected ways have no virtual nodes
-        let far = View { zoom_step: 20, ..view.clone() };
+        let far = View { zoom_step: 20.0, ..view.clone() };
         assert_eq!(virtual_node_under(&dataset, &far, &[], far.to_screen([50.0, 0.0])), None);
+    }
+
+    /// A 100 m way of three nodes and a lone node, in the select mode.
+    fn app_with_a_way(zoom_step: f64) -> crate::app::test_app::TestApp {
+        let mut rosm = crate::app::test_app::TestApp::start(&crate::app::test_app::Settings::default());
+        rosm.app.splash = None;
+        rosm.app.ensure_layer();
+        let mut edit = rosm.app.layer_mut().unwrap().dataset.edit();
+        let nodes = [[0.0, 0.0], [50.0, 20.0], [100.0, 0.0]].map(|position| edit.add_node(position, Tags::default()));
+        edit.add_way(nodes.to_vec(), Tags::default());
+        edit.add_node([50.0, -20.0], Tags::default());
+        edit.commit("test");
+        rosm.frame(Vec::new());
+        rosm.app.view.center = [50.0, 0.0];
+        rosm.app.view.zoom_step = zoom_step;
+        rosm
+    }
+
+    fn drag(rosm: &mut crate::app::test_app::TestApp, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rosm.frame(vec![Event::PointerMoved(from)]);
+        rosm.frame(vec![button(from, true)]);
+        for step in 1..=8 {
+            rosm.frame(vec![Event::PointerMoved(from.lerp(to, step as f32 / 8.0))]);
+        }
+        rosm.frame(vec![button(to, false)]);
+        rosm.frame(Vec::new());
+    }
+
+    #[test]
+    fn area_selection_takes_nodes_at_any_zoom() {
+        // 30: 4.8 m per point, nothing but the ways is drawn; 35: no way nodes yet; 39: everything is drawn
+        for zoom_step in [30.0, 35.0, 39.0] {
+            let mut rosm = app_with_a_way(zoom_step);
+            let view = rosm.app.view.clone();
+            drag(&mut rosm, view.to_screen([-15.0, 45.0]), view.to_screen([115.0, -45.0]));
+            let everything = [Primitive::Node(0), Primitive::Node(1), Primitive::Node(2), Primitive::Node(3), Primitive::Way(0)];
+            assert_eq!(rosm.app.layer().unwrap().selection, everything, "zoom step {zoom_step}");
+        }
+    }
+
+    #[test]
+    fn area_selection_ends_over_a_note() {
+        let mut rosm = app_with_a_way(39.0);
+        let view = rosm.app.view.clone();
+        let end = [115.0, -45.0];
+        rosm.app.notes.visible = true;
+        let (lat, lon) = osm::mercator_to_latlon(end);
+        rosm.app.notes.notes.push(api::Note { id: 1, lat, lon, open: true, comments: Vec::new() });
+        drag(&mut rosm, view.to_screen([-15.0, 45.0]), view.to_screen(end));
+        assert_eq!(rosm.app.layer().unwrap().selection.len(), 5);
+    }
+
+    #[test]
+    fn two_fingers_move_the_map_and_a_pinch_zooms_under_the_pointer() {
+        let mut rosm = app_with_a_way(36.0);
+        let node_on_screen = |rosm: &crate::app::test_app::TestApp| rosm.app.view.to_screen([0.0, 0.0]);
+        let before = node_on_screen(&rosm);
+        rosm.frame(vec![Event::PointerMoved(before)]);
+        let scroll = |x, y| Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(x, y), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move };
+        rosm.frame(vec![scroll(30.0, -12.0)]);
+        rosm.frame(vec![scroll(-30.0, 12.0), scroll(5.0, 7.0)]);
+        assert!((node_on_screen(&rosm) - before - egui::vec2(5.0, 7.0)).length() < 0.01);
+        assert_eq!(rosm.app.view.zoom_step, 36.0);
+        rosm.frame(vec![scroll(-5.0, -7.0)]);
+        rosm.frame(vec![Event::Zoom(1.1)]);
+        assert!((rosm.app.view.zoom_step - 36.0 - 2.0 * 1.1f64.log2()).abs() < 1e-4);
+        assert!((node_on_screen(&rosm) - before).length() < 0.01);
     }
 }

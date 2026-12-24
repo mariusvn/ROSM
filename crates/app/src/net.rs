@@ -3,6 +3,7 @@
 
 use crate::app::App;
 use crate::connection::ServerChoice;
+use crate::keymap::with_local_key_names;
 use api::Server;
 use egui::{Color32, Key, RichText};
 use i18n::tr;
@@ -818,7 +819,7 @@ impl App {
                         keep_open = false;
                     }
                     let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
-                    if dialog::button_key(ui, tr!("Upload"), Some(tr!("Ctrl+Enter")), ButtonKind::Primary, can_send)
+                    if dialog::button_key(ui, tr!("Upload"), Some(&with_local_key_names(tr!("Ctrl+Enter"))), ButtonKind::Primary, can_send)
                         .on_disabled_hover_text(tr!("Write a comment, and tick the boxes of the warnings above if there are any"))
                         .clicked()
                         || (can_send && ctrl_enter)
@@ -972,7 +973,7 @@ impl App {
                         _ => resolve_with_choices(&mut layer.dataset, server_data, kind, id, &state.theirs_for_tag, state.geometry_theirs),
                     }
                     if state.during_upload {
-                        self.info(tr!("Conflict resolved: upload again (Ctrl+Shift+↑)"));
+                        self.info(with_local_key_names(tr!("Conflict resolved: upload again (Ctrl+Shift+↑)")));
                     } else {
                         self.info(tr!("Conflict resolved"));
                     }

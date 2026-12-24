@@ -198,6 +198,12 @@ Legend: **[MVP]** needed to edit and upload · **[V1]** comfort a JOSM user expe
 Mouse: right-drag = pan the map, wheel = zoom, Ctrl+click = toggle selection,
 Alt+click = cycle. On macOS, Ctrl → Cmd. To be checked one by one against the JOSM keymap in phase 3.
 
+On a Mac, on top of JOSM's keys (`adapt_to_mac` in `keymap.rs`): ⌫ = delete, Cmd+Shift+H = history (macOS keeps
+Cmd+H), Cmd+P = preset search, Cmd+, = preferences, Cmd+? = keyboard shortcuts.
+
+Trackpad (`navigation.rs`): two fingers = move the map, pinch or Cmd+two fingers = zoom, continuously (a mouse wheel keeps its steps), double tap with two fingers
+(macOS) = one zoom level closer. In 3D: two fingers = orbit, with Shift = pan, pinch = zoom, twist = turn, double tap = frame.
+
 ---
 
 ## 2. Technical choices

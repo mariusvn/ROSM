@@ -176,7 +176,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             app.filters.push(Filter { text: String::new(), enabled: true, hide: true, inverted: false });
         }
         if app.filters.is_empty() {
-            crate::dialog::hint(ui, tr!("Hide or grey out the objects matching a search (same syntax as Ctrl+F)."));
+            crate::dialog::hint(ui, &crate::keymap::with_local_key_names(tr!("Hide or grey out the objects matching a search (same syntax as Ctrl+F).")));
         }
     });
     if changed {

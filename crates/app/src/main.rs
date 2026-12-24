@@ -16,8 +16,11 @@ mod josm_style;
 mod keymap;
 mod labels;
 mod lean;
+#[cfg(target_os = "macos")]
+mod mac;
 mod map;
 mod measurement;
+mod navigation;
 mod net;
 mod notes;
 mod panels;

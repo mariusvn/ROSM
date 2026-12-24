@@ -136,6 +136,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Into a new layer", "Dans un nouveau calque"),
     ("Download", "Télécharger"),
     ("Merging into “{layer}”", "Fusion dans « {layer} »"),
+    ("Drag: choose the area. Two fingers: move. Pinch or wheel: zoom.", "Glisser : choisir la zone. Deux doigts : déplacer. Pincer ou molette : zoom."),
     ("Drag: choose the area. Right-drag: move. Wheel: zoom.", "Glisser : choisir la zone. Clic droit glissé : déplacer. Molette : zoom."),
     // dialog.rs
     // tools_ui.rs

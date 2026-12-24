@@ -10,6 +10,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("No layer", "Aucun calque"),
     ("{buildings} buildings, {parts} parts · {millis} ms", "{buildings} bâtiments, {parts} parties · {millis} ms"),
     ("capped at {count}", "limité à {count}"),
+    ("Drag or two fingers: rotate · with Shift: pan · pinch or wheel: zoom · click: select · double-click: frame", "Glisser ou deux doigts : tourner · avec Maj : déplacer · pincer ou molette : zoom · clic : sélectionner · double-clic : cadrer"),
     ("Drag: rotate · right button or Shift+drag: pan · wheel: zoom · click: select · double-click: frame", "Glisser : tourner · clic droit ou Maj+glisser : déplacer · molette : zoom · clic : sélectionner · double-clic : cadrer"),
     // building3d.rs
     ("Select a building or a building part (map or 3D)", "Sélectionnez un bâtiment ou une partie (carte ou 3D)"),

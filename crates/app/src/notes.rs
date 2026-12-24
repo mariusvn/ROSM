@@ -89,8 +89,9 @@ pub fn map_input(app: &mut App, ui: &egui::Ui, response: &egui::Response) -> boo
         }
         return true;
     }
-    // only where a click selects: a way being drawn or dragged goes over markers untouched
-    if !app.notes.visible || app.notes.new_note.is_some() || !matches!(app.mode, Mode::Select | Mode::Lasso) || response.dragged() {
+    // only where a click selects: a way being drawn or dragged goes over markers untouched,
+    // and an area selection may end on one
+    if !app.notes.visible || app.notes.new_note.is_some() || !matches!(app.mode, Mode::Select | Mode::Lasso) || response.dragged() || response.drag_stopped() {
         return false;
     }
     let Some(note_id) = response.hover_pos().and_then(|at| app.notes.under(&app.view, at)) else { return false };

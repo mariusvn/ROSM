@@ -9,6 +9,7 @@
 //! on a part's wall is pulled out of it.
 
 use crate::app::App;
+use crate::keymap::with_local_key_names;
 use crate::polygons;
 use crate::render3d::{self as r3, GpuMesh, RenderOptions, RenderTarget, Renderer3d, Viewpoint, look_at, normalize, perspective};
 use crate::view3d::{Camera, FIELD_OF_VIEW, ray_hit};
@@ -335,7 +336,7 @@ pub fn take_keys(app: &mut App, ctx: &egui::Context) {
         return;
     }
     ctx.input_mut(|input| {
-        for key in [Key::Num1, Key::Num2, Key::Num3, Key::F, Key::X, Key::H, Key::Delete, Key::Escape] {
+        for key in [Key::Num1, Key::Num2, Key::Num3, Key::F, Key::X, Key::H, Key::Delete, Key::Backspace, Key::Escape] {
             if input.consume_key(egui::Modifiers::NONE, key) {
                 session.keys.push((key, false));
             }
@@ -1593,7 +1594,7 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
                 let selected_parts = layer.selection.iter().copied().filter(|prim| model.part(*prim).is_some());
                 session.hidden_parts.extend(selected_parts);
             }
-            Key::Delete if session.gesture.is_none() => effects.delete_selected = true,
+            Key::Delete | Key::Backspace if session.gesture.is_none() => effects.delete_selected = true,
             Key::Escape if session.gesture.is_some() => {
                 effects.undo_drag = matches!(session.gesture, Some(Gesture::Vertex { wrote: true, .. } | Gesture::Wall { wrote: true, .. }));
                 session.gesture = None;
@@ -1603,39 +1604,22 @@ pub fn viewport(app: &mut App, ui: &mut Ui) {
         }
     }
 
-    // ----- camera: middle drag or Alt + left drag orbits, with Shift pans; the wheel zooms -----
+    // ----- camera: middle drag or Alt + left drag orbits, with Shift pans; so do two fingers -----
     let (alt, shift) = ui.input(|input| (input.modifiers.alt, input.modifiers.shift));
     let camera_drag = response.dragged_by(egui::PointerButton::Middle) || (response.dragged_by(egui::PointerButton::Primary) && alt);
     if camera_drag {
         let drag = response.drag_delta();
         if shift {
-            let metres_per_point = 2.0 * session.camera.distance * (FIELD_OF_VIEW / 2.0).tan() / rect.height().max(1.0);
-            let [right, up, _] = session.camera.basis();
-            for i in 0..3 {
-                session.camera.target[i] += (-drag.x * right[i] + drag.y * up[i]) * metres_per_point;
-            }
-            session.camera.target[2] = session.camera.target[2].max(0.0);
+            session.camera.pan(drag, rect.height());
         } else {
-            session.camera.yaw -= drag.x * 0.008;
-            session.camera.pitch = (session.camera.pitch + drag.y * 0.008).clamp(2f32.to_radians(), 89f32.to_radians());
+            session.camera.orbit(drag);
         }
     }
     if response.hovered() {
-        let wheel_steps: f32 = ui.input(|input| {
-            let scrolled: f32 = input
-                .events
-                .iter()
-                .map(|event| match event {
-                    egui::Event::MouseWheel { delta, unit, .. } if *unit == egui::MouseWheelUnit::Point => delta.y / 50.0,
-                    egui::Event::MouseWheel { delta, .. } => delta.y,
-                    _ => 0.0,
-                })
-                .sum();
-            // a trackpad pinch
-            scrolled + (input.zoom_delta() - 1.0) * 10.0
-        });
-        if wheel_steps != 0.0 {
-            session.camera.distance = (session.camera.distance * 1.15f32.powf(-wheel_steps)).clamp(2.0, 20_000.0);
+        let navigation = crate::navigation::Navigation::read(ui);
+        session.camera.navigate(&navigation, shift, response.dragged(), rect.height(), 20_000.0);
+        if navigation.double_tap {
+            fit(&mut session.camera, frame_box(model));
         }
     }
 
@@ -2393,7 +2377,7 @@ fn toolbar(ui: &mut Ui, rect: Rect, session: &mut Session, coverage: f64, select
                     }
                 }
                 ui.separator();
-                ui.toggle_value(&mut session.height_steps, tr!("0.5 m steps")).on_hover_text(tr!("Heights move by 0.5 m when nothing else snaps; hold Ctrl to turn all snapping off"));
+                ui.toggle_value(&mut session.height_steps, tr!("0.5 m steps")).on_hover_text(with_local_key_names(tr!("Heights move by 0.5 m when nothing else snaps; hold Ctrl to turn all snapping off")));
                 if ui.toggle_value(&mut session.ground_imagery, tr!("Imagery")).on_hover_text(tr!("Imagery on the ground")).changed() {
                     session.last_render = None;
                 }
@@ -2403,7 +2387,7 @@ fn toolbar(ui: &mut Ui, rect: Rect, session: &mut Session, coverage: f64, select
                     session.last_render = None;
                 }
                 ui.toggle_value(&mut session.hidden_lines, tr!("Hidden lines")).on_hover_text(tr!("Show the edges hidden behind the parts (X)"));
-                if !session.hidden_parts.is_empty() && ui.button(tr!("Show {count} hidden parts", count = session.hidden_parts.len())).on_hover_text(tr!("H hides the selected parts, Alt+H shows them again")).clicked() {
+                if !session.hidden_parts.is_empty() && ui.button(tr!("Show {count} hidden parts", count = session.hidden_parts.len())).on_hover_text(with_local_key_names(tr!("H hides the selected parts, Alt+H shows them again"))).clicked() {
                     session.hidden_parts.clear();
                 }
                 ui.separator();
