@@ -77,7 +77,7 @@ cargo run --release -p rosm -- data/sample.osm
 
 Installers are built with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager)
 (`cargo install cargo-packager --locked`), from `crates/app`: `cargo packager --release --formats wix` gives an
-`.msi` on Windows, `--formats app,dmg` an `.app` and a `.dmg` on macOS (neither signed nor notarised), in
+`.msi` on Windows, `--formats app,dmg` an `.app` and a `.dmg` on macOS (ad-hoc signed, not notarised), in
 `target/packages/`. The CI builds them (macOS only for tags or on demand) and keeps them as artifacts. The package version is the one in
 `crates/app/Cargo.toml`: keep it equal to `VERSION`. The repository is a workspace of three crates:
 

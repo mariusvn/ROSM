@@ -568,7 +568,7 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
   words, quotes, `-` and `OR`; replace, add to, remove from or find in the selection. No parentheses or regexes.
 - Preferences (Edit → Preferences…): language, map style, welcome card, remote control, where the keymap file is.
 - Packages: `cargo packager --release` in `crates/app` (metadata in its `Cargo.toml`), run by CI: `.msi`
-  (WiX) on Windows, `.app` + `.dmg` on macOS, neither signed nor notarised. The package version comes from
+  (WiX) on Windows, `.app` + `.dmg` on macOS, ad-hoc signed and not notarised. The package version comes from
   `crates/app/Cargo.toml`, not from `VERSION`: bump both.
 - Not done: relation sorting and JOSM's member-connectivity column, extrude modes beyond these two (dual align,
   new way), HTTPS on 8112.
@@ -683,6 +683,10 @@ The milestone that matters: **end of stage 5**, one can already download, edit, 
 - **Text/label rendering** on the map: the longest to get right (placement, collisions). Kept for stage 6.
 - **Upload conflicts**: JOSM's dialog is rich; we start with "keep mine / take theirs" per object.
 - **macOS**: for personal use, ad hoc signing is enough; signing + notarisation only for distribution.
+  `tools/sign_macos_app.sh` gives every version the same identity (`io.github.rosm`), so that the keychain does not ask
+  for the password again after each update. The price, accepted: a program of this Mac signed under that name can read the
+  saved logins without a question. A paid certificate from Apple would avoid it. `cargo run` builds are not concerned:
+  each one is a new program for the keychain.
 - **Performance on large datasets**: tiling and compact storage must be in place from stage 1,
   or everything will have to be redone. It is the most expensive architecture decision to change.
 - **OAuth2**: an application must be registered on openstreetmap.org (and on the dev server) with the

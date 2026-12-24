@@ -60,6 +60,8 @@ identifier = "io.github.rosm"
 category = "Productivity"
 description = "Desktop OpenStreetMap editor"
 before-packaging-command = "cargo build --release -p rosm"
+# only for macOS: on Windows, "cmd" succeeds and the script is not looked for
+before-each-package-command = "cmd /c exit 0 || sh ../../tools/sign_macos_app.sh"
 out-dir = "../../target/packages"
 binaries = [{ path = "rosm", main = true }]
 # shipped next to the program: the binaries embed GPL content, whose licence must come with them
