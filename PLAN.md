@@ -112,7 +112,7 @@ Legend: **[MVP]** needed to edit and upload · **[V1]** comfort a JOSM user expe
 
 ### 1.5 Tags and presets
 - [MVP] Tags/properties panel: editable key/value table, multi-selection (differing values marked),
-  key/value autocompletion from the loaded data
+  key/value autocompletion from the loaded data, then from the presets (a new world has no tags of its own yet)
 - [MVP] Presets in JOSM's XML format (`defaultpresets.xml` + personal files): `item`, `group`, `key`, `text`,
   `combo`, `multiselect`, `check`, `label`, `link`, `optional`, `chunk`/`reference`, `preset_link`
 - [MVP] Preset search (F3), recent presets, preset detected for the selection
@@ -471,6 +471,9 @@ Why this order: quick wins first; 12 and 13 next because they protect the data t
 - The small map of the download dialog is the server's (`App::server_map`): `<address>/{z}/{x}/{y}.png` for landleft, with
   the login if its map needs one, or the XYZ address typed in the preferences, which wins. These tiles are not kept on
   disk, and are asked for again each time the dialog opens. OpenStreetMap's map otherwise.
+- The tags invented in the world (`<address>/presets.xml`, `Net::fetch_presets`) join the presets, after rosm's own, and
+  the completion of the tag table, before them. Read when rosm connects or logs in and after each download, so that a new
+  tag arrives without a restart; they leave with the server. A failure is only logged.
 - Changing server replaces the whole `Net`: tokens, logins and downloads in progress cannot end up on the other server.
 - Limits (area of a download, nodes of a way, changes per changeset) come from the capabilities of private servers;
   openstreetmap.org is not asked, and a missing or odd answer gives its limits.

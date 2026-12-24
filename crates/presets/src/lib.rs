@@ -19,6 +19,8 @@ impl XmlElement {
     }
 }
 
+const MAX_NESTING: usize = 100;
+
 fn parse_dom(text: &str) -> Result<XmlElement> {
     let mut reader = Reader::from_str(text);
     // the bottom element is a document root holding the top-level element
@@ -41,6 +43,10 @@ fn parse_dom(text: &str) -> Result<XmlElement> {
                     open_elements.last_mut().unwrap().children.push(element);
                 } else {
                     open_elements.push(element);
+                    // a server's file is read too: endless nesting would exhaust the stack
+                    if open_elements.len() > MAX_NESTING {
+                        anyhow::bail!("elements nested too deep");
+                    }
                 }
             }
             Event::End(_) => {
@@ -105,6 +111,22 @@ impl Field {
             _ => None,
         }
     }
+
+    /// The tags this field can set, for completion: its key with each value it names, or alone when it names none.
+    pub fn known_tags(&self) -> Vec<(&str, Option<&str>)> {
+        let Some(key) = self.key() else { return Vec::new() };
+        let values: Vec<&str> = match self {
+            Field::Key { value, .. } => vec![value],
+            Field::Combo { choices, .. } | Field::Multi { choices, .. } => choices.iter().map(|choice| choice.value.as_str()).collect(),
+            Field::Check { on, off, .. } => vec![on, off],
+            _ => Vec::new(),
+        };
+        let mut tags: Vec<_> = values.into_iter().filter(|value| !value.is_empty()).map(|value| (key, Some(value))).collect();
+        if tags.is_empty() {
+            tags.push((key, None));
+        }
+        tags
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +151,19 @@ pub enum Menu {
 pub struct Presets {
     pub items: Vec<Item>,
     pub menu: Vec<Menu>,
+    /// How many of the last `items` and `menu` entries come from the server in use (`set_server_presets`).
+    server_items: usize,
+    server_menu: usize,
+}
+
+impl Menu {
+    fn shift_items(&mut self, offset: usize) {
+        match self {
+            Menu::Group(_, children) => children.iter_mut().for_each(|child| child.shift_items(offset)),
+            Menu::Item(index) => *index += offset,
+            Menu::Separator => {}
+        }
+    }
 }
 
 /// What a primitive is, for the preset type filter.
@@ -289,7 +324,7 @@ impl<'a> ParseContext<'a> {
                     }
                 }
                 "label" => Field::Label(label),
-                "link" => match child.get("wiki").map(|page| format!("https://wiki.openstreetmap.org/wiki/{page}")).or_else(|| child.get("href").map(str::to_string)) {
+                "link" => match child.get("wiki").map(|page| format!("https://wiki.openstreetmap.org/wiki/{page}")).or_else(|| child.get("href").filter(|url| url.starts_with("https://") || url.starts_with("http://")).map(str::to_string)) {
                     Some(url) => Field::Link(url),
                     None => continue,
                 },
@@ -378,6 +413,30 @@ impl Presets {
         Ok(presets)
     }
 
+    /// Puts the presets of the server in use after rosm's own, instead of the previous server's. The indices of rosm's
+    /// own do not change.
+    pub fn set_server_presets(&mut self, server_presets: Presets) {
+        self.items.truncate(self.items.len() - self.server_items);
+        self.menu.truncate(self.menu.len() - self.server_menu);
+        (self.server_items, self.server_menu) = (0, 0);
+        // landleft sends an empty group when its world has no tag of its own
+        if server_presets.items.is_empty() {
+            return;
+        }
+        let offset = self.items.len();
+        (self.server_items, self.server_menu) = (server_presets.items.len(), server_presets.menu.len());
+        self.items.extend(server_presets.items);
+        self.menu.extend(server_presets.menu.into_iter().map(|mut entry| {
+            entry.shift_items(offset);
+            entry
+        }));
+    }
+
+    /// rosm's own presets, then those of the server in use.
+    pub fn own_and_server_items(&self) -> (&[Item], &[Item]) {
+        self.items.split_at(self.items.len() - self.server_items)
+    }
+
     /// Best preset for these tags and this kind of object.
     pub fn best(&self, target: Target, tags: &dyn Fn(&str) -> Option<String>) -> Option<usize> {
         self.items
@@ -445,6 +504,30 @@ mod tests {
         // chunks are inlined: road presets carry the surface combo
         let road = &presets.items[presets.by_name("Residential").expect("Residential")];
         assert!(road.fields.iter().any(|field| field.key() == Some("surface")));
+    }
+
+    #[test]
+    fn server_presets_follow_and_leave_without_a_trace() {
+        let world = |value: &str| Presets::parse(&format!("<presets><group name='Town'><item name='{value}' type='way'><key key='highway' value='{value}'/></item></group></presets>")).unwrap();
+        let mut presets = josm();
+        let (own_items, own_menu) = (presets.items.len(), presets.menu.len());
+        for value in ["canal_street", "rope_bridge"] {
+            presets.set_server_presets(world(value));
+            assert_eq!((presets.items.len(), presets.menu.len()), (own_items + 1, own_menu + 1));
+            assert_eq!(presets.own_and_server_items().1[0].name, value);
+            let Some(Menu::Group(name, children)) = presets.menu.last() else { panic!("no group") };
+            assert!(name == "Town" && matches!(children[..], [Menu::Item(index)] if presets.items[index].name == value));
+            assert_eq!(presets.best(Target::Way, &|key| (key == "highway").then(|| value.to_string())), Some(own_items));
+        }
+        presets.set_server_presets(Presets::parse("<presets><group name='Town'><separator/></group></presets>").unwrap());
+        assert_eq!((presets.items.len(), presets.menu.len()), (own_items, own_menu));
+    }
+
+    #[test]
+    fn a_hostile_file_is_refused_or_harmless() {
+        assert!(Presets::parse(&"<group>".repeat(200_000)).is_err());
+        let item = Presets::parse("<presets><item name='a'><link href='file:///etc/passwd'/><link href='https://example.org'/></item></presets>").unwrap().items.remove(0);
+        assert!(matches!(&item.fields[..], [Field::Link(url)] if url == "https://example.org"));
     }
 
     #[test]

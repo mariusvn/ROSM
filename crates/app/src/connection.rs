@@ -308,6 +308,8 @@ impl App {
         self.notes.clear();
         self.history = None;
         self.remote.pending_select.clear();
+        self.set_server_presets(Default::default());
+        self.net.fetch_presets(ctx);
         self.info(tr!("rosm works on {server}", server = self.net.server.name));
         Step::Connected(generator)
     }
@@ -806,6 +808,25 @@ mod tests {
         rosm.app.use_server(&rosm.ctx.clone(), private(&other, ""), Server::private(&other, "", "").unwrap(), String::new(), false);
         api::capabilities(&rosm.app.net.server).unwrap();
         assert_eq!(map_of(&rosm), None);
+    }
+
+    #[test]
+    fn the_tags_of_the_world_are_offered_while_rosm_works_on_it() {
+        let offers_canal_street = |rosm: &mut TestApp| crate::panels::tests::type_new_value(rosm, "highway", "canal").contains("canal_street");
+        let (mut rosm, _) = on_landleft();
+        rosm.draw_node();
+        rosm.app.layer_mut().unwrap().selection = vec![osm::Primitive::Node(0)];
+        let start = std::time::Instant::now();
+        while rosm.app.presets.own_and_server_items().1.is_empty() {
+            assert!(start.elapsed().as_secs() < 20);
+            rosm.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(offers_canal_street(&mut rosm));
+        assert_eq!(rosm.app.presets.search("canal street", None).len(), 1);
+        go_to_openstreetmap(&mut rosm);
+        assert!(!offers_canal_street(&mut rosm));
+        assert!(rosm.app.presets.search("canal street", None).is_empty());
     }
 
     #[test]

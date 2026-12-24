@@ -17,6 +17,8 @@ pub enum NetMessage {
     User(String),
     /// What the server accepts, asked when rosm starts on a private one.
     Limits(api::Limits),
+    /// The tags of the world of the server in use, and the text they were read from.
+    ServerPresets(presets::Presets, String),
     Failed(String),
     UploadFailed(String),
     /// `is_area`: an area picked on a map, which the view shows already if the user wants it to. Its data can
@@ -108,6 +110,8 @@ pub struct Net {
     message_sender: Sender<NetMessage>,
     message_receiver: Receiver<NetMessage>,
     cancel_login: Arc<AtomicBool>,
+    /// The last presets received: the same ones again change nothing.
+    server_presets_text: String,
     upload_form: Option<UploadForm>,
     pub(crate) last_comment: String,
     /// Offered in the next upload form (remote control `changeset_hashtags`, `changeset_source`).
@@ -159,6 +163,7 @@ impl Net {
             message_sender,
             message_receiver,
             cancel_login: Arc::default(),
+            server_presets_text: String::new(),
             upload_form: None,
             last_comment: String::new(),
             suggested_hashtags: String::new(),
@@ -190,6 +195,30 @@ impl Net {
         std::thread::spawn(move || {
             let _ = sender.send(job());
             ctx.request_repaint();
+        });
+    }
+
+    /// Asks landleft for the tags of its world, which may have changed since the last time. In silence: rosm works without.
+    pub(crate) fn fetch_presets(&self, ctx: &egui::Context) {
+        // only landleft says its world
+        if self.server.is_openstreetmap() || self.server.mark().world.is_none() {
+            return;
+        }
+        let (sender, server, ctx) = (self.message_sender.clone(), self.server.clone(), ctx.clone());
+        let token = self.token.clone().filter(|_| server.key().is_none());
+        std::thread::spawn(move || {
+            let received = download_presets(&server, token.as_deref()).and_then(|text| Ok((presets::Presets::parse(&text)?, text)));
+            match received {
+                Ok((presets, text)) => {
+                    let _ = sender.send(NetMessage::ServerPresets(presets, text));
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    let error_text = format!("{e:#}");
+                    // the key of a personal address is a secret
+                    log::warn!("presets of the server: {}", server.key().map_or(error_text.clone(), |key| error_text.replace(key, "…")));
+                }
+            }
         });
     }
 
@@ -252,9 +281,22 @@ impl Net {
     }
 }
 
+/// The presets landleft publishes for its world, named in rosm's language.
+fn download_presets(server: &Server, token: Option<&str>) -> anyhow::Result<String> {
+    // not redirected: the token is this server's
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).max_redirects(0).user_agent(osm::program().user_agent()).build().into();
+    let mut request = agent.get(format!("{}/presets.xml?lang={}", server.api.trim_end_matches('/'), i18n::language().code()));
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut response = request.call()?;
+    anyhow::ensure!(response.status().is_success(), "status {}", response.status());
+    Ok(response.body_mut().with_config().limit(16 << 20).read_to_string()?)
+}
+
 impl App {
     /// Reads finished network jobs.
-    pub fn net_receive(&mut self) {
+    pub fn net_receive(&mut self, ctx: &egui::Context) {
         // revoked, or given by another world served at this address before (landleft): without it, what needs no login
         // works again, and the next upload asks for one
         if self.net.token.is_some() && self.net.token == self.net.server.refused_token() {
@@ -265,8 +307,8 @@ impl App {
             if message.ends_upload() {
                 self.net.uploading = false;
             }
-            // the upload dialog shows `busy`: other jobs finishing must not blank it
-            if !self.net.uploading {
+            // the upload dialog shows `busy`: other jobs finishing must not blank it; nor the presets, asked beside a job
+            if !self.net.uploading && !matches!(message, NetMessage::ServerPresets(..)) {
                 self.net.busy = None;
             }
             match message {
@@ -279,11 +321,23 @@ impl App {
                     self.info(tr!("Logged in to {server} as {user}", server = self.net.server.name, user = user));
                     self.net.token = Some(token);
                     self.net.user = Some(user);
+                    // a world can be closed to those who are not logged in
+                    self.net.fetch_presets(ctx);
                 }
                 NetMessage::User(user_name) => self.net.user = Some(user_name),
-                NetMessage::Limits(limits) => self.net.server.limits = limits,
+                NetMessage::Limits(limits) => {
+                    self.net.server.limits = limits;
+                    self.net.fetch_presets(ctx);
+                }
+                NetMessage::ServerPresets(presets, text) => {
+                    if self.net.server_presets_text != text {
+                        self.net.server_presets_text = text;
+                        self.set_server_presets(presets);
+                    }
+                }
                 NetMessage::Failed(error_text) | NetMessage::UploadFailed(error_text) => self.error(error_text),
                 NetMessage::Downloaded { target_layer_uid, data, is_area } => {
+                    self.net.fetch_presets(ctx);
                     let object_count = data.nodes.len() + data.ways.len() + data.relations.len();
                     let may_join = |layer: &crate::app::Layer| crate::connection::may_mix(layer.dataset.origin(), data.origin());
                     match target_layer_uid.and_then(|uid| self.layers.iter_mut().find(|layer| layer.uid == uid)).filter(|layer| may_join(layer)) {

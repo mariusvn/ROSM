@@ -115,9 +115,13 @@ pub fn landleft(world: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
         for connection in listener.incoming() {
             let mut connection = connection.unwrap();
             let mut lines = BufReader::new(connection.try_clone().unwrap()).lines().map_while(Result::ok);
-            received.lock().unwrap().push(lines.next().unwrap_or_default().trim_end_matches(" HTTP/1.1").to_string());
+            let request = lines.next().unwrap_or_default().trim_end_matches(" HTTP/1.1").to_string();
+            let asks_for_presets = request.contains("/presets.xml");
+            received.lock().unwrap().push(request);
             lines.find(|line| line.is_empty());
             let body = "<osm version='0.6' generator='landleft'><api><version minimum='0.6' maximum='0.6'/></api><node id='1' version='1' lat='1' lon='1'/></osm>";
+            let presets = "<presets><group name='Town'><item name='Canal street' type='node,way'><key key='highway' value='canal_street'/></item></group></presets>";
+            let body = if asks_for_presets { presets } else { body };
             let _ = write!(connection, "HTTP/1.1 200 OK\r\nLandleft-World: {world}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });

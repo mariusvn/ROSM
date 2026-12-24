@@ -1053,6 +1053,12 @@ impl App {
         }
     }
 
+    /// The presets of the server in use, instead of those of the previous one.
+    pub(crate) fn set_server_presets(&mut self, server_presets: presets::Presets) {
+        self.presets.set_server_presets(server_presets);
+        self.tags.presets_changed();
+    }
+
     pub fn apply_preset(&mut self, preset_index: usize) {
         let item = self.presets.items[preset_index].clone();
         self.op(&tr!("Preset {name}", name = item.name), |edit, selection| {
@@ -1925,7 +1931,7 @@ impl eframe::App for App {
             crate::mac::use_option_as_modifier(window, ctx.egui_wants_keyboard_input());
         }
         self.receive();
-        self.net_receive();
+        self.net_receive(&ctx);
         self.remote_receive(&ctx);
         self.imagery.receive(&ctx);
         self.automation();

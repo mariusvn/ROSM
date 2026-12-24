@@ -1019,8 +1019,18 @@ pub struct TagsState {
     last_entered_tag: Option<(String, String)>,
     /// Completion being chosen: field, text it was offered for, highlighted suggestion.
     completion: Option<(egui::Id, String, usize)>,
-    /// Key/value vocabulary of the layer for completion: (data version, keys, key → values), most used first.
-    vocabulary: Option<(u64, Vec<String>, BTreeMap<String, Vec<String>>)>,
+    /// Tags of the layer, for completion, with the layer's uid and data version they were read from.
+    layer_vocabulary: Option<((String, u64), TagVocabulary)>,
+    /// Tags of the presets, offered after the layer's: a new world or an empty layer has none of its own. Those of the
+    /// server in use, then rosm's own.
+    preset_vocabularies: Option<[TagVocabulary; 2]>,
+}
+
+/// Keys, and the values of each, most used first.
+#[derive(Default)]
+struct TagVocabulary {
+    keys: Vec<String>,
+    values_by_key: BTreeMap<String, Vec<String>>,
 }
 
 impl TagsState {
@@ -1058,6 +1068,12 @@ impl TagsState {
         }
     }
 
+    /// The server's presets changed: what was read from the previous ones, or points to them, is forgotten.
+    pub fn presets_changed(&mut self) {
+        self.preset_vocabularies = None;
+        self.forced_preset = None;
+    }
+
     /// Opens the "new tag" row with the keyboard in its key field.
     pub fn focus_new_tag(&mut self) {
         self.adding_tag = true;
@@ -1078,27 +1094,43 @@ fn common_tag_value(dataset: &DataSet, selection: &[Primitive], key: &str) -> (O
     (first.map(str::to_string), mixed)
 }
 
-fn build_tag_vocabulary(dataset: &DataSet) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
-    let mut usage: BTreeMap<&str, (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
-    let all_tags = dataset.nodes.iter().map(|node| &node.tags).chain(dataset.ways.iter().map(|way| &way.tags)).chain(dataset.relations.iter().map(|relation| &relation.tags));
-    for tags in all_tags {
-        for &(key, value) in &tags.0 {
-            let key_usage = usage.entry(dataset.strings.str(key)).or_default();
-            key_usage.0 += 1;
-            *key_usage.1.entry(dataset.strings.str(value)).or_default() += 1;
-        }
+impl TagVocabulary {
+    fn of_layer(dataset: &DataSet) -> TagVocabulary {
+        let all_tags = dataset.nodes.iter().map(|node| &node.tags).chain(dataset.ways.iter().map(|way| &way.tags)).chain(dataset.relations.iter().map(|relation| &relation.tags));
+        TagVocabulary::count(all_tags.flat_map(|tags| &tags.0).map(|&(key, value)| (dataset.strings.str(key), Some(dataset.strings.str(value)))))
     }
-    let mut keys: Vec<(&str, usize)> = usage.iter().map(|(key, key_usage)| (*key, key_usage.0)).collect();
-    keys.sort_by(|a, b| b.1.cmp(&a.1));
-    let values_by_key = usage
-        .into_iter()
-        .map(|(key, (_, value_counts))| {
-            let mut values: Vec<(&str, usize)> = value_counts.into_iter().collect();
-            values.sort_by(|a, b| b.1.cmp(&a.1));
-            (key.to_string(), values.into_iter().take(200).map(|value| value.0.to_string()).collect())
-        })
-        .collect();
-    (keys.into_iter().map(|key| key.0.to_string()).collect(), values_by_key)
+
+    fn of_presets(items: &[presets::Item]) -> TagVocabulary {
+        TagVocabulary::count(items.iter().flat_map(|item| &item.fields).flat_map(Field::known_tags))
+    }
+
+    /// From every use of a key, with its value when it is known.
+    fn count<'a>(uses: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> TagVocabulary {
+        let mut usage: BTreeMap<&str, (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
+        for (key, value) in uses {
+            let key_usage = usage.entry(key).or_default();
+            key_usage.0 += 1;
+            if let Some(value) = value {
+                *key_usage.1.entry(value).or_default() += 1;
+            }
+        }
+        let mut keys: Vec<(&str, usize)> = usage.iter().map(|(key, key_usage)| (*key, key_usage.0)).collect();
+        keys.sort_by(|a, b| b.1.cmp(&a.1));
+        let keys = keys.into_iter().map(|key| key.0.to_string()).collect();
+        let values_by_key = usage
+            .into_iter()
+            .map(|(key, (_, value_counts))| {
+                let mut values: Vec<(&str, usize)> = value_counts.into_iter().collect();
+                values.sort_by(|a, b| b.1.cmp(&a.1));
+                (key.to_string(), values.into_iter().take(200).map(|value| value.0.to_string()).collect())
+            })
+            .collect();
+        TagVocabulary { keys, values_by_key }
+    }
+
+    fn values(&self, key: &str) -> &[String] {
+        self.values_by_key.get(key).map_or(&[], |values| &values[..])
+    }
 }
 
 /// "Man Made/Man Made" → "Man Made".
@@ -1242,12 +1274,21 @@ fn complete(ctx: &egui::Context, field: egui::Id, text: &mut String, completion:
     state.store(ctx, field);
 }
 
-/// Up to 10 candidates that extend what was typed.
-fn completions(candidates: &[String], typed: &str) -> Vec<String> {
+/// Up to 10 candidates that extend what was typed, in the order of the lists, each once.
+fn completions(candidate_lists: [&[String]; 3], typed: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
     if typed.is_empty() {
-        return Vec::new();
+        return found;
     }
-    candidates.iter().filter(|candidate| candidate.starts_with(typed) && candidate.as_str() != typed).take(10).cloned().collect()
+    for candidate in candidate_lists.into_iter().flatten() {
+        if found.len() == 10 {
+            break;
+        }
+        if candidate.starts_with(typed) && candidate != typed && !found.contains(candidate) {
+            found.push(candidate.clone());
+        }
+    }
+    found
 }
 
 enum TagChange {
@@ -1324,9 +1365,16 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     let dataset = &app.layers[layer_index].dataset;
     let tags_state = &mut app.tags;
     // rebuilt only while a text field has focus: it scans the whole layer
-    if tags_state.vocabulary.as_ref().is_none_or(|vocabulary| vocabulary.0 != dataset.version) && ui.ctx().egui_wants_keyboard_input() {
-        let (keys, values_by_key) = build_tag_vocabulary(dataset);
-        tags_state.vocabulary = Some((dataset.version, keys, values_by_key));
+    if ui.ctx().egui_wants_keyboard_input() {
+        // every layer counts its versions from 0: the version alone does not tell two layers apart
+        let read_from = (app.layers[layer_index].uid.clone(), dataset.version);
+        if tags_state.layer_vocabulary.as_ref().is_none_or(|(built_from, _)| *built_from != read_from) {
+            tags_state.layer_vocabulary = Some((read_from, TagVocabulary::of_layer(dataset)));
+        }
+        tags_state.preset_vocabularies.get_or_insert_with(|| {
+            let (own_items, server_items) = app.presets.own_and_server_items();
+            [server_items, own_items].map(TagVocabulary::of_presets)
+        });
     }
     let mut changes: Vec<TagChange> = Vec::new();
 
@@ -1339,7 +1387,12 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
     ui.painter().text(egui::pos2(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, tr!("Key"), body_font(), theme::WEAK);
     ui.painter().text(egui::pos2(rect.left() + key_column_width + 6.0, rect.center().y), Align2::LEFT_CENTER, tr!("Value"), body_font(), theme::WEAK);
 
-    let (known_keys, known_values) = tags_state.vocabulary.as_ref().map(|vocabulary| (&vocabulary.1[..], Some(&vocabulary.2))).unwrap_or((&[], None));
+    let no_vocabulary = TagVocabulary::default();
+    let layer_vocabulary = tags_state.layer_vocabulary.as_ref().map_or(&no_vocabulary, |(_, vocabulary)| vocabulary);
+    let [server_vocabulary, own_vocabulary] = tags_state.preset_vocabularies.as_ref().map_or([&no_vocabulary; 2], |vocabularies| vocabularies.each_ref());
+    let vocabularies = [layer_vocabulary, server_vocabulary, own_vocabulary];
+    let complete_key = |typed: &str| completions(vocabularies.map(|vocabulary| &vocabulary.keys[..]), typed);
+    let complete_value = |key: &str, typed: &str| completions(vocabularies.map(|vocabulary| vocabulary.values(key)), typed);
     let keys = CompletionKeys::read(ui, tags_state.rows.len());
     let mut suggestions: Vec<String> = Vec::new();
     let mut highlighted_suggestion = 0;
@@ -1355,12 +1408,11 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
             tags_state.selected_rows = vec![row_index];
         }
         if key_cell.has_focus() {
-            suggestions = completions(known_keys, &row.key);
+            suggestions = complete_key(&row.key);
             highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, key_cell.id, &mut row.key, &suggestions);
         }
         if value_cell.has_focus() {
-            let values_for_key = known_values.and_then(|values| values.get(&row.key)).map(|values| &values[..]).unwrap_or(&[]);
-            suggestions = completions(values_for_key, &row.value);
+            suggestions = complete_value(&row.key, &row.value);
             highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, value_cell.id, &mut row.value, &suggestions);
         }
         if key_cell.lost_focus() && row.key != row.original_key && !row.key.trim().is_empty() {
@@ -1380,7 +1432,7 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
             let last_tag = tags_state.last_entered_tag.as_ref().map(|(key, value)| format!("{key}={value}"));
             suggestions = match (&last_tag, tags_state.new_key.is_empty()) {
                 (Some(last_tag), true) => vec![last_tag.clone()],
-                _ => completions(known_keys, &tags_state.new_key),
+                _ => complete_key(&tags_state.new_key),
             };
             highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, key_cell.id, &mut tags_state.new_key, &suggestions);
             // the last tag accepted: added at once, key and value
@@ -1395,8 +1447,7 @@ pub fn tags_panel(app: &mut App, ui: &mut Ui) {
             }
         }
         if value_cell.has_focus() {
-            let values_for_key = known_values.and_then(|values| values.get(tags_state.new_key.trim())).map(|values| &values[..]).unwrap_or(&[]);
-            suggestions = completions(values_for_key, &tags_state.new_value);
+            suggestions = complete_value(tags_state.new_key.trim(), &tags_state.new_value);
             highlighted_suggestion = keys.apply(ui.ctx(), &mut tags_state.completion, value_cell.id, &mut tags_state.new_value, &suggestions);
         }
         if value_cell.lost_focus() && !tags_state.new_key.trim().is_empty() && !tags_state.new_value.trim().is_empty() {
@@ -1649,9 +1700,63 @@ fn preset_form(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{CompletionKeys, TagsState};
+pub(crate) mod tests {
+    use super::{CompletionKeys, TagsState, cell_id};
+    use crate::app::test_app::{Settings, TestApp};
     use egui::Modifiers;
+    use osm::Primitive;
+
+    /// Texts on screen once `typed` is in a cell of the "new tag" row.
+    fn type_new_tag(test: &mut TestApp, column: &str, typed: &str) -> String {
+        // a new selection closes the row: it is seen first
+        test.screen();
+        test.app.tags.adding_tag = true;
+        test.app.tags.focus_request = Some(cell_id(None, column));
+        test.screen();
+        test.frame(vec![egui::Event::Text(typed.to_string())]);
+        test.screen()
+    }
+
+    /// Texts on screen once `typed` is the value of a new tag `key`.
+    pub fn type_new_value(test: &mut TestApp, key: &str, typed: &str) -> String {
+        test.app.tags.new_key = key.to_string();
+        test.app.tags.new_value.clear();
+        type_new_tag(test, "v", typed)
+    }
+
+    #[test]
+    fn presets_complete_tags_the_layer_does_not_have() {
+        let mut test = TestApp::start(&Settings::default());
+        test.draw_node();
+        test.app.layer_mut().unwrap().selection = vec![Primitive::Node(0)];
+        assert!(type_new_tag(&mut test, "k", "highw").contains("highway"));
+        assert!(type_new_value(&mut test, "highway", "residen").contains("residential"));
+    }
+
+    #[test]
+    fn the_layer_completes_before_the_presets() {
+        let list = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+        let (layer, server, presets) = (list(&["cycleway"]), list(&["canal_street"]), list(&["corridor", "cycleway", "crossing"]));
+        assert_eq!(super::completions([&layer, &server, &presets], "c"), ["cycleway", "canal_street", "corridor", "crossing"]);
+    }
+
+    #[test]
+    fn each_layer_completes_with_its_own_tags() {
+        let mut test = TestApp::start(&Settings::default());
+        for key in ["fiction_one", "fiction_two"] {
+            let mut dataset = osm::DataSet::default();
+            let mut edit = dataset.edit();
+            let tags = edit.intern_tags(&[(key.to_string(), "yes".to_string())]);
+            edit.add_node([1000.0, 1000.0], tags);
+            let bare = edit.intern_tags(&[]);
+            edit.add_node([1010.0, 1000.0], bare);
+            edit.commit("test");
+            test.app.add_layer("layer".to_string(), dataset, None, None);
+            test.app.layer_mut().unwrap().selection = vec![Primitive::Node(1)];
+            test.app.tags.new_key.clear();
+            assert!(type_new_tag(&mut test, "k", "fiction_").contains(key), "{key}");
+        }
+    }
 
     #[test]
     fn down_picks_and_right_accepts_a_suggestion() {
